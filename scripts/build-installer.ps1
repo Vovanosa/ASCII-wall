@@ -1,5 +1,6 @@
 param(
-    [string]$Version
+    [string]$Version,
+    [switch]$VerifyTasks
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +39,10 @@ if (-not $compilerPath) {
 }
 if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
     throw "Installer script is missing: $scriptPath"
+}
+
+if ($VerifyTasks) {
+    & (Join-Path $root 'tests\installer-tasks.ps1') -Compiler $compilerPath
 }
 
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null

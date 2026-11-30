@@ -1,18 +1,38 @@
 # AsciiWall
 
-AsciiWall is a customizable animated ASCII winter campfire wallpaper for Windows.
-See [ABOUT.md](ABOUT.md) for the creator's note and contact details.
+AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. Its interactive ASCII campfire has falling snow, glowing trees, and a customizable sky. The native app runs offline and pauses the wallpaper when another window covers the desktop.
 
-## Download and run
+[**Download for Windows**](https://github.com/Vovanosa/ASCII-wall/releases/latest)
 
-Download either the ZIP or the setup program from [GitHub Releases](https://github.com/Vovanosa/ASCII-wall/releases).
+![AsciiWall's campfire, snowfall, tree shake, and Quiet Night preset](docs/media/campfire-demo.gif)
 
-- **Setup:** Run the installer and follow its instructions.
-- **ZIP:** Extract the complete archive to a folder, keep its files together, and run `asciiwall.exe`.
+The images and settings below show the current development build.
 
-Open the settings window with the **AsciiWall Settings** shortcut or the tray icon. Settings are organized into **General** (Screen and Screensaver), **Scene** (Weather, Fire, Trees and Lights, Ground and Effects, and Size), and **Interaction** categories. **Scene > Size** selects Small, Medium, or Large and immediately applies that size's scene profile; click **Save** to keep the changes. The size selection is saved and is not changed by the **Defaults** button. Use **Search** to find a setting by name or keyword; results are alphabetized and paged, and selecting one opens its page and focuses the control. The Screen page lets you enable or disable the wallpaper and choose whether it starts with Windows. The Screensaver page lets you optionally use AsciiWall as this account's screensaver or start it immediately; Windows' idle timeout and sign-in options stay unchanged. Because ZIP and setup installs are per-user, this screensaver is selected through AsciiWall Settings rather than appearing as a named entry in Windows' picker. Disabling it restores the prior Windows saver unless you chose another one in Windows in the meantime. Your wallpaper settings are stored in `%APPDATA%\AsciiWall\settings.ini`.
+## Install
 
-The Interaction page enables mouse effects by default: hold the left mouse button to gather nearby snow, then release to let it fall; clicking snowy trees shakes snow loose without magnetizing snow during that press. Moving the pointer alone does not attract snow. Tune fire gust power, snow attraction radius and pull, held-flake limit, tree snow showers, and ground-trail lifetime there. Mouse input is observed only while the pointer is over the desktop; it does not capture clicks, so desktop icons and their context menus remain usable. Ground trails can fade after 1-60 seconds or remain until the scene reloads. Fire speed is independent of FPS; setting Fire power or Fire speed to 0 hides the campfire, including its logs, embers, and glow.
+- Choose **Setup** for Start menu shortcuts and uninstall support.
+- Choose **ZIP** for a portable copy. Extract the whole archive, keep the files together, and open `asciiwall.exe`.
+
+The current GitHub installer is unsigned. Microsoft Defender SmartScreen may show **Unknown publisher** when you open the download. Get AsciiWall from the release page above and use the matching SHA-256 file to verify the download. [Verify a release download](RELEASING.md#verify-a-download)
+
+## Make it yours
+
+Open **AsciiWall Settings** from the tray or Start menu.
+
+![The Settings window showing the three scene presets](docs/media/settings.png)
+
+- Pick **Classic Campfire**, **Quiet Night**, or **Snowstorm** in Presets. Save a named preset to reuse or share. Shared `.awpreset` files carry scene values only.
+- Mix section presets in **Scene** or tune individual values for the moon, clouds, snowfall, fire, tree lights, and more. **Size** adjusts the composition. Use **Apply full size profile** to include the original size profile's weather and effects.
+- Press **Ctrl+F** to find a setting. Choose **Save** to apply your draft or **Cancel** to discard it.
+- Use **System** to enable the wallpaper, control its frame rate and startup, or select AsciiWall as your account's screensaver. Windows manages the idle timeout and sign-in options.
+
+Hold the left mouse button over the desktop to gather snow, then release it to let the snow fall. Click a snowy tree to shake it. Nearby pointer movement can disturb the fire or leave a trail in the snow. Desktop icons and their context menus remain usable. Setting Fire power or Fire speed to zero hides the campfire, including its logs, embers, and glow.
+
+Settings are stored in `%APPDATA%\AsciiWall\settings.ini`. [About the author](ABOUT.md)
+
+## Feedback
+
+Share how installation, Settings, or the wallpaper worked on your PC. Include the AsciiWall version and the wording of any Windows prompt. [Send feedback on GitHub](https://github.com/Vovanosa/ASCII-wall/issues/new/choose)
 
 ## Build from source
 
@@ -20,6 +40,7 @@ Building requires Windows x64 and [w64devkit](https://github.com/skeeto/w64devki
 
 ```text
 make
+make test
 make package
 ```
 

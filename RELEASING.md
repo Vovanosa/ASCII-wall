@@ -10,7 +10,7 @@ This guide covers local development, testing published builds, and creating GitH
 - Development and installed builds use the same single-instance lock and `%APPDATA%\AsciiWall\settings.ini`. They cannot run independently under the same Windows account, and their settings are shared.
 - For isolated release testing, use Windows Sandbox, a VM, or a separate Windows account. Avoid installing a test build over your regular per-user installation if you want to keep it unchanged.
 
-The **Defaults** button restores scene controls but leaves both Screen checkboxes unchanged: wallpaper enabled and Windows startup retain their current states.
+**Reset section** restores the controls on the current page. **Apply full size profile** updates the composition and scene values together. Scene presets preserve wallpaper enablement, startup, screensaver selection, and render FPS.
 
 ## Build and test locally
 
@@ -18,8 +18,11 @@ Building requires Windows x64 and w64devkit. Building the installer also require
 
 ```text
 make
-make package installer
+make test package installer
+make test-windows
 ```
+
+`make test-windows` opens a temporary Settings window to exercise search, presets, accessibility names, and save and cancel behavior. It checks that Save preserves untouched INI values, including hand-edited precision, and that Settings and the Save button remain visible when the work area shrinks at the same DPI. It also tests startup and screensaver registration through a private registry namespace. The tests use a temporary INI and leave the current profile's AsciiWall and Windows choices intact.
 
 The root `VERSION` file is the single source for the Settings version and release filenames. Update it once when preparing a new version.
 
@@ -30,7 +33,37 @@ The outputs are:
 - `build\installer\AsciiWall-Setup-<version>.exe`
 - `build\installer\AsciiWall-Setup-<version>.exe.sha256`
 
-Test the ZIP or installer before publishing. Use a clean Windows account, Sandbox, or VM to verify first-run defaults. The installer can be removed from Windows **Settings → Apps → Installed apps**; it preserves `%APPDATA%\AsciiWall`. ZIP users remove the extracted folder themselves.
+Run `.\scripts\verify-release.ps1` from PowerShell to check both SHA-256 files, installer version metadata, and the complete ZIP payload against the build. Build `make build/shortcut-check.exe` and add `-ShortcutChecker .\build\shortcut-check.exe` to verify that Windows resolves the extracted Settings shortcut to its sibling executable. The check disables Shell search and tracking so it exercises relocation.
+
+Run `.\scripts\build-installer.ps1 -VerifyTasks` to exercise startup preferences with the actual Inno task policy before producing Setup. By default, Setup initializes startup from the account's current setting. Explicit `/TASKS` and startup-specific `/MERGETASKS` choices take precedence.
+
+To smoke-test the extracted ZIP's actual screensaver executable from an existing AsciiWall profile, build `make build/screensaver-check.exe` and pass the path to the extracted `asciiwall.scr` to it. This requires the bundled scene in the active profile. The check uses a fresh Windows desktop object to test fullscreen keyboard exit and the embedded preview. It verifies that the preview follows its host's size and stops when the host closes.
+
+## Clean Windows test
+
+Use a standard account and keep the usual Windows protections enabled. For each run, record the Windows build, AsciiWall version, download type, and exact wording of any Windows prompt. Use a fresh snapshot or account when switching between the ZIP and Setup.
+
+1. Download the candidate from GitHub in a browser if it has been published. Verify its checksum, then test Setup and the extracted ZIP separately. For the ZIP, use a path containing spaces and launch the included Settings shortcut.
+2. Check the first-run campfire, tray settings, and the Quiet Night preset. Save, exit through the tray, and reopen. Check that settings persist. Try activating another window that covers the desktop, then return to the wallpaper.
+3. For Setup, install the previous stable release first in a clean snapshot to test the upgrade. Change a scene setting, install the candidate, and verify the setting survived. Test opt-in startup across sign-out and sign-in.
+4. Select a different Windows screensaver before enabling AsciiWall's saver. Test the preview, idle launch, restore, and uninstall paths. Verify that a newer screensaver choice made in Windows survives when AsciiWall is disabled or removed. The installer is listed under **Settings → Apps → Installed apps** and preserves `%APPDATA%\AsciiWall`.
+5. Test keyboard navigation, Windows high contrast, a screen reader, and moving Settings between monitors with different DPI. Measure a longer CPU sample with the desktop visible before posting a public performance figure.
+
+For offline ZIP and Setup tests on a Windows Sandbox host, run `.\scripts\new-sandbox-test.ps1` to stage verified release files in a read-only folder. Pass `-PreviousSetup` for a verified older installer and `-LocalMsix` for an optional developer test package. Open the generated `.wsb` file on the host where it was generated. Use a networked disposable Windows installation for the browser and SmartScreen checks. [Windows Sandbox configuration](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file)
+
+## Measure the running wallpaper
+
+Build the standalone sampler with `make build/wallpaper-benchmark.exe`. Launch the exact release executable you want to measure and verify that the scene animates. Keep the display on and the Windows session unlocked. Record the Windows build, executable SHA-256, scene preset, and frame rate from Settings so the run can be reproduced.
+
+From PowerShell, collect a minute on the uncovered desktop:
+
+```powershell
+.\build\wallpaper-benchmark.exe uncovered 60 > .\build\wallpaper-uncovered.csv
+```
+
+The sampler prints the running executable's path and waits five seconds before recording, giving you time to expose the desktop. Run again with `covered` while an application covers the primary work area to measure the paused renderer. For a separate Settings-open run, open Settings before sampling, leave the wallpaper visible around it, and confirm `settings_open=1` in the CSV header. Discard incomplete output if the command exits with a nonzero status.
+
+Report median `private_working_bytes` and `total_working_bytes` separately in MiB. For CPU, divide the difference between the last and first `cpu_seconds` values by the change in `elapsed_seconds` and multiply by 100 for the percentage of one logical CPU. Divide again by the header's `logical_cpus` for the percentage of the machine. Repeat with the same preset, FPS, power source, resolution, and Settings state when comparing versions. [Windows process memory counters](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2)
 
 ## Commits and version tags
 
@@ -66,12 +99,15 @@ The workflow is `.github/workflows/release.yml`. It runs when a tag matching `vX
 1. Checks out the tagged source on a Windows runner.
 2. Reads the canonical version from `VERSION` and verifies the tag matches it.
 3. Installs GCC and Make through MSYS2 and Inno Setup.
-4. Runs `make package installer` with the tag's version.
-5. Creates the GitHub Release, generates release notes, and attaches the ZIP, installer, and both checksums.
+4. Runs the Lua scene regression checks and builds the portable ZIP and shortcut verifier.
+5. Runs the installer task regression checks and builds Setup.
+6. Verifies both checksums, installer metadata, the ZIP payload, and how Windows resolves the relocated shortcut.
+7. Attests the ZIP and installer so their GitHub build origin can be verified.
+8. Creates the GitHub Release, generates release notes, and attaches the ZIP, installer, and both checksums.
 
-The workflow uses the repository's built-in `GITHUB_TOKEN` with `contents: write`; no personal access token is required. After pushing a tag, follow the run under the repository's **Actions** tab. When it succeeds, find the release under **Releases**. Do not create the release manually; the workflow creates it.
+The workflow uses GitHub's built-in credentials for publishing and build attestation. After pushing a tag, follow the run under the repository's **Actions** tab. When it succeeds, find the release under **Releases**. The workflow creates the release.
 
-If an Actions run fails, open the run and inspect the failed step's log. Rerun it for a temporary failure. If source code needs fixing, commit and push the fix first. A tag still points to its original commit.
+If an Actions run fails, open the run and inspect the failed step's log. Rerun it for a temporary failure. The workflow leaves previously published downloads intact, and reports a draft or missing assets for review. If source code needs fixing, commit and push the fix first. A tag still points to its original commit.
 
 Only if the failed tag has **no GitHub Release**, you may retarget it to the fixed commit:
 
@@ -95,5 +131,31 @@ Users choose one release asset:
 
 The `.sha256` files are optional integrity checks. GitHub's automatic **Source code** archives are not needed to run AsciiWall.
 
-Windows SmartScreen may warn that the publisher is unknown because the installer is not code-signed. Publishing a new version does not remove that warning; code signing and publisher reputation are separate from the release workflow.
+## Verify a download
+
+1. Open the [official release page](https://github.com/Vovanosa/ASCII-wall/releases/latest).
+2. Download the Setup or ZIP and the matching `.sha256` file into the same folder.
+3. In PowerShell, switch to that folder and set `$asset` to the filename you downloaded.
+
+```powershell
+$asset = '.\AsciiWall-Setup-0.1.5.exe'
+$expected = ((Get-Content -LiteralPath "$asset.sha256" -Raw).Trim() -split '\s+')[0]
+(Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -eq $expected
+```
+
+`True` means the file matches the checksum from that release. If it returns `False`, download the matching pair again from the official release page.
+
+The current GitHub installer is unsigned, so Windows may show **Unknown publisher**. Checksums verify file integrity. Windows evaluates publisher and download reputation separately. [Microsoft SmartScreen guidance](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+
+For releases built with attestations, use `gh attestation verify <downloaded-file> -R Vovanosa/ASCII-wall` to verify build provenance. [GitHub artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)
+
+## Microsoft Store prototype
+
+Build the normal native app, then pass the path to the Windows SDK's `MakeAppx.exe` to `scripts/build-msix.ps1`. The script creates an unsigned prototype under `build/msix/` and accepts `-DistDirectory` for an isolated build. `-IdentityName` and `-Publisher` allow values assigned by Partner Center for a future submission.
+
+For an isolated Windows 11 test VM, pass `-LocalUnsigned` to generate a developer test MSIX with a separate package identity and filename. Use Microsoft's documented unsigned-package test procedure in the VM. Test wallpaper attachment, startup, screensaver launch and restoration, and migration of settings across install and update. Package installation and virtualized registry behavior still need verification. [Unsigned development packages](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package) · [Microsoft Store packaging](https://learn.microsoft.com/en-us/windows/apps/publish/get-started) · [MSIX desktop runtime behavior](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes)
+
+## WinGet draft
+
+Run `.\scripts\new-winget-manifest.ps1` after the stable GitHub release is published. The generator reads the official Setup URL and SHA-256 digest from the tagged GitHub release and writes a per-user x64 manifest set under `build/winget/manifests/`. Use `winget validate --manifest <version-directory>` for the schema check. Test the installer in an isolated environment before submitting the manifests to Microsoft. [WinGet validation](https://learn.microsoft.com/en-us/windows/package-manager/winget/validate) · [WinGet submissions](https://learn.microsoft.com/en-us/windows/package-manager/package/repository)
 

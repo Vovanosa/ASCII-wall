@@ -60,6 +60,7 @@ end
 local W, H, GY, FW, FH, FX, FY, DECAY
 local heat, stars, flakes, sparks, coals, trees = {}, {}, {}, {}, {}, {}
 local groundCh, groundD = {}, {}
+local moonRows, clouds, skyHeight
 local groundTraces = {}
 local fireClock, glow, glowTimer = 0, 1, 0
 local coalTimer = 0
@@ -68,6 +69,75 @@ local previousMouseX, previousMouseY
 local fireGust = { x = 0, y = 0, dx = 0, dy = 0, strength = 0 }
 local settings
 local mouseGatherSuppressed = false
+
+local CLOUD_BANDS = {
+  { "      .--~-------.     ", "  .---===----~~------.  ", "       '--------'      " },
+  { "       .---~---.       ", "    .---~-------~-..   ", "          '----'       " },
+  { "  .---~----------..    ", "     '---==--------'   ", "            '---'      " },
+}
+local CLOUD_COLORS = { 0x27334c, 0x394961, 0x202c42 }
+local METEOR_CH = { "*", "\\", "\\", ".", "." }
+local METEOR_COLORS = { 0xddeaff, 0x8799b4, 0x65788f, 0x485b73, 0x32435d }
+
+local function init_sky()
+  skyHeight = max(0, min(GY, floor(H * 0.54)))
+  moonRows, clouds = {}, {}
+  if settings.moonPhase > 0 and skyHeight >= 5 and W >= 9 then
+    local ry = min(settings.moonSize, floor((skyHeight - 1) / 2), floor((W - 1) / 4))
+    local rx = ry * 2
+    local cx = rx + floor((W - 1 - 2 * rx) * settings.moonX)
+    local cy = ry + floor((skyHeight - 1 - 2 * ry) * settings.moonY)
+    local phase = settings.moonPhase
+    for dy = -ry, ry do
+      local half = floor(rx * sqrt(max(0, 1 - (dy / (ry + 0.35)) ^ 2)))
+      local firstLit = phase == 3 and -half or (phase == 2 and 0 or floor(half * 0.55))
+      local shaded = {}
+      for dx = firstLit, half do
+        local edge = (dx / (rx + 0.5)) ^ 2 + (dy / (ry + 0.35)) ^ 2
+        local texture = (dx * 13 + dy * 23 + dx * dy * 3) % 17
+        shaded[#shaded + 1] = edge > 0.86 and "." or texture < 3 and ":" or texture < 9 and "o" or "O"
+      end
+      moonRows[#moonRows + 1] = { cx - half, cy + dy, 2 * half + 1, cx + firstLit, table.concat(shaded) }
+    end
+  end
+
+  local count = skyHeight >= 4 and ceil(settings.cloudCoverage * 5) or 0
+  for i = 1, count do
+    local band = CLOUD_BANDS[(i - 1) % #CLOUD_BANDS + 1]
+    local y = floor((skyHeight - #band) * ((i * 37) % 100) / 100)
+    clouds[i] = { y, floor((W + #band[1]) * (i - 0.5) / count), band }
+  end
+end
+
+local function draw_sky(t)
+  for _, row in ipairs(moonRows) do
+    fill(row[1], row[2], row[3], 1, " ", background, background)
+    text(row[4], row[2], row[5], 0xc6d7f0)
+  end
+  if settings.shootingStars > 0 and W >= 16 and skyHeight >= 8 then
+    local period = 60 / settings.shootingStars
+    local time = t + period - 5
+    local age = time % period
+    if age < 1.1 then
+      local event = floor(time / period)
+      local dx = floor(age * min(17, W * 0.22))
+      local x = (event * 37 + floor(W * 0.17)) % max(1, W - 20) + dx
+      local y = (event * 17 + 2) % (skyHeight - 6) + floor(dx / 3)
+      for i = #METEOR_CH, 1, -1 do
+        if i <= dx + 1 then
+          put(x - i + 1, y - floor((i - 1) / 3), METEOR_CH[i], METEOR_COLORS[i])
+        end
+      end
+    end
+  end
+  local shift = floor(t * settings.cloudSpeed)
+  for _, cloud in ipairs(clouds) do
+    local band = cloud[3]
+    local width = #band[1]
+    local x = (cloud[2] + shift) % (W + width) - width
+    for i, row in ipairs(band) do text(x, cloud[1] + i - 1, row, CLOUD_COLORS[i]) end
+  end
+end
 
 local function resetFlake(f, anywhere)
   local l = rand(1, 3)
@@ -196,6 +266,13 @@ function init()
     starsDensity = clamp(cfg("stars_density", 1), 0, 5),
     starsSpeed = clamp(cfg("stars_speed", 1), 0, 10),
     starsVariety = clamp(cfg("stars_variety", 1), 0, 1),
+    moonPhase = floor(clamp(cfg("moon_phase", 0), 0, 3) + 0.5),
+    moonSize = floor(clamp(cfg("moon_size", 4), 2, 9) + 0.5),
+    moonX = clamp(cfg("moon_x", 75), 0, 100) / 100,
+    moonY = clamp(cfg("moon_y", 25), 0, 100) / 100,
+    cloudCoverage = clamp(cfg("cloud_coverage", 0), 0, 1),
+    cloudSpeed = clamp(cfg("cloud_speed", 1.5), 0, 12),
+    shootingStars = clamp(cfg("shooting_stars", 0), 0, 6),
     snowDensity = clamp(cfg("snow_density", 1), 0, 5),
     snowSpeed = clamp(cfg("snow_speed", 1), 0, 10),
     snowDrift = clamp(cfg("snow_drift", 1), 0, 5),
@@ -223,6 +300,7 @@ function init()
     coalRate = max(0, cfg("coal_rate", 0.35)),
     glowPower = clamp(cfg("glow_power", 1), 0, 3)
   }
+  init_sky()
 
   FW = max(14, min(max(14, W - 2), floor(W * 0.11 * settings.fireWidth)))
   FH = max(10, min(24, floor(H * 0.28 * (0.7 + settings.firePower * 0.30))))
@@ -517,6 +595,7 @@ function update(t, dt, input)
     local bright = b > 0.72
     put(s.x, s.y, bright and "+" or ".", bright and s.bright or s.color)
   end
+  if settings.moonPhase > 0 or settings.cloudCoverage > 0 or settings.shootingStars > 0 then draw_sky(t) end
 
   update_ground_trace(input, t)
   update_fire_gust(input, dt)

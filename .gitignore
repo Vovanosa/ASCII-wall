@@ -9,3 +9,7 @@
 .vs/
 Thumbs.db
 Desktop.ini
+
+# Local workspace notes
+AGENTS.md
+*.local.md

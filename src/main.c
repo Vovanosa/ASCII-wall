@@ -56,6 +56,7 @@ static const GUID kAcDc         = {0x5d3e9a59,0xe9d5,0x4b00,{0xa6,0xbd,0xff,0x34
 
 static struct {
     HWND ctl, wall;                      /* приховане керуюче вікно; вікно шпалер */
+    HWND preview_parent;
     UINT msg_taskbar;
     NOTIFYICONDATAW tray;
     BOOL tray_added;
@@ -233,7 +234,10 @@ static void update_monitor(void) {
 
 /* Створює шрифт і (пере)розподіляє сітку під розмір монітора */
 static BOOL apply_font(void) {
-    HFONT f = CreateFontW(-MulDiv(g.font_size, GetDpiForSystem(), 96), 0, 0, 0, FW_NORMAL,
+    int height = MulDiv(g.font_size, GetDpiForSystem(), 96);
+    if (g.preview_parent)
+        height = max(3, min(height, min(g.mon.right / 36, g.mon.bottom / 18)));
+    HFONT f = CreateFontW(-height, 0, 0, 0, FW_NORMAL,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, g.font_name);
     if (!f) {
@@ -320,6 +324,7 @@ static BOOL apply_font(void) {
     }
     g.cw = cw; g.chh = chh;
     g.vis_rows = min(g.rows, (g.work.bottom - g.mon.top) / g.chh);
+    if (g.preview_parent) g.vis_rows = max(1, g.vis_rows);
     g.full_redraw = TRUE;
     return TRUE;
 }
@@ -542,12 +547,20 @@ static BOOL attach(void) {
 }
 
 static BOOL create_screensaver_window(void) {
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    if (g.preview_parent) {
+        if (!GetClientRect(g.preview_parent, &g.mon) || IsRectEmpty(&g.mon)) return FALSE;
+        g.work = g.mon;
+        g.wall = CreateWindowExW(0, CLS_WALL, L"AsciiWall", WS_CHILD,
+            0, 0, g.mon.right, g.mon.bottom, g.preview_parent, NULL, instance, NULL);
+        return g.wall != NULL;
+    }
     update_monitor();
     g.work = g.mon;
     GetCursorPos(&g.input_origin);
     g.wall = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, CLS_WALL, L"AsciiWall",
         WS_POPUP, g.mon.left, g.mon.top, g.mon.right - g.mon.left,
-        g.mon.bottom - g.mon.top, NULL, NULL, GetModuleHandleW(NULL), NULL);
+        g.mon.bottom - g.mon.top, NULL, NULL, instance, NULL);
     return g.wall != NULL;
 }
 
@@ -673,8 +686,23 @@ static void push_mouse_input(lua_State *L) {
     lua_setfield(L, -2, "vy");
 }
 
+static BOOL update_preview_bounds(void) {
+    RECT bounds;
+    if (!GetClientRect(g.preview_parent, &bounds) || GetParent(g.wall) != g.preview_parent) {
+        PostMessageW(g.ctl, WM_CLOSE, 0, 0);
+        return FALSE;
+    }
+    if (IsRectEmpty(&bounds)) return FALSE;
+    if (!EqualRect(&g.mon, &bounds)) {
+        g.work = g.mon = bounds;
+        SetWindowPos(g.wall, NULL, 0, 0, bounds.right, bounds.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (apply_font() && g.L && g.scene_ok) g.scene_ok = call_init(g.L);
+    }
+    return TRUE;
+}
+
 static void tick(void) {
-    if (!g.wall || !g.back) return;
+    if (!g.wall || (g.preview_parent && !update_preview_bounds()) || !g.back) return;
     LARGE_INTEGER now; QueryPerformanceCounter(&now);
     double t  = (double)(now.QuadPart - g.t0.QuadPart) / g.qpf.QuadPart;
     double dt = (double)(now.QuadPart - g.tprev.QuadPart) / g.qpf.QuadPart;
@@ -697,6 +725,7 @@ static void tick(void) {
 }
 
 static void relayout(void) {          /* зміна роздільності / панелі задач */
+    if (g.preview_parent) return;    /* preview bounds follow the host window */
     update_monitor();
     if (g.screen_saver) g.work = g.mon;
     BOOL font_ok = apply_font();
@@ -714,18 +743,19 @@ static void relayout(void) {          /* зміна роздільності / �
 /* ───────────── віконні процедури ───────────── */
 
 static LRESULT CALLBACK wall_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    BOOL full_screen = g.screen_saver && !g.preview_parent;
     switch (m) {
     case WM_ERASEBKGND: return 1;
     case WM_NCHITTEST:
-        return g.screen_saver ? HTCLIENT : HTTRANSPARENT;
+        return full_screen ? HTCLIENT : HTTRANSPARENT;
     case WM_SETCURSOR:
-        if (g.screen_saver) {
+        if (full_screen) {
             SetCursor(NULL);
             return TRUE;
         }
         break;
     case WM_MOUSEMOVE:
-        if (g.screen_saver) {
+        if (full_screen) {
             POINT p;
             if (GetCursorPos(&p) &&
                 (abs(p.x - g.input_origin.x) >= 4 || abs(p.y - g.input_origin.y) >= 4))
@@ -739,19 +769,19 @@ static LRESULT CALLBACK wall_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_MBUTTONDOWN:
     case WM_XBUTTONDOWN:
     case WM_MOUSEWHEEL:
-        if (g.screen_saver) {
+        if (full_screen) {
             PostMessageW(g.ctl, WM_CLOSE, 0, 0);
             return 0;
         }
         break;
     case WM_LBUTTONDOWN:
-        if (g.screen_saver) {
+        if (full_screen) {
             PostMessageW(g.ctl, WM_CLOSE, 0, 0);
             return 0;
         }
         break;
     case WM_LBUTTONUP:
-        if (g.screen_saver) {
+        if (full_screen) {
             PostMessageW(g.ctl, WM_CLOSE, 0, 0);
             return 0;
         }
@@ -1193,35 +1223,61 @@ static BOOL screensaver_start_now(void) {
     return (INT_PTR)ShellExecuteW(NULL, L"open", path, L"/s", directory, SW_SHOWNORMAL) > 32;
 }
 
-static BOOL command_has_argument(const WCHAR *expected) {
-    int count = 0;
-    LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &count);
-    if (!arguments) return FALSE;
-    BOOL found = FALSE;
+static BOOL command_has_argument(int count, LPWSTR *arguments, const WCHAR *expected) {
     for (int i = 1; i < count; i++) {
-        if (lstrcmpiW(arguments[i], expected) == 0) {
-            found = TRUE;
-            break;
-        }
+        if (lstrcmpiW(arguments[i], expected) == 0) return TRUE;
     }
-    LocalFree(arguments);
-    return found;
+    return FALSE;
+}
+
+static BOOL find_preview_parent(int count, LPWSTR *arguments, HWND *parent) {
+    for (int i = 1; i < count; i++) {
+        const WCHAR *value;
+        if (!_wcsicmp(arguments[i], L"/p"))
+            value = i + 1 < count ? arguments[i + 1] : L"";
+        else if (!_wcsnicmp(arguments[i], L"/p:", 3))
+            value = arguments[i] + 3;
+        else
+            continue;
+        if (*value < L'0' || *value > L'9') return FALSE;
+        WCHAR *end;
+        unsigned long long handle = wcstoull(value, &end, 10);
+        if (*end || handle > UINTPTR_MAX) return FALSE;
+        *parent = (HWND)(UINT_PTR)handle;
+        return IsWindow(*parent);
+    }
+    return TRUE;
 }
 
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
-    BOOL open_settings = command_has_argument(L"--settings");
-    BOOL screen_saver = command_has_argument(L"/s") || command_has_argument(L"--screensaver");
-    if (command_has_argument(L"--quit")) { HWND h = FindWindowW(CLS_CTL, NULL); if (h) PostMessageW(h, WM_CLOSE, 0, 0); return 0; }
-    if (command_has_argument(L"--screensaver-uninstall")) return screensaver_set(FALSE) ? 0 : 1;
-    if (command_has_argument(L"--install"))   return autostart_set(TRUE) ? 0 : 1;
-    if (command_has_argument(L"--uninstall")) return autostart_set(FALSE) ? 0 : 1;
+    int count = 0;
+    LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!arguments) return 1;
+    BOOL preview_valid = find_preview_parent(count, arguments, &g.preview_parent);
+    BOOL open_settings = command_has_argument(count, arguments, L"--settings");
+    BOOL screen_saver = g.preview_parent || command_has_argument(count, arguments, L"/s") ||
+        command_has_argument(count, arguments, L"--screensaver");
+    BOOL quit = command_has_argument(count, arguments, L"--quit");
+    BOOL remove_saver = command_has_argument(count, arguments, L"--screensaver-uninstall");
+    BOOL install = command_has_argument(count, arguments, L"--install");
+    BOOL uninstall = command_has_argument(count, arguments, L"--uninstall");
+    LocalFree(arguments);
+    if (!preview_valid) return 1;
+    if (quit) { HWND h = FindWindowW(CLS_CTL, NULL); if (h) PostMessageW(h, WM_CLOSE, 0, 0); return 0; }
+    if (remove_saver) return screensaver_set(FALSE) ? 0 : 1;
+    if (install) return autostart_set(TRUE) ? 0 : 1;
+    if (uninstall) return autostart_set(FALSE) ? 0 : 1;
     if (open_settings) {
         HWND existing = FindWindowW(CLS_CTL, NULL);
         if (existing) { PostMessageW(existing, WM_APP_SETTINGS, 0, 0); return 0; }
     }
 
-    CreateMutexW(NULL, FALSE, screen_saver ? L"Local\\AsciiWall.ScreenSaver" : L"Local\\AsciiWall");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;            /* один екземпляр */
+    if (g.preview_parent) {
+        if (!SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(g.preview_parent))) return 1;
+    } else {
+        CreateMutexW(NULL, FALSE, screen_saver ? L"Local\\AsciiWall.ScreenSaver" : L"Local\\AsciiWall");
+        if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;        /* один екземпляр */
+    }
 
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
 #ifdef PROCESS_POWER_THROTTLING_CURRENT_VERSION                       /* EcoQoS / «режим ефективності» */
@@ -1271,8 +1327,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
         g.enabled = TRUE;
         g.covered = FALSE;
         if (!create_screensaver_window()) {
-            MessageBoxW(NULL, L"Could not create the AsciiWall screensaver window.",
-                        L"AsciiWall", MB_OK | MB_ICONERROR);
+            if (!g.preview_parent)
+                MessageBoxW(NULL, L"Could not create the AsciiWall screensaver window.",
+                            L"AsciiWall", MB_OK | MB_ICONERROR);
             DestroyWindow(g.ctl);
             return 1;
         }
@@ -1280,11 +1337,13 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     update_mouse_hook();
     load_scene();
     if (screen_saver) {
-        ShowWindow(g.wall, SW_SHOW);
+        ShowWindow(g.wall, g.preview_parent ? SW_SHOWNOACTIVATE : SW_SHOW);
         UpdateWindow(g.wall);
-        SetForegroundWindow(g.wall);
-        SetFocus(g.wall);
-        SetCursor(NULL);
+        if (!g.preview_parent) {
+            SetForegroundWindow(g.wall);
+            SetFocus(g.wall);
+            SetCursor(NULL);
+        }
     }
 
     if (!screen_saver) {
@@ -1307,7 +1366,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     g.ini_watch = FindFirstChangeNotificationW(g.config_dir, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
     if (!screen_saver) g.covered = desktop_covered();
     set_running(TRUE);
-    if (open_settings) PostMessageW(g.ctl, WM_APP_SETTINGS, 0, 0);
+    if (open_settings && !screen_saver) PostMessageW(g.ctl, WM_APP_SETTINGS, 0, 0);
 
     /* Головний цикл: без опитування. У паузі таймер скасовано — потік спить. */
     MSG msg;
@@ -1336,6 +1395,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
         }
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) goto done;
+            if (settings_ui_translate(&msg)) continue;
             TranslateMessage(&msg); DispatchMessageW(&msg);
         }
     }
@@ -1347,7 +1407,7 @@ done:
     if (g.wall) {                                          /* повернути звичайні шпалери */
         HWND p = GetParent(g.wall);
         BOOL was_screensaver = g.screen_saver;
-        if (was_screensaver) SetCursor(LoadCursorW(NULL, IDC_ARROW));
+        if (was_screensaver && !g.preview_parent) SetCursor(LoadCursorW(NULL, IDC_ARROW));
         g.screen_saver = FALSE;
         DestroyWindow(g.wall);
         if (!was_screensaver)

@@ -1,9 +1,12 @@
 AsciiWall - Windows x64
 
 INSTALL
-If you downloaded Setup.exe, run it and follow the installer.
+Download Setup or ZIP from https://github.com/Vovanosa/ASCII-wall/releases.
+If you downloaded Setup, open it and follow the installer.
 If you downloaded the ZIP, extract the complete archive to a folder and keep all files
 together. Double-click asciiwall.exe to start the wallpaper.
+The current GitHub installer is unsigned, so SmartScreen may show Unknown publisher.
+The matching .sha256 file on the release page can be used to verify the download.
 
 OPEN SETTINGS
 The visual settings window is built into asciiwall.exe. Use the "AsciiWall Settings"
@@ -13,14 +16,13 @@ icon. The shortcut starts AsciiWall if it is not already running.
 SETTINGS AND STARTUP
 Your active settings are stored in %APPDATA%\AsciiWall\settings.ini.
 The first launch copies the included settings.ini there if no settings file exists yet.
-Settings are organized into General (Screen and Screensaver), Scene (Weather, Fire,
-Trees and Lights, Ground and Effects, and Size), and Interaction categories. Scene >
-Size selects Small, Medium, or Large and immediately applies that size's scene profile.
-Click Save to keep the changes. The size selection is saved and is not changed by Defaults.
-Search finds settings by name or keyword; results are alphabetized and paged. Selecting a
-result opens its page and focuses the control.
-Use General > Screen to enable or disable the wallpaper and control Windows startup.
-General > Screensaver can select AsciiWall for this Windows account or start it immediately.
+Choose a look in Presets, or use Scene to adjust the sky, weather, fire, trees and lights,
+ground effects, or size. Size changes the composition. Apply full size profile also
+changes the profile's weather and effects. The Sky page has moon, cloud, and shooting
+star controls. Use the local preset list or open a shared .awpreset file to preview it.
+Save applies your draft. Cancel discards it. Press Ctrl+F to find a setting by name.
+Use System > Screen to enable or disable the wallpaper and control Windows startup.
+System > Screensaver can select AsciiWall for this Windows account or start it now.
 This per-user option is not a named entry in Windows' screensaver picker; Windows' idle
 timeout and sign-in options remain unchanged.
 Disabling AsciiWall restores the previous Windows screensaver selection unless you chose
@@ -40,7 +42,7 @@ campfire, including its logs, embers, and glow.
 EXIT OR REMOVE
 To close AsciiWall, choose Exit AsciiWall from its tray menu.
 Before removing a ZIP program folder, turn off both Run at Windows startup and the
-AsciiWall screensaver in Screen settings. The installer restores the previous screensaver
+AsciiWall screensaver in System. The installer restores the previous screensaver
 selection on uninstall if AsciiWall is still selected.
 To also remove your personal settings, delete %APPDATA%\AsciiWall.
 

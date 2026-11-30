@@ -14,5 +14,6 @@ void settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
                       SettingsScreensaverFn set_screensaver, BOOL screensaver_enabled,
                       SettingsScreensaverStartFn start_screensaver);
 void settings_ui_close(void);
+BOOL settings_ui_translate(MSG *message);
 
 #endif

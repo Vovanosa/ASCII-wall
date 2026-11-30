@@ -1,0 +1,37 @@
+name: AsciiWall feedback
+description: Tell us how installation, Settings, and the wallpaper worked on your PC.
+body:
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows version
+      options:
+        - Windows 11
+        - Windows 10
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: download
+    attributes:
+      label: Download
+      options:
+        - Setup installer
+        - Portable ZIP
+        - Built from source
+    validations:
+      required: true
+  - type: textarea
+    id: launch
+    attributes:
+      label: Download and first launch
+      description: Did the wallpaper run? If Windows showed a prompt, share its wording and the AsciiWall version.
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings and wallpaper
+      description: Tell us whether you could find Settings and switch a preset, and what you liked or found confusing.
+    validations:
+      required: true

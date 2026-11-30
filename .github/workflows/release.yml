@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -40,11 +42,26 @@ jobs:
         shell: pwsh
         run: choco install innosetup --yes --no-progress
 
-      - name: Build ZIP and installer
+      - name: Test scene and build portable ZIP
         shell: msys2 {0}
-        run: make package installer
+        run: make test build/shortcut-check.exe package
 
-      - name: Create or update GitHub release
+      - name: Test installer task choices and build Setup
+        shell: pwsh
+        run: ./scripts/build-installer.ps1 -VerifyTasks
+
+      - name: Verify release contents
+        shell: pwsh
+        run: ./scripts/verify-release.ps1 -ShortcutChecker ./build/shortcut-check.exe
+
+      - name: Attest release assets
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            build/AsciiWall-${{ env.VERSION }}-windows-x64.zip
+            build/installer/AsciiWall-Setup-${{ env.VERSION }}.exe
+
+      - name: Publish GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,12 +79,21 @@ jobs:
             }
           }
 
-          gh release view $tag *> $null
+          $releaseJson = gh release view $tag --json isDraft,assets 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag @assets --clobber
-          } else {
-            gh release create $tag @assets --title "AsciiWall $tag" --generate-notes
+            $release = $releaseJson | ConvertFrom-Json
+            if ($release.isDraft) {
+              throw "A draft already exists for $tag. Review its contents before publishing."
+            }
+            $expectedNames = $assets | ForEach-Object { Split-Path -Leaf $_ }
+            $missingNames = @($expectedNames | Where-Object { $_ -cnotin $release.assets.name })
+            if ($missingNames.Count) {
+              throw "The published release $tag is missing assets: $($missingNames -join ', ')."
+            }
+            Write-Output "Release $tag is already published and has all expected assets."
+            return
           }
+          gh release create $tag @assets --verify-tag --title "AsciiWall $tag" --generate-notes
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
