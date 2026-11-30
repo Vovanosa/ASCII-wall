@@ -68,6 +68,12 @@ int wmain(void) {
     assert(draft(L"moon_phase") == 1 && draft(L"fps") == 23 && draft(L"tree_count") == 8);
     assert(IsWindowEnabled(s_save) && GetPrivateProfileIntW(L"scene", L"moon_phase", 0, ini) == 0);
 
+    SetWindowTextW(s_search_edit, L"  FPS battery  ");
+    assert(s_search_match_count == 1 &&
+           !wcscmp(s_search_targets[s_search_matches[0]].key, L"fps_battery"));
+    SetWindowTextW(s_search_edit, L"battery fps");
+    assert(s_search_match_count == 1 &&
+           !wcscmp(s_search_targets[s_search_matches[0]].key, L"fps_battery"));
     SetWindowTextW(s_search_edit, L"moon phase");
     assert(s_current_category == CATEGORY_SEARCH && s_search_match_count == 1);
     SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
@@ -85,13 +91,22 @@ int wmain(void) {
     SendMessageW(s_section_apply, BM_CLICK, 0, 0);
     assert(fabs(draft(L"snow_density") - 2.6) < 0.0001 && draft(L"moon_phase") == 2
            && draft(L"stars_density") == stars);
+    PresetDraft imported;
+    write_bytes(invalid, "AsciiWall preset 1\nsize=3\n");
+    assert(parse_preset(invalid, &imported));
+    assert(imported.pages == ((1U << PAGE_SIZE) | (1U << PAGE_FIRE) | (1U << PAGE_TREES)));
+    apply_preset_draft(&imported);
+    assert(selected_scene_size() == 3 && draft(L"tree_count") == 6 && fabs(draft(L"fire_width") - 1.55) < 0.0001);
+    write_bytes(invalid, "AsciiWall preset 1\nsize=3\ntree_count=9\n");
+    assert(parse_preset(invalid, &imported));
+    apply_preset_draft(&imported);
+    assert(draft(L"tree_count") == 9 && fabs(draft(L"fire_width") - 1.55) < 0.0001);
     show_page(PAGE_SIZE);
     SendMessageW(s_size_combo, CB_SETCURSEL, 2, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_SIZE_COMBO, CBN_SELCHANGE), (LPARAM)s_size_combo);
     assert(draft(L"tree_count") == 6 && fabs(draft(L"snow_density") - 2.6) < 0.0001);
 
     assert(write_preset_file(profile));
-    PresetDraft imported;
     assert(parse_preset(profile, &imported));
     assert(imported.size == 3 && !imported.has_value[find_control(L"fps")]);
     assert(imported.values[find_control(L"moon_phase")] == 2);
@@ -155,6 +170,18 @@ int wmain(void) {
     assert(GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 31 && draft(L"fps") == 31);
     assert(GetPrivateProfileIntW(L"engine", L"mouse_interactions", 1, ini) == 0 && !checked(s_mouse_interactions));
     assert(reloads == 2 && !IsWindowEnabled(s_save));
+    settings_ui_close();
+
+    write_bytes(ini, "[scene]\ncloud_coverage=0.04\nmouse_fire_power=1.037\n");
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
+    assert(draft(L"cloud_coverage") == 0 && !IsWindowEnabled(s_save));
+    SendMessageW(s_preset_buttons[0], BM_CLICK, 0, 0);
+    assert(IsWindowEnabled(s_save));
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    GetPrivateProfileStringW(L"scene", L"cloud_coverage", L"", raw, ARRAYSIZE(raw), ini);
+    assert(!wcscmp(raw, L"0.0"));
+    GetPrivateProfileStringW(L"scene", L"mouse_fire_power", L"", raw, ARRAYSIZE(raw), ini);
+    assert(!wcscmp(raw, L"1.037") && !IsWindowEnabled(s_save));
     settings_ui_close();
     assert(DeleteFileW(ini));
     assert(DeleteFileW(profile));

@@ -8,16 +8,17 @@
 
 typedef struct {
     DWORD process_id;
+    const WCHAR *class_name;
     HWND window;
 } SaverWindow;
 
-static BOOL CALLBACK find_saver(HWND window, LPARAM context) {
+static BOOL CALLBACK find_window(HWND window, LPARAM context) {
     SaverWindow *target = (SaverWindow *)context;
     DWORD owner = 0;
     WCHAR class_name[32];
     GetWindowThreadProcessId(window, &owner);
     if (owner == target->process_id && GetClassNameW(window, class_name, ARRAYSIZE(class_name))
-        && !wcscmp(class_name, L"AsciiWall.View")) {
+        && !wcscmp(class_name, target->class_name)) {
         target->window = window;
         return FALSE;
     }
@@ -61,12 +62,12 @@ static BOOL check_preview(const WCHAR *saver, WCHAR *desktop_name, WCHAR separat
     if (!parent || !CreateProcessW(saver, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
         goto done;
 
-    SaverWindow target = {.process_id = process.dwProcessId};
+    SaverWindow target = {.process_id = process.dwProcessId, .class_name = L"AsciiWall.View"};
     ULONGLONG deadline = GetTickCount64() + 5000;
     RECT rect = {0};
     do {
         dispatch_messages();
-        EnumChildWindows(parent, find_saver, (LPARAM)&target);
+        EnumChildWindows(parent, find_window, (LPARAM)&target);
         if (target.window && IsWindowVisible(target.window) && GetClientRect(target.window, &rect)) break;
     } while (WaitForSingleObject(process.hProcess, 25) == WAIT_TIMEOUT && GetTickCount64() < deadline);
     if (rect.right != 180 || rect.bottom != 132) {
@@ -109,6 +110,32 @@ static BOOL check_invalid_preview(const WCHAR *saver, WCHAR *desktop_name) {
         GetExitCodeProcess(process.hProcess, &exit_code) && exit_code != 0;
     close_process(&process);
     if (!ok) fputs("Invalid screensaver preview did not report an error.\n", stderr);
+    return ok;
+}
+
+static BOOL check_configuration(const WCHAR *saver, WCHAR *desktop_name, HDESK desktop,
+                                const WCHAR *arguments) {
+    WCHAR command[MAX_PATH + 30];
+    swprintf(command, ARRAYSIZE(command), L"\"%ls\" %ls", saver, arguments);
+    STARTUPINFOW startup = { .cb = sizeof startup, .lpDesktop = desktop_name };
+    PROCESS_INFORMATION process = {0};
+    if (!CreateProcessW(saver, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
+        return FALSE;
+    SaverWindow settings = {.process_id = process.dwProcessId, .class_name = L"AsciiWall.Settings"};
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    while (WaitForSingleObject(process.hProcess, 25) == WAIT_TIMEOUT && GetTickCount64() < deadline) {
+        EnumDesktopWindows(desktop, find_window, (LPARAM)&settings);
+        if (settings.window && IsWindowVisible(settings.window)) break;
+    }
+    SaverWindow controller = {.process_id = process.dwProcessId, .class_name = L"AsciiWall.Ctl"};
+    EnumDesktopWindows(desktop, find_window, (LPARAM)&controller);
+    DWORD exit_code;
+    BOOL ok = settings.window && IsWindowVisible(settings.window) && !controller.window &&
+        PostMessageW(settings.window, WM_CLOSE, 0, 0) &&
+        wait_for_exit(process.hProcess, 5000) == WAIT_OBJECT_0 &&
+        GetExitCodeProcess(process.hProcess, &exit_code) && exit_code == 0;
+    close_process(&process);
+    if (!ok) fputs("Screensaver configuration did not open and close without starting wallpaper.\n", stderr);
     return ok;
 }
 
@@ -159,10 +186,10 @@ int wmain(int argc, WCHAR *argv[]) {
         fprintf(stderr, "Could not start the extracted screensaver (%lu).\n", GetLastError());
         goto done;
     }
-    SaverWindow target = {.process_id = process.dwProcessId};
+    SaverWindow target = {.process_id = process.dwProcessId, .class_name = L"AsciiWall.View"};
     ULONGLONG deadline = GetTickCount64() + 5000;
     while (WaitForSingleObject(process.hProcess, 25) == WAIT_TIMEOUT && GetTickCount64() < deadline) {
-        EnumDesktopWindows(desktop, find_saver, (LPARAM)&target);
+        EnumDesktopWindows(desktop, find_window, (LPARAM)&target);
         if (target.window && IsWindowVisible(target.window)) break;
     }
     if (!target.window || !IsWindowVisible(target.window)) {
@@ -187,6 +214,9 @@ int wmain(int argc, WCHAR *argv[]) {
     if (!check_preview(saver, desktop_name, L' ') || !check_preview(saver, desktop_name, L':') ||
         !check_invalid_preview(saver, desktop_name)) goto done;
     puts("Packaged screensaver embedded in its preview host, resized, and exited with the host.");
+    if (!check_configuration(saver, desktop_name, desktop, L"/c") ||
+        !check_configuration(saver, desktop_name, desktop, L"/c:0")) goto done;
+    puts("Packaged screensaver opened and closed configuration without starting another wallpaper instance.");
     status = 0;
 
 done:

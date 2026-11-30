@@ -14,6 +14,7 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <sddl.h>
 #include <math.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -41,7 +42,9 @@ enum { TM_RELOAD = 1, TM_OCCLUDE, TM_REATTACH };
 #define ID_TRAY_ICON 1
 #define IDI_APP_ICON 1
 #define SAVER_STATE_KEY L"Software\\AsciiWall\\ScreenSaver"
+#define OWNED_SAVER_KEY SAVER_STATE_KEY L"\\OwnedBackups"
 #define DESKTOP_KEY L"Control Panel\\Desktop"
+#define AUTOSTART_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define RGBX(v) RGB(((v) >> 16) & 255, ((v) >> 8) & 255, (v) & 255)   /* 0xRRGGBB -> COLORREF */
 
 typedef struct { WCHAR ch; COLORREF fg, bg; } Cell;
@@ -809,15 +812,15 @@ static BOOL screensaver_set(BOOL on);
 static BOOL screensaver_get(BOOL *on);
 static BOOL screensaver_start_now(void);
 
-static void show_settings(void) {
+static HWND show_settings(SettingsReloadFn reload) {
     BOOL startup_enabled = FALSE, screensaver_enabled = FALSE;
     if (!autostart_get(&startup_enabled) || !screensaver_get(&screensaver_enabled)) {
         MessageBoxW(g.ctl, L"Could not read a Windows startup or screensaver setting.",
                     L"AsciiWall", MB_OK | MB_ICONERROR);
-        return;
+        return NULL;
     }
-    settings_ui_show(g.ctl, g.ini, check_reload, autostart_set, startup_enabled,
-                     screensaver_set, screensaver_enabled, screensaver_start_now);
+    return settings_ui_show(g.ctl, g.ini, reload, autostart_set, startup_enabled,
+                            screensaver_set, screensaver_enabled, screensaver_start_now);
 }
 
 static BOOL add_tray_icon(void) {
@@ -847,17 +850,17 @@ static void show_tray_menu(void) {
                               p.x, p.y, 0, g.ctl, NULL);
     DestroyMenu(menu);
     PostMessageW(g.ctl, WM_NULL, 0, 0);
-    if (cmd == ID_TRAY_SETTINGS) show_settings();
+    if (cmd == ID_TRAY_SETTINGS) show_settings(check_reload);
     if (cmd == ID_TRAY_EXIT) PostMessageW(g.ctl, WM_CLOSE, 0, 0);
 }
 
 static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_APP_TRAY) {
-        if (l == WM_LBUTTONDBLCLK) show_settings();
+        if (l == WM_LBUTTONDBLCLK) show_settings(check_reload);
         else if (l == WM_RBUTTONUP || l == WM_CONTEXTMENU) show_tray_menu();
         return 0;
     }
-    if (m == WM_APP_SETTINGS) { show_settings(); return 0; }
+    if (m == WM_APP_SETTINGS) { show_settings(check_reload); return 0; }
     switch (m) {
     case WM_TIMER:
         KillTimer(h, w);
@@ -871,9 +874,11 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         set_running(FALSE);
         return 0;
     case WM_POWERBROADCAST:
-        if (w == PBT_POWERSETTINGCHANGE) {
+        if (w == PBT_POWERSETTINGCHANGE && l) {
             const POWERBROADCAST_SETTING *s = (const POWERBROADCAST_SETTING *)l;
-            DWORD v = *(const DWORD *)s->Data;
+            DWORD v;
+            if (s->DataLength != sizeof v) return TRUE;
+            memcpy(&v, s->Data, sizeof v);
             if (!memcmp(&s->PowerSetting, &kDisplayState, sizeof(GUID))) g.display_off = (v == 0);
             if (!memcmp(&s->PowerSetting, &kAcDc, sizeof(GUID)))         g.on_battery  = (v != 0);
             set_running(TRUE);
@@ -903,53 +908,6 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 /* ───────────── автозапуск і точка входу ───────────── */
 
-static BOOL autostart_set(BOOL on) {
-    WCHAR exe[MAX_PATH], val[MAX_PATH + 4];
-    HKEY k;
-    LSTATUS r;
-    if (on) {
-        r = RegCreateKeyExW(HKEY_CURRENT_USER,
-                            L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                            0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL);
-        if (r != ERROR_SUCCESS) return FALSE;
-        DWORD length = GetModuleFileNameW(NULL, exe, ARRAYSIZE(exe));
-        if (!length || length >= ARRAYSIZE(exe)) {
-            RegCloseKey(k);
-            return FALSE;
-        }
-        wcscpy(val, L"\""); wcscat(val, exe); wcscat(val, L"\"");
-        r = RegSetValueExW(k, L"AsciiWall", 0, REG_SZ, (const BYTE *)val, (DWORD)((wcslen(val) + 1) * sizeof(WCHAR)));
-    } else {
-        r = RegOpenKeyExW(HKEY_CURRENT_USER,
-                          L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                          0, KEY_SET_VALUE, &k);
-        if (r == ERROR_FILE_NOT_FOUND) return TRUE;
-        if (r != ERROR_SUCCESS) return FALSE;
-        r = RegDeleteValueW(k, L"AsciiWall");
-        if (r == ERROR_FILE_NOT_FOUND) r = ERROR_SUCCESS;
-    }
-    RegCloseKey(k);
-    return r == ERROR_SUCCESS;
-}
-
-static BOOL autostart_get(BOOL *on) {
-    HKEY k;
-    DWORD type = 0, size = 0;
-    *on = FALSE;
-    LSTATUS r = RegOpenKeyExW(HKEY_CURRENT_USER,
-                              L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                              0, KEY_QUERY_VALUE, &k);
-    if (r == ERROR_FILE_NOT_FOUND) return TRUE;
-    if (r != ERROR_SUCCESS) return FALSE;
-    r = RegQueryValueExW(k, L"AsciiWall", NULL, &type, NULL, &size);
-    RegCloseKey(k);
-    if (r == ERROR_FILE_NOT_FOUND) return TRUE;
-    if (r != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ))
-        return FALSE;
-    *on = size > sizeof(WCHAR);
-    return TRUE;
-}
-
 static BOOL registry_read_value(HKEY key, const WCHAR *name, RegistryValue *value) {
     memset(value, 0, sizeof(*value));
     DWORD size = 0, type = 0;
@@ -976,6 +934,152 @@ static void registry_value_free(RegistryValue *value) {
     memset(value, 0, sizeof(*value));
 }
 
+static BOOL registry_is_string(const RegistryValue *value) {
+    return (value->type == REG_SZ || value->type == REG_EXPAND_SZ) && value->size &&
+        value->size % sizeof(WCHAR) == 0 &&
+        wmemchr((const WCHAR *)value->data, L'\0', value->size / sizeof(WCHAR));
+}
+
+static BOOL write_registry_selection(HKEY key, const WCHAR *name, const RegistryValue *value) {
+    if (value && value->present)
+        return RegSetValueExW(key, name, 0, value->type, value->data, value->size) == ERROR_SUCCESS;
+    LSTATUS result = RegDeleteValueW(key, name);
+    return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
+}
+
+static BOOL normalize_absolute_path(const WCHAR *input, WCHAR out[MAX_PATH]) {
+    if (!input[0] || !((input[0] == L'\\' && input[1] == L'\\') ||
+        (input[1] == L':' && (input[2] == L'\\' || input[2] == L'/')))) return FALSE;
+    WCHAR full[MAX_PATH];
+    DWORD length = GetFullPathNameW(input, ARRAYSIZE(full), full, NULL);
+    if (!length || length >= ARRAYSIZE(full)) return FALSE;
+    length = GetLongPathNameW(full, out, MAX_PATH);
+    if (!length || length >= MAX_PATH) wcscpy(out, full);
+    return TRUE;
+}
+
+static BOOL path_equal(const WCHAR *left, const WCHAR *right) {
+    if (CompareStringOrdinal(left, -1, right, -1, TRUE) == CSTR_EQUAL) return TRUE;
+    WCHAR normalized_left[MAX_PATH], normalized_right[MAX_PATH];
+    return normalize_absolute_path(left, normalized_left) && normalize_absolute_path(right, normalized_right) &&
+        CompareStringOrdinal(normalized_left, -1, normalized_right, -1, TRUE) == CSTR_EQUAL;
+}
+
+/* HKCU survives switching sessions. Serialize updates by account SID across AsciiWall copies. */
+static HANDLE lock_windows_settings(void) {
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return NULL;
+    union { TOKEN_USER user; BYTE bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } user;
+    DWORD length;
+    BOOL read = GetTokenInformation(token, TokenUser, user.bytes, sizeof user.bytes, &length);
+    CloseHandle(token);
+    WCHAR *sid;
+    if (!read || !ConvertSidToStringSidW(user.user.User.Sid, &sid)) return NULL;
+    WCHAR name[256];
+    int formatted = swprintf(name, ARRAYSIZE(name), L"Global\\AsciiWall.WindowsSettings.%ls", sid);
+    LocalFree(sid);
+    if (formatted < 0) return NULL;
+    HANDLE mutex = CreateMutexW(NULL, FALSE, name);
+    if (!mutex) return NULL;
+    DWORD result = WaitForSingleObject(mutex, 5000);
+    if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED) return mutex;
+    CloseHandle(mutex);
+    return NULL;
+}
+
+static BOOL startup_executable(WCHAR exe[MAX_PATH], BOOL enabling) {
+    DWORD length = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (!length || length >= MAX_PATH) return FALSE;
+    if (length >= 4 && !_wcsicmp(exe + length - 4, L".scr")) {
+        static const WCHAR wallpaper_exe[] = L"asciiwall.exe";
+        WCHAR *separator = wcsrchr(exe, L'\\');
+        if (!separator || (size_t)(separator + 1 - exe) + ARRAYSIZE(wallpaper_exe) > MAX_PATH) return FALSE;
+        wcscpy(separator + 1, wallpaper_exe);
+        if (enabling) {
+            DWORD attributes = GetFileAttributesW(exe);
+            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static BOOL read_startup_owner(HKEY key, const WCHAR *exe, BOOL *owned) {
+    *owned = FALSE;
+    RegistryValue entry;
+    if (!registry_read_value(key, L"AsciiWall", &entry)) return FALSE;
+    if (entry.present && registry_is_string(&entry)) {
+        const WCHAR *command = (const WCHAR *)entry.data;
+        WCHAR expanded[MAX_PATH * 2];
+        if (entry.type == REG_EXPAND_SZ) {
+            DWORD length = ExpandEnvironmentStringsW(command, expanded, ARRAYSIZE(expanded));
+            command = length && length <= ARRAYSIZE(expanded) ? expanded : L"";
+        }
+        if (path_equal(command, exe)) {
+            *owned = TRUE;
+        } else if (*command) {
+            int argc;
+            WCHAR **argv = CommandLineToArgvW(command, &argc);
+            if (argv) {
+                *owned = argc > 0 && path_equal(argv[0], exe);
+                LocalFree(argv);
+            }
+        }
+    }
+    registry_value_free(&entry);
+    return TRUE;
+}
+
+static BOOL update_startup(const WCHAR *exe, BOOL on) {
+    HKEY key;
+    if (on) {
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL)
+            != ERROR_SUCCESS) return FALSE;
+        WCHAR command[MAX_PATH + 3];
+        swprintf(command, ARRAYSIZE(command), L"\"%ls\"", exe);
+        const RegistryValue entry = { REG_SZ, (DWORD)((wcslen(command) + 1) * sizeof(WCHAR)), (BYTE *)command, TRUE };
+        BOOL ok = write_registry_selection(key, L"AsciiWall", &entry);
+        RegCloseKey(key);
+        return ok;
+    }
+    LSTATUS result = RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_QUERY_VALUE, &key);
+    if (result == ERROR_FILE_NOT_FOUND) return TRUE;
+    if (result != ERROR_SUCCESS) return FALSE;
+    BOOL owned;
+    BOOL ok = read_startup_owner(key, exe, &owned);
+    RegCloseKey(key);
+    if (!ok || !owned) return ok;
+    result = RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key);
+    if (result == ERROR_FILE_NOT_FOUND) return TRUE;
+    if (result != ERROR_SUCCESS) return FALSE;
+    ok = read_startup_owner(key, exe, &owned) && (!owned || write_registry_selection(key, L"AsciiWall", NULL));
+    RegCloseKey(key);
+    return ok;
+}
+
+static BOOL autostart_set(BOOL on) {
+    WCHAR exe[MAX_PATH];
+    if (!startup_executable(exe, on)) return FALSE;
+    HANDLE mutex = lock_windows_settings();
+    if (!mutex) return FALSE;
+    BOOL ok = update_startup(exe, on);
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+    return ok;
+}
+
+static BOOL autostart_get(BOOL *on) {
+    *on = FALSE;
+    WCHAR exe[MAX_PATH];
+    if (!startup_executable(exe, FALSE)) return FALSE;
+    HKEY key;
+    LSTATUS result = RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_QUERY_VALUE, &key);
+    if (result == ERROR_FILE_NOT_FOUND) return TRUE;
+    if (result != ERROR_SUCCESS) return FALSE;
+    BOOL ok = read_startup_owner(key, exe, on);
+    RegCloseKey(key);
+    return ok;
+}
+
 static BOOL screensaver_path(WCHAR *path, size_t capacity) {
     WCHAR module[MAX_PATH];
     DWORD length = GetModuleFileNameW(NULL, module, ARRAYSIZE(module));
@@ -983,7 +1087,11 @@ static BOOL screensaver_path(WCHAR *path, size_t capacity) {
     WCHAR *slash = wcsrchr(module, L'\\');
     if (!slash) return FALSE;
     *slash = 0;
-    return join_path(path, capacity, module, L"asciiwall.scr");
+    WCHAR joined[MAX_PATH], normalized[MAX_PATH];
+    if (!join_path(joined, ARRAYSIZE(joined), module, L"asciiwall.scr") ||
+        !normalize_absolute_path(joined, normalized) || wcslen(normalized) >= capacity) return FALSE;
+    wcscpy(path, normalized);
+    return TRUE;
 }
 
 static BOOL open_desktop_key(DWORD access, HKEY *key) {
@@ -995,19 +1103,25 @@ static BOOL read_screensaver_selection(HKEY desktop, WCHAR *path, size_t capacit
     if (!registry_read_value(desktop, L"SCRNSAVE.EXE", raw_value)) return FALSE;
     path[0] = 0;
     if (!raw_value->present) return TRUE;
-    if ((raw_value->type != REG_SZ && raw_value->type != REG_EXPAND_SZ) ||
-        !raw_value->size || raw_value->size % sizeof(WCHAR) ||
-        raw_value->size > capacity * sizeof(WCHAR) ||
-        !wmemchr((const WCHAR *)raw_value->data, L'\0',
-                 raw_value->size / sizeof(WCHAR)))
-        return FALSE;
-    memcpy(path, raw_value->data, raw_value->size);
-    path[capacity - 1] = 0;
+    if (!registry_is_string(raw_value)) return FALSE;
+    const WCHAR *value = (const WCHAR *)raw_value->data;
+    WCHAR expanded[MAX_PATH];
+    if (raw_value->type == REG_EXPAND_SZ) {
+        DWORD length = ExpandEnvironmentStringsW(value, expanded, ARRAYSIZE(expanded));
+        if (!length || length > ARRAYSIZE(expanded)) return TRUE;
+        value = expanded;
+    }
+    WCHAR unquoted[MAX_PATH], normalized[MAX_PATH];
+    size_t length = wcslen(value);
+    if (length >= 2 && value[0] == L'\"' && value[length - 1] == L'\"') {
+        if (length - 1 > ARRAYSIZE(unquoted)) return TRUE;
+        wmemcpy(unquoted, value + 1, length - 2);
+        unquoted[length - 2] = 0;
+        value = unquoted;
+    }
+    if (normalize_absolute_path(value, normalized) && wcslen(normalized) < capacity)
+        wcscpy(path, normalized);
     return TRUE;
-}
-
-static BOOL path_equal(const WCHAR *left, const WCHAR *right) {
-    return CompareStringOrdinal(left, -1, right, -1, TRUE) == CSTR_EQUAL;
 }
 
 static void notify_screensaver_change(void) {
@@ -1017,7 +1131,7 @@ static void notify_screensaver_change(void) {
                         (LPARAM)DESKTOP_KEY, SMTO_ABORTIFHUNG, 1000, &result);
 }
 
-static BOOL screensaver_backup_read(BOOL *valid, RegistryValue *original) {
+static BOOL read_legacy_saver_backup(BOOL *valid, RegistryValue *original) {
     *valid = FALSE;
     memset(original, 0, sizeof(*original));
     HKEY key;
@@ -1096,46 +1210,67 @@ static BOOL screensaver_backup_read(BOOL *valid, RegistryValue *original) {
     return TRUE;
 }
 
-static BOOL screensaver_backup_save(const RegistryValue *original) {
-    HKEY key;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, SAVER_STATE_KEY, 0, NULL, 0,
-                        KEY_SET_VALUE, NULL, &key, NULL) != ERROR_SUCCESS)
-        return FALSE;
-
-    DWORD invalid = 0, present = original->present ? 1 : 0;
-    LSTATUS result = RegSetValueExW(key, L"BackupValid", 0, REG_DWORD,
-                                    (const BYTE *)&invalid, sizeof(invalid));
-    if (result == ERROR_SUCCESS)
-        result = RegSetValueExW(key, L"OriginalPresent", 0, REG_DWORD,
-                                (const BYTE *)&present, sizeof(present));
-    if (result == ERROR_SUCCESS && original->present)
-        result = RegSetValueExW(key, L"OriginalType", 0, REG_DWORD,
-                                (const BYTE *)&original->type, sizeof(original->type));
-    if (result == ERROR_SUCCESS && original->present)
-        result = RegSetValueExW(key, L"OriginalData", 0, REG_BINARY,
-                                original->data, original->size);
-    DWORD valid = 1;
-    if (result == ERROR_SUCCESS)
-        result = RegSetValueExW(key, L"BackupValid", 0, REG_DWORD,
-                                (const BYTE *)&valid, sizeof(valid));
-    RegCloseKey(key);
-    return result == ERROR_SUCCESS;
-}
-
-static BOOL screensaver_backup_clear(void) {
+static BOOL clear_legacy_saver_backup(void) {
     HKEY key;
     LSTATUS result = RegOpenKeyExW(HKEY_CURRENT_USER, SAVER_STATE_KEY, 0,
                                    KEY_SET_VALUE, &key);
     if (result == ERROR_FILE_NOT_FOUND) return TRUE;
     if (result != ERROR_SUCCESS) return FALSE;
-    const WCHAR *names[] = { L"BackupValid", L"OriginalPresent", L"OriginalType", L"OriginalData" };
-    BOOL ok = TRUE;
-    for (int i = 0; i < ARRAYSIZE(names); i++) {
-        result = RegDeleteValueW(key, names[i]);
-        if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) ok = FALSE;
+    BOOL ok = write_registry_selection(key, L"BackupValid", NULL);
+    if (ok) {
+        RegDeleteValueW(key, L"OriginalPresent");
+        RegDeleteValueW(key, L"OriginalType");
+        RegDeleteValueW(key, L"OriginalData");
     }
     RegCloseKey(key);
     return ok;
+}
+
+/* Each normalized saver path names an atomic backup. REG_NONE represents a previous absent selection. */
+static BOOL read_owned_saver_backup(const WCHAR *owner, RegistryValue *value) {
+    *value = (RegistryValue){0};
+    if (!*owner) return TRUE;
+    HKEY key;
+    LSTATUS result = RegOpenKeyExW(HKEY_CURRENT_USER, OWNED_SAVER_KEY, 0, KEY_QUERY_VALUE, &key);
+    if (result == ERROR_FILE_NOT_FOUND) return TRUE;
+    if (result != ERROR_SUCCESS) return FALSE;
+    BOOL ok = registry_read_value(key, owner, value);
+    RegCloseKey(key);
+    return ok && (!value->present || (value->type == REG_NONE && !value->size) || registry_is_string(value));
+}
+
+static BOOL write_owned_saver_backup(const WCHAR *owner, const RegistryValue *original) {
+    HKEY key;
+    LSTATUS result = original
+        ? RegCreateKeyExW(HKEY_CURRENT_USER, OWNED_SAVER_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL)
+        : RegOpenKeyExW(HKEY_CURRENT_USER, OWNED_SAVER_KEY, 0, KEY_SET_VALUE, &key);
+    if (!original && result == ERROR_FILE_NOT_FOUND) return TRUE;
+    if (result != ERROR_SUCCESS) return FALSE;
+    const RegistryValue absent = { .type = REG_NONE, .present = TRUE };
+    BOOL ok = write_registry_selection(key, owner, original && !original->present ? &absent : original);
+    RegCloseKey(key);
+    return ok;
+}
+
+static BOOL can_adopt_legacy_backup(const WCHAR *current, BOOL selected) {
+    if (selected) return TRUE;
+    const WCHAR *leaf = wcsrchr(current, L'\\');
+    if (!leaf || _wcsicmp(leaf + 1, L"asciiwall.scr")) return FALSE;
+    WCHAR sibling[MAX_PATH];
+    wmemcpy(sibling, current, leaf + 1 - current);
+    wcscpy(sibling + (leaf + 1 - current), L"asciiwall.exe");
+    DWORD attributes = GetFileAttributesW(sibling);
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static BOOL saver_selection_unchanged(HKEY desktop, const RegistryValue *expected) {
+    RegistryValue current;
+    if (!registry_read_value(desktop, L"SCRNSAVE.EXE", &current)) return FALSE;
+    BOOL same = current.present == expected->present && (!current.present ||
+        (current.type == expected->type && current.size == expected->size &&
+         !memcmp(current.data, expected->data, current.size)));
+    registry_value_free(&current);
+    return same;
 }
 
 static BOOL screensaver_get(BOOL *on) {
@@ -1152,62 +1287,70 @@ static BOOL screensaver_get(BOOL *on) {
     return TRUE;
 }
 
-static BOOL screensaver_set(BOOL on) {
-    WCHAR current[MAX_PATH], target[MAX_PATH];
-    RegistryValue raw = { 0 }, original = { 0 };
-    HKEY desktop;
-    if (!screensaver_path(target, ARRAYSIZE(target)) ||
-        !open_desktop_key(KEY_QUERY_VALUE | KEY_SET_VALUE, &desktop))
-        return FALSE;
-    if (!read_screensaver_selection(desktop, current, ARRAYSIZE(current), &raw)) {
-        registry_value_free(&raw);
-        RegCloseKey(desktop);
-        return FALSE;
+static BOOL update_screensaver(const WCHAR *target, BOOL on, BOOL *selection_changed) {
+    WCHAR current[MAX_PATH];
+    RegistryValue raw = {0}, active_backup = {0}, target_backup = {0};
+    HKEY desktop, writer = NULL;
+    if (!open_desktop_key(KEY_QUERY_VALUE, &desktop)) return FALSE;
+    BOOL ok = FALSE;
+    if (!read_screensaver_selection(desktop, current, ARRAYSIZE(current), &raw)) goto done;
+    BOOL selected = current[0] && path_equal(current, target);
+    if (!on && !selected) {
+        ok = read_owned_saver_backup(target, &target_backup) &&
+            (!target_backup.present || write_owned_saver_backup(target, NULL));
+        goto done;
+    }
+    if (!read_owned_saver_backup(current, &active_backup)) goto done;
+    BOOL has_owned = active_backup.present, has_legacy = FALSE;
+    if (!has_owned && can_adopt_legacy_backup(current, selected) &&
+        !read_legacy_saver_backup(&has_legacy, &active_backup)) goto done;
+
+    if (!on) {
+        const RegistryValue *restore = active_backup.present && active_backup.type != REG_NONE ? &active_backup : NULL;
+        if (!open_desktop_key(KEY_SET_VALUE, &writer) || !saver_selection_unchanged(desktop, &raw) ||
+            !write_registry_selection(writer, L"SCRNSAVE.EXE", restore)) goto done;
+        *selection_changed = TRUE;
+        ok = has_legacy ? clear_legacy_saver_backup() : write_owned_saver_backup(target, NULL);
+        goto done;
     }
 
-    BOOL ok = TRUE;
-    if (on) {
-        if (current[0] && path_equal(current, target)) {
-            registry_value_free(&raw);
-            RegCloseKey(desktop);
-            return TRUE;
-        }
-        BOOL backup_valid = FALSE;
-        RegistryValue old_backup = { 0 };
-        if (!screensaver_backup_read(&backup_valid, &old_backup)) ok = FALSE;
-        registry_value_free(&old_backup);
-        if (ok && backup_valid) ok = screensaver_backup_clear();
-        if (ok) ok = screensaver_backup_save(&raw);
-        if (ok) {
-            DWORD size = (DWORD)((wcslen(target) + 1) * sizeof(WCHAR));
-            ok = RegSetValueExW(desktop, L"SCRNSAVE.EXE", 0, REG_SZ,
-                                (const BYTE *)target, size) == ERROR_SUCCESS;
-            if (!ok) screensaver_backup_clear();
-            else notify_screensaver_change();
-        }
-    } else if (current[0] && path_equal(current, target)) {
-        BOOL backup_valid = FALSE;
-        if (!screensaver_backup_read(&backup_valid, &original)) ok = FALSE;
-        if (ok && backup_valid && original.present) {
-            ok = RegSetValueExW(desktop, L"SCRNSAVE.EXE", 0, original.type,
-                                original.data, original.size) == ERROR_SUCCESS;
-        } else if (ok) {
-            LSTATUS result = RegDeleteValueW(desktop, L"SCRNSAVE.EXE");
-            ok = result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
-        }
-        if (ok) {
-            notify_screensaver_change();
-            ok = screensaver_backup_clear();
-        }
-    } else {
-        ok = screensaver_backup_clear();
+    if (selected) {
+        ok = !has_legacy || (write_owned_saver_backup(target, &active_backup) && clear_legacy_saver_backup());
+        goto done;
     }
-    registry_value_free(&original);
+    if (!open_desktop_key(KEY_SET_VALUE, &writer) || !read_owned_saver_backup(target, &target_backup) ||
+        !write_owned_saver_backup(target, has_owned || has_legacy ? &active_backup : &raw)) goto done;
+    const RegistryValue selection = { REG_SZ, (DWORD)((wcslen(target) + 1) * sizeof(WCHAR)), (BYTE *)target, TRUE };
+    if (!saver_selection_unchanged(desktop, &raw) || !write_registry_selection(writer, L"SCRNSAVE.EXE", &selection)) {
+        write_owned_saver_backup(target, target_backup.present ? &target_backup : NULL);
+        goto done;
+    }
+    *selection_changed = TRUE;
+    if (has_owned) ok = write_owned_saver_backup(current, NULL);
+    else if (has_legacy) ok = clear_legacy_saver_backup();
+    else ok = TRUE;
+
+done:
+    registry_value_free(&target_backup);
+    registry_value_free(&active_backup);
     registry_value_free(&raw);
+    if (writer) RegCloseKey(writer);
     RegCloseKey(desktop);
     return ok;
 }
 
+static BOOL screensaver_set(BOOL on) {
+    WCHAR target[MAX_PATH];
+    if (!screensaver_path(target, ARRAYSIZE(target))) return FALSE;
+    HANDLE mutex = lock_windows_settings();
+    if (!mutex) return FALSE;
+    BOOL changed = FALSE;
+    BOOL ok = update_screensaver(target, on, &changed);
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+    if (changed) notify_screensaver_change();
+    return ok;
+}
 static BOOL screensaver_start_now(void) {
     WCHAR path[MAX_PATH], directory[MAX_PATH];
     DWORD length = GetModuleFileNameW(NULL, directory, ARRAYSIZE(directory));
@@ -1249,6 +1392,27 @@ static BOOL find_preview_parent(int count, LPWSTR *arguments, HWND *parent) {
     return TRUE;
 }
 
+static BOOL has_screensaver_config_argument(int count, LPWSTR *arguments) {
+    for (int i = 1; i < count; i++)
+        if (!_wcsicmp(arguments[i], L"/c") || !_wcsnicmp(arguments[i], L"/c:", 3)) return TRUE;
+    return FALSE;
+}
+
+static int run_screensaver_settings(void) {
+    HWND settings = show_settings(NULL);
+    if (!settings) return 1;
+    MSG message;
+    while (IsWindow(settings)) {
+        BOOL received = GetMessageW(&message, NULL, 0, 0);
+        if (received <= 0) return received < 0;
+        if (!settings_ui_translate(&message)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     int count = 0;
     LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -1257,25 +1421,31 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     BOOL open_settings = command_has_argument(count, arguments, L"--settings");
     BOOL screen_saver = g.preview_parent || command_has_argument(count, arguments, L"/s") ||
         command_has_argument(count, arguments, L"--screensaver");
+    BOOL configure_saver = !screen_saver && has_screensaver_config_argument(count, arguments);
     BOOL quit = command_has_argument(count, arguments, L"--quit");
     BOOL remove_saver = command_has_argument(count, arguments, L"--screensaver-uninstall");
     BOOL install = command_has_argument(count, arguments, L"--install");
     BOOL uninstall = command_has_argument(count, arguments, L"--uninstall");
     LocalFree(arguments);
     if (!preview_valid) return 1;
-    if (quit) { HWND h = FindWindowW(CLS_CTL, NULL); if (h) PostMessageW(h, WM_CLOSE, 0, 0); return 0; }
+    if (quit) {
+        HWND h = FindWindowW(CLS_CTL, NULL);
+        return h && !PostMessageW(h, WM_CLOSE, 0, 0) ? 1 : 0;
+    }
     if (remove_saver) return screensaver_set(FALSE) ? 0 : 1;
     if (install) return autostart_set(TRUE) ? 0 : 1;
     if (uninstall) return autostart_set(FALSE) ? 0 : 1;
-    if (open_settings) {
+    if (open_settings || configure_saver) {
         HWND existing = FindWindowW(CLS_CTL, NULL);
-        if (existing) { PostMessageW(existing, WM_APP_SETTINGS, 0, 0); return 0; }
+        if (existing && PostMessageW(existing, WM_APP_SETTINGS, 0, 0)) return 0;
     }
 
     if (g.preview_parent) {
         if (!SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(g.preview_parent))) return 1;
     } else {
-        CreateMutexW(NULL, FALSE, screen_saver ? L"Local\\AsciiWall.ScreenSaver" : L"Local\\AsciiWall");
+        const WCHAR *mutex_name = configure_saver ? L"Local\\AsciiWall.ScreenSaverSettings" :
+            screen_saver ? L"Local\\AsciiWall.ScreenSaver" : L"Local\\AsciiWall";
+        CreateMutexW(NULL, FALSE, mutex_name);
         if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;        /* один екземпляр */
     }
 
@@ -1296,6 +1466,13 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
         return 1;
     }
 
+    if (!screen_saver && !settings_ui_init(hi)) {
+        MessageBoxW(NULL, L"Could not initialize the settings controls.", L"AsciiWall",
+                    MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    if (configure_saver) return run_screensaver_settings();
+
     WNDCLASSW wc = { 0 };
     wc.hInstance = hi;
     wc.lpfnWndProc = ctl_proc;  wc.lpszClassName = CLS_CTL;  RegisterClassW(&wc);
@@ -1304,11 +1481,6 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
         RegisterClassW(&wc);
     }
     wc.lpfnWndProc = wall_proc; wc.lpszClassName = CLS_WALL; wc.style = CS_OWNDC; RegisterClassW(&wc);
-    if (!screen_saver && !settings_ui_init(hi)) {
-        MessageBoxW(NULL, L"Could not initialize the settings controls.", L"AsciiWall",
-                    MB_OK | MB_ICONERROR);
-        return 1;
-    }
     /* Приховане керуюче вікно: ніколи не показується, тож у панелі задач нічого немає */
     g.ctl = CreateWindowExW(WS_EX_TOOLWINDOW, screen_saver ? CLS_SAVER_CTL : CLS_CTL,
                             L"AsciiWall", WS_POPUP, 0, 0, 0, 0, NULL, NULL, hi, NULL);
@@ -1322,6 +1494,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
 
     update_monitor();
     read_ini();
+    SYSTEM_POWER_STATUS power;
+    if (GetSystemPowerStatus(&power)) g.on_battery = power.ACLineStatus == 0;
     if (screen_saver) {
         g.screen_saver = TRUE;
         g.enabled = TRUE;
@@ -1346,10 +1520,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
         }
     }
 
+    RegisterPowerSettingNotification(g.ctl, &kAcDc, DEVICE_NOTIFY_WINDOW_HANDLE);
     if (!screen_saver) {
         WTSRegisterSessionNotification(g.ctl, NOTIFY_FOR_THIS_SESSION);
         RegisterPowerSettingNotification(g.ctl, &kDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE);
-        RegisterPowerSettingNotification(g.ctl, &kAcDc, DEVICE_NOTIFY_WINDOW_HANDLE);
         static const DWORD ev[][2] = {
             { EVENT_SYSTEM_FOREGROUND,     EVENT_SYSTEM_FOREGROUND },
             { EVENT_SYSTEM_MOVESIZEEND,    EVENT_SYSTEM_MOVESIZEEND },

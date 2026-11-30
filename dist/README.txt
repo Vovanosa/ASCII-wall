@@ -27,6 +27,8 @@ This per-user option is not a named entry in Windows' screensaver picker; Window
 timeout and sign-in options remain unchanged.
 Disabling AsciiWall restores the previous Windows screensaver selection unless you chose
 another saver in Windows while AsciiWall was enabled.
+If you enable startup or the screensaver from a different AsciiWall copy, Windows uses
+that copy. Disabling an inactive copy leaves the active copy's Windows settings in place.
 
 INTERACTION
 Mouse interaction is enabled by default and does not capture clicks, so desktop icons

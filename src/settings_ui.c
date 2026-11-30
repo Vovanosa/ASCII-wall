@@ -81,7 +81,8 @@ typedef struct {
     int page, decimals;
     double min, max, step, def;
     HWND label_hwnd, track, value_hwnd;
-    double draft, saved;
+    double draft, saved, saved_raw;
+    BOOL reset_requested;
 } SettingControl;
 
 typedef struct {
@@ -218,7 +219,7 @@ static double read_setting(const SettingControl *c) {
     GetPrivateProfileStringW(c->section, c->key, L"", text, ARRAYSIZE(text), s_ini);
     if (!text[0]) return c->def;
     double v = wcstod(text, &end);
-    return end && *end == 0 && isfinite(v) ? snap_value(c, v) : c->def;
+    return end && *end == 0 && isfinite(v) ? v : c->def;
 }
 
 static double control_value(const SettingControl *c) {
@@ -242,6 +243,11 @@ static void set_control_value(SettingControl *c, double value) {
     s_sync_value_text = TRUE;
     SetWindowTextW(c->value_hwnd, text);
     s_sync_value_text = FALSE;
+}
+
+static void reset_control_value(SettingControl *c) {
+    set_control_value(c, c->def);
+    c->reset_requested = TRUE;
 }
 
 static void show_page_hint(const WCHAR *text) {
@@ -309,15 +315,11 @@ static int category_index_for_page(int page) {
     return index;
 }
 
-static BOOL contains_text_ci(const WCHAR *text, const WCHAR *query) {
-    if (!query[0]) return TRUE;
+static BOOL contains_text_ci(const WCHAR *text, const WCHAR *word, size_t length) {
     for (const WCHAR *start = text; *start; start++) {
-        const WCHAR *left = start, *right = query;
-        while (*left && *right && towlower(*left) == towlower(*right)) {
-            left++;
-            right++;
-        }
-        if (!*right) return TRUE;
+        size_t i = 0;
+        while (i < length && start[i] && towlower(start[i]) == towlower(word[i])) i++;
+        if (i == length) return TRUE;
     }
     return FALSE;
 }
@@ -483,6 +485,24 @@ static void render_search_page(void) {
     }
 }
 
+static BOOL matches_search(const SearchTarget *target, const WCHAR *query) {
+    int category = category_for_page(target->page);
+    BOOL matched_word = FALSE;
+    while (*query) {
+        while (iswspace(*query)) query++;
+        if (!*query) break;
+        const WCHAR *word = query;
+        while (*query && !iswspace(*query)) query++;
+        size_t length = (size_t)(query - word);
+        if (!contains_text_ci(target->label, word, length) &&
+            !contains_text_ci(target->key, word, length) &&
+            !contains_text_ci(s_pages[target->page], word, length) &&
+            !contains_text_ci(s_categories[category], word, length)) return FALSE;
+        matched_word = TRUE;
+    }
+    return matched_word;
+}
+
 static void update_search_results(void) {
     if (!s_search_edit) return;
     WCHAR query[128];
@@ -493,12 +513,7 @@ static void update_search_results(void) {
     if (query[0]) {
         for (int i = 0; i < s_search_target_count; i++) {
             SearchTarget *target = &s_search_targets[i];
-            int category = category_for_page(target->page);
-            if (!contains_text_ci(target->label, query) &&
-                !contains_text_ci(target->key, query) &&
-                !contains_text_ci(s_pages[target->page], query) &&
-                !contains_text_ci(s_categories[category], query))
-                continue;
+            if (!matches_search(target, query)) continue;
 
             int insert = s_search_match_count;
             while (insert > 0 &&
@@ -554,7 +569,8 @@ static BOOL checked(HWND control) {
 static void read_settings_draft(void) {
     for (int i = 0; i < ARRAYSIZE(s_controls); i++) {
         SettingControl *c = &s_controls[i];
-        set_control_value(c, read_setting(c));
+        c->saved_raw = read_setting(c);
+        set_control_value(c, c->saved_raw);
     }
     int size = GetPrivateProfileIntW(L"scene", L"size", 1, s_ini);
     SendMessageW(s_size_combo, CB_SETCURSEL, size < 1 || size > 3 ? 0 : size - 1, 0);
@@ -571,7 +587,10 @@ static void read_settings_draft(void) {
 }
 
 static void remember_scene(void) {
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++) s_controls[i].saved = s_controls[i].draft;
+    for (int i = 0; i < ARRAYSIZE(s_controls); i++) {
+        s_controls[i].saved = s_controls[i].draft;
+        s_controls[i].reset_requested = FALSE;
+    }
     s_saved_size = selected_scene_size();
     s_saved_wallpaper = checked(s_wallpaper_enabled);
     s_saved_mouse = checked(s_mouse_interactions);
@@ -579,12 +598,20 @@ static void remember_scene(void) {
     s_saved_lights = checked(s_tree_lights);
 }
 
+static BOOL control_changed(const SettingControl *c) {
+    if (c->draft != c->saved) return TRUE;
+    if (!c->reset_requested) return FALSE;
+    WCHAR text[32];
+    format_value(c, c->draft, text, ARRAYSIZE(text));
+    return wcstod(text, NULL) != c->saved_raw;
+}
+
 static BOOL ini_changed(void) {
     if (selected_scene_size() != s_saved_size || checked(s_wallpaper_enabled) != s_saved_wallpaper
         || checked(s_mouse_interactions) != s_saved_mouse || checked(s_ground_trace_permanent) != s_saved_trace
         || checked(s_tree_lights) != s_saved_lights) return TRUE;
     for (int i = 0; i < ARRAYSIZE(s_controls); i++)
-        if (s_controls[i].draft != s_controls[i].saved) return TRUE;
+        if (control_changed(&s_controls[i])) return TRUE;
     return FALSE;
 }
 
@@ -620,7 +647,7 @@ static BOOL save_ini(void) {
     BOOL saved = CopyFileW(s_ini, temporary, FALSE);
     for (int i = 0; i < ARRAYSIZE(s_controls) && saved; i++) {
         SettingControl *c = &s_controls[i];
-        if (c->draft == c->saved) continue;
+        if (!control_changed(c)) continue;
         WCHAR value[32];
         format_value(c, c->draft, value, ARRAYSIZE(value));
         saved = WritePrivateProfileStringW(c->section, c->key, value, temporary);
@@ -681,7 +708,7 @@ static void save_settings(void) {
 static void apply_defaults(void) {
     for (int i = 0; i < ARRAYSIZE(s_controls); i++)
         if (s_controls[i].page != PAGE_SCREEN)
-            set_control_value(&s_controls[i], s_controls[i].def);
+            reset_control_value(&s_controls[i]);
 
     static const struct {
         double snow_density, snow_speed, fire_power, tree_light_count;
@@ -724,13 +751,14 @@ static void apply_defaults(void) {
     SendMessageW(s_tree_lights, BM_SETCHECK, BST_CHECKED, 0);
     SendMessageW(s_ground_trace_permanent, BM_SETCHECK, BST_UNCHECKED, 0);
     apply_composition();
+    update_tree_dependencies();
     update_interaction_dependencies();
 }
 
 static void apply_fps_defaults(void) {
     for (int i = 0; i < ARRAYSIZE(s_controls); i++)
         if (s_controls[i].page == PAGE_SCREEN)
-            set_control_value(&s_controls[i], s_controls[i].def);
+            reset_control_value(&s_controls[i]);
 }
 
 typedef struct { const WCHAR *key; double value; } PresetValue;
@@ -813,7 +841,6 @@ static void apply_composition(void) {
         { {L"fire_width", 1.55}, {L"tree_count", 6}, {L"tree_min_scale", 2.50}, {L"tree_max_scale", 3.80}, {0} },
     };
     apply_values(sizes[selected_scene_size() - 1]);
-    update_tree_dependencies();
 }
 
 static BOOL composition_value(const SettingControl *control) {
@@ -825,7 +852,7 @@ static void reset_page_values(int page, BOOL preserve_composition) {
     for (int i = 0; i < ARRAYSIZE(s_controls); i++) {
         SettingControl *control = &s_controls[i];
         if (control->page == page && !(preserve_composition && composition_value(control)))
-            set_control_value(control, control->def);
+            reset_control_value(control);
     }
     if (page == PAGE_TREES) SendMessageW(s_tree_lights, BM_SETCHECK, BST_CHECKED, 0);
     if (page == PAGE_INTERACTION) SendMessageW(s_ground_trace_permanent, BM_SETCHECK, BST_UNCHECKED, 0);
@@ -953,7 +980,7 @@ static BOOL parse_preset(const WCHAR *path, PresetDraft *draft) {
             } else if (!wcscmp(line, L"size")) {
                 if (draft->size || value[0] < L'1' || value[0] > L'3' || value[1]) return FALSE;
                 draft->size = value[0] - L'0';
-                draft->pages |= 1U << PAGE_SIZE;
+                draft->pages |= (1U << PAGE_SIZE) | (1U << PAGE_FIRE) | (1U << PAGE_TREES);
             } else {
                 int *flag;
                 int page;
@@ -971,9 +998,12 @@ static BOOL parse_preset(const WCHAR *path, PresetDraft *draft) {
 }
 
 static void apply_preset_draft(const PresetDraft *draft) {
+    if (draft->size) {
+        SendMessageW(s_size_combo, CB_SETCURSEL, draft->size - 1, 0);
+        apply_composition();
+    }
     for (int i = 0; i < ARRAYSIZE(s_controls); i++)
         if (draft->has_value[i]) set_control_value(&s_controls[i], draft->values[i]);
-    if (draft->size) SendMessageW(s_size_combo, CB_SETCURSEL, draft->size - 1, 0);
     if (draft->lights >= 0)
         SendMessageW(s_tree_lights, BM_SETCHECK, draft->lights ? BST_CHECKED : BST_UNCHECKED, 0);
     if (draft->permanent >= 0)
@@ -1561,6 +1591,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (id == ID_SIZE_COMBO && notification == CBN_SELCHANGE) {
             apply_composition();
+            update_tree_dependencies();
             clear_preset_selection();
             update_draft_status(NULL);
             return 0;
@@ -1630,6 +1661,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (s_current_page == PAGE_SIZE) {
                 SendMessageW(s_size_combo, CB_SETCURSEL, 0, 0);
                 apply_composition();
+                update_tree_dependencies();
             } else {
                 reset_page_values(s_current_page, FALSE);
                 update_tree_dependencies();
@@ -1716,14 +1748,14 @@ BOOL settings_ui_init(HINSTANCE instance) {
     return TRUE;
 }
 
-void settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
+HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
                       SettingsStartupFn set_startup, BOOL startup_enabled,
                       SettingsScreensaverFn set_screensaver, BOOL screensaver_enabled,
                       SettingsScreensaverStartFn start_screensaver) {
     if (s_window) {
         ShowWindow(s_window, SW_RESTORE);
         SetForegroundWindow(s_window);
-        return;
+        return s_window;
     }
     s_ini = ini;
     s_reload = reload;
@@ -1743,13 +1775,14 @@ void settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
     if (!h) {
         MessageBoxW(owner, L"Could not create the settings window.", L"AsciiWall",
                     MB_OK | MB_ICONERROR);
-        return;
+        return NULL;
     }
     r = fit_settings(monitor, GetDpiForWindow(h));
     SetWindowPos(h, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(h, SW_SHOWNORMAL);
     UpdateWindow(h);
+    return h;
 }
 
 void settings_ui_close(void) {

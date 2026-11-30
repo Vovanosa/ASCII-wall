@@ -14,6 +14,8 @@ ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 CloseApplications=yes
 RestartApplications=no
+SetupLogging=yes
+UninstallLogging=yes
 UninstallDisplayIcon={app}\asciiwall.exe
 OutputDir=..\build\installer
 OutputBaseFilename=AsciiWall-Setup-{#AppVersion}
@@ -47,18 +49,77 @@ Name: "{autoprograms}\AsciiWall Settings"; Filename: "{app}\asciiwall.exe"; Para
 Name: "{autodesktop}\AsciiWall Settings"; Filename: "{app}\asciiwall.exe"; Parameters: "--settings"; WorkingDir: "{app}"; Tasks: desktopsettings
 
 [Run]
-Filename: "{app}\asciiwall.exe"; Parameters: "--install"; Flags: runhidden waituntilterminated; Tasks: startup
-Filename: "{app}\asciiwall.exe"; Parameters: "--uninstall"; Flags: runhidden waituntilterminated; Tasks: not startup
 Filename: "{app}\asciiwall.exe"; Description: "Launch AsciiWall now"; Flags: postinstall nowait skipifsilent
 
-[UninstallRun]
-Filename: "{app}\asciiwall.exe"; Parameters: "--screensaver-uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RestoreAsciiWallScreenSaver"
-Filename: "{app}\asciiwall.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "StopAsciiWall"
-Filename: "{app}\asciiwall.exe"; Parameters: "--uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAsciiWallStartup"
-
 [Code]
+const
+  StartupConfigurationFailed = 10;
+
 var
-  StartupTaskInitialized: Boolean;
+  StartupTaskDirectory: string;
+  StartupConfigurationError: Boolean;
+
+function RunAsciiWallHelper(Arguments: string): Boolean;
+var
+  ExitCode: Integer;
+begin
+  Result := False;
+  if not Exec(ExpandConstant('{app}\asciiwall.exe'), Arguments, ExpandConstant('{app}'),
+      SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    Log(Format('Could not start AsciiWall %s: %s', [Arguments, SysErrorMessage(ExitCode)]))
+  else if ExitCode <> 0 then
+    Log(Format('AsciiWall %s returned exit code %d.', [Arguments, ExitCode]))
+  else
+    Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Arguments: string;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  if WizardIsTaskSelected('startup') then Arguments := '--install'
+  else Arguments := '--uninstall';
+  StartupConfigurationError := not RunAsciiWallHelper(Arguments);
+  if StartupConfigurationError then
+  begin
+    Log('AsciiWall files were installed, but the Windows startup option could not be updated.');
+    if not WizardSilent then
+      SuppressibleMsgBox('AsciiWall files were installed, but the Windows startup option could not be updated. ' +
+        'You can retry the change in AsciiWall Settings.', mbError, MB_OK, IDOK);
+  end;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  if StartupConfigurationError then Result := StartupConfigurationFailed else Result := 0;
+end;
+
+procedure CheckUninstallHelper(Arguments, FailureMessage: string);
+begin
+  if RunAsciiWallHelper(Arguments) then Exit;
+  Log(FailureMessage);
+  if UninstallSilent then Abort;
+  if SuppressibleMsgBox(FailureMessage + #13#10#13#10 + 'Continue uninstalling AsciiWall?',
+      mbError, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then Abort;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  CheckUninstallHelper('--screensaver-uninstall', 'The previous Windows screensaver could not be restored.');
+  CheckUninstallHelper('--quit', 'AsciiWall could not be asked to exit.');
+  CheckUninstallHelper('--uninstall', 'The Windows startup entry could not be removed.');
+end;
+
+function StartupTargetsInstallDir(StartupCommand, InstallDir: string): Boolean;
+var
+  Executable: string;
+begin
+  Executable := RemoveQuotes(Trim(StartupCommand));
+  Result := PathIsRooted(Executable) and
+    PathSame(ExpandFileName(Executable), AddBackslash(InstallDir) + 'asciiwall.exe');
+end;
 
 function IsStartupEnabled: Boolean;
 var
@@ -69,7 +130,7 @@ begin
     'Software\Microsoft\Windows\CurrentVersion\Run',
     'AsciiWall',
     StartupCommand
-  ) and (StartupCommand <> '');
+  ) and StartupTargetsInstallDir(StartupCommand, WizardDirValue);
 end;
 
 function StartupOptionSpecified: Boolean;
@@ -106,10 +167,10 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID = wpSelectTasks) and not StartupTaskInitialized and
+  if (CurPageID = wpSelectTasks) and not PathSame(StartupTaskDirectory, WizardDirValue) and
      (WizardForm.TasksList.Items.Count > 0) then
   begin
-    StartupTaskInitialized := True;
+    StartupTaskDirectory := WizardDirValue;
     if not StartupOptionSpecified then
     begin
       if IsStartupEnabled then WizardSelectTasks('startup')
