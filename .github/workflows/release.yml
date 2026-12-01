@@ -171,6 +171,10 @@ jobs:
                     $env:MSSTORE_CLIENT_SECRET -and $env:MSSTORE_SELLER_ID)) {
             throw 'Add the four Partner Center credentials to the microsoft-store GitHub environment.'
           }
+          $sellerId = 0
+          if (-not [int]::TryParse($env:MSSTORE_SELLER_ID, [ref]$sellerId) -or $sellerId -le 0) {
+            throw 'SELLER_ID must be the numeric Seller ID under Partner Center Account settings > Legal info > Developer.'
+          }
           msstore reconfigure --tenantId $env:MSSTORE_TENANT_ID --clientId $env:MSSTORE_CLIENT_ID `
             --clientSecret $env:MSSTORE_CLIENT_SECRET --sellerId $env:MSSTORE_SELLER_ID
           if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store CLI configuration failed.' }

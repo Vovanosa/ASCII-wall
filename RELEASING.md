@@ -165,7 +165,7 @@ Copy `.env.example` to `.env` and fill in the values from the **Product identity
    | `AZURE_AD_TENANT_ID` | Entra directory (tenant) ID |
    | `AZURE_AD_APPLICATION_CLIENT_ID` | Entra application (client) ID |
    | `AZURE_AD_APPLICATION_SECRET` | Client secret value |
-   | `SELLER_ID` | Partner Center seller or publisher ID used by `msstore` |
+   | `SELLER_ID` | Numeric **Seller ID** for the account that owns AsciiWall, under **Account settings → Legal info → Developer → Publisher IDs** in Partner Center |
 
 3. Run **Build and publish release** manually from `main` in the Actions tab. This runs the read-only Store connection check. A successful check reports the published package version.
 4. When ready, set the Actions **repository variable** `MSSTORE_AUTO_SUBMIT` to `true`. Future version tags submit the MSIX for certification after the GitHub release job succeeds. Leave the variable unset to upload the artifact manually. A failed Store job can be retried after resolving the issue in Partner Center. Existing pending submissions need to be reviewed there before retrying. Wait for the Store job to finish before starting a manual submission for the same product.
