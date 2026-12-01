@@ -47,6 +47,10 @@ jobs:
         shell: pwsh
         run: choco install innosetup --yes --no-progress
 
+      - name: Test native Settings and Windows registration
+        shell: msys2 {0}
+        run: make test-windows
+
       - name: Test scene and build portable ZIP
         shell: msys2 {0}
         run: make test build/shortcut-check.exe package
@@ -98,7 +102,8 @@ jobs:
             Write-Output "Release $tag is already published and has all expected assets."
             return
           }
-          gh release create $tag @assets --verify-tag --title "AsciiWall $tag" --generate-notes
+          $policyUrl = "https://github.com/$env:GITHUB_REPOSITORY/blob/$tag/README.md#code-signing-policy"
+          gh release create $tag @assets --verify-tag --title "AsciiWall $tag" --generate-notes --notes "[Code signing policy]($policyUrl)"
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }

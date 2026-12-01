@@ -101,11 +101,11 @@ The workflow is `.github/workflows/release.yml`. It runs when a tag matching `vX
 1. Checks out the tagged source on a Windows runner.
 2. Reads the canonical version from `VERSION` and verifies the tag matches it.
 3. Installs GCC and Make through MSYS2 and Inno Setup.
-4. Runs the Lua scene regression checks and builds the portable ZIP and shortcut verifier.
+4. Runs the native Settings and Windows registration tests, then runs the Lua scene regression checks and builds the portable ZIP and shortcut verifier.
 5. Runs the installer task regression checks and builds Setup.
 6. Verifies both checksums, installer metadata, the ZIP payload, and how Windows resolves the relocated shortcut.
 7. Attests the ZIP and installer so their GitHub build origin can be verified.
-8. Creates the GitHub Release, generates release notes, and attaches the ZIP, installer, and both checksums.
+8. Creates the GitHub Release with generated notes and a link to the code signing policy, then attaches the ZIP, installer, and both checksums.
 
 The workflow uses GitHub's built-in credentials for publishing and build attestation. After pushing a tag, follow the run under the repository's **Actions** tab. When it succeeds, find the release under **Releases**. The workflow creates the release.
 
@@ -171,6 +171,17 @@ Copy `.env.example` to `.env` and fill in the values from the **Product identity
 
 3. Run **Build and publish release** manually from `main` in the Actions tab. This runs the read-only Store connection check. A successful check reports the published package version.
 4. When ready, set the Actions **repository variable** `MSSTORE_AUTO_SUBMIT` to `true`. Future version tags submit the MSIX for certification after the GitHub release job succeeds. Leave the variable unset to upload the artifact manually. A failed Store job can be retried after resolving the issue in Partner Center. Existing pending submissions need to be reviewed there before retrying. Wait for the Store job to finish before starting a manual submission for the same product.
+
+### Verify an installed Store upgrade
+
+On the older Store build, enable **Run at Windows startup** and **Use AsciiWall as this account's screensaver**, save Settings, and save a named preset. Run the first command before accepting the Store update. After installing the newer version, run the second command before changing Settings or reselecting AsciiWall in Windows.
+
+```powershell
+.\scripts\test-store-upgrade.ps1 -Phase Before
+.\scripts\test-store-upgrade.ps1 -Phase After
+```
+
+The check compares the INI and preset files and verifies that the startup and screensaver registry entries point to the upgraded package. The baseline is stored under `build/`. Sign out and back in to verify startup, then let Windows reach the idle timeout to test screensaver launch.
 
 ### Build locally
 

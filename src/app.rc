@@ -1,2 +1,32 @@
+#include <winver.h>
+
+#define STRINGIFY_INNER(value) #value
+#define STRINGIFY(value) STRINGIFY_INNER(value)
+
 1 ICON "src/asciiwall.ico"
 1 24 "src/app.manifest"
+
+1 VERSIONINFO
+FILEVERSION ASCIIWALL_VERSION_TUPLE
+PRODUCTVERSION ASCIIWALL_VERSION_TUPLE
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "AsciiWall"
+            VALUE "FileVersion", STRINGIFY(ASCIIWALL_VERSION)
+            VALUE "ProductName", "AsciiWall"
+            VALUE "ProductVersion", STRINGIFY(ASCIIWALL_VERSION)
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

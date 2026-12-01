@@ -1,6 +1,8 @@
 .RECIPEPREFIX := >
 CC      := gcc
 VERSION ?= $(strip $(file <VERSION))
+COMMA   := ,
+APP_RESOURCE := build/app-$(VERSION).res.o
 CFLAGS  := -O2 -Wall -DNDEBUG -Ilua -DASCIIWALL_VERSION=\"$(VERSION)\"
 ifeq ($(STORE_UPDATE_PREVIEW),1)
 CFLAGS += -DASCIIWALL_STORE_UPDATE_PREVIEW
@@ -21,16 +23,16 @@ all: dist/asciiwall.exe dist/asciiwall.scr
 
 FORCE:
 
-dist/asciiwall.exe: FORCE $(HOST) $(HOST_HEADERS) $(SETTINGS) $(SETTINGS_HEADERS) build/app.res.o $(LUA)
+dist/asciiwall.exe: FORCE $(HOST) $(HOST_HEADERS) $(SETTINGS) $(SETTINGS_HEADERS) $(APP_RESOURCE) $(LUA)
 > @mkdir -p dist
-> $(CC) $(CFLAGS) $(HOST) $(SETTINGS) build/app.res.o $(LUA) -o $@ $(LDFLAGS) $(LIBS) $(STORE_LIBS)
+> $(CC) $(CFLAGS) $(HOST) $(SETTINGS) $(APP_RESOURCE) $(LUA) -o $@ $(LDFLAGS) $(LIBS) $(STORE_LIBS)
 
 dist/asciiwall.scr: dist/asciiwall.exe
 > cp $< $@
 
-build/app.res.o: src/app.rc src/app.manifest src/asciiwall.ico
+$(APP_RESOURCE): src/app.rc src/app.manifest src/asciiwall.ico Makefile
 > @mkdir -p build
-> windres src/app.rc -O coff -o $@
+> windres -DASCIIWALL_VERSION=$(VERSION) -DASCIIWALL_VERSION_TUPLE=$(subst .,$(COMMA),$(VERSION)),0 src/app.rc -O coff -o $@
 
 test: build/lua-check.exe
 > ./build/lua-check.exe tests/scene.lua
@@ -43,8 +45,8 @@ test-windows: build/settings-check.exe build/registration-check.exe
 > ./build/settings-check.exe
 > ./build/registration-check.exe
 
-build/settings-check.exe: tests/settings.c src/settings/settings_ui.c $(SETTINGS_MODULES) $(SETTINGS_HEADERS) build/app.res.o
-> $(CC) -O2 -Wall -municode tests/settings.c $(SETTINGS_MODULES) build/app.res.o -o $@ $(LIBS) -loleacc -loleaut32 -luuid
+build/settings-check.exe: tests/settings.c src/settings/settings_ui.c $(SETTINGS_MODULES) $(SETTINGS_HEADERS) $(APP_RESOURCE)
+> $(CC) -O2 -Wall -municode tests/settings.c $(SETTINGS_MODULES) $(APP_RESOURCE) -o $@ $(LIBS) -loleacc -loleaut32 -luuid
 
 build/registration-check.exe: tests/registration.c src/host/windows_registration.c src/host/windows_registration.h src/host/windows_paths.h
 > @mkdir -p build
