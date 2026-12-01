@@ -149,9 +149,39 @@ The current GitHub installer is unsigned, so Windows may show **Unknown publishe
 
 For releases built with attestations, use `gh attestation verify <downloaded-file> -R Vovanosa/ASCII-wall` to verify build provenance. [GitHub artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)
 
-## Microsoft Store prototype
+## Microsoft Store MSIX
 
-Build the normal native app, then pass the path to the Windows SDK's `MakeAppx.exe` to `scripts/build-msix.ps1`. The script creates an unsigned prototype under `build/msix/` and accepts `-DistDirectory` for an isolated build. `-IdentityName` and `-Publisher` allow values assigned by Partner Center for a future submission.
+The tagged release workflow builds `AsciiWall-<version>-windows-x64.msix` with the published Store identity. Download the `asciiwall-store-msix` artifact from the workflow run for a manual upload under **Packages** in Partner Center. Microsoft signs the package after certification.
+
+Copy `.env.example` to `.env` and fill in the values from the **Product identity** page in Partner Center. For GitHub builds, add the same four names and values as **repository secrets** under **Settings → Secrets and variables → Actions**. The build job uses the package name, publisher, and publisher display name. The Store submission job also uses the product ID. Keep the Entra credentials in the `microsoft-store` environment as described below.
+
+### Enable automatic submissions
+
+1. Link a Microsoft Entra tenant in **Partner Center → Account settings → Tenants**. Create a tenant there if you need one. Under **User management → Microsoft Entra applications**, register or add a dedicated application with the **Manager** role required by Microsoft's submission workflow. Create a client secret for that application. [Tenant setup](https://learn.microsoft.com/en-us/windows/apps/publish/partner-center/create-new-azure-ad-tenant) · [Microsoft's GitHub Actions guide](https://learn.microsoft.com/en-us/windows/apps/publish/msstore-dev-cli/github-actions)
+2. In **GitHub → Settings → Environments**, create `microsoft-store`. Add these environment secrets using the Entra application and the seller ID from Partner Center's account identifiers.
+
+   | Secret | Value |
+   | --- | --- |
+   | `AZURE_AD_TENANT_ID` | Entra directory (tenant) ID |
+   | `AZURE_AD_APPLICATION_CLIENT_ID` | Entra application (client) ID |
+   | `AZURE_AD_APPLICATION_SECRET` | Client secret value |
+   | `SELLER_ID` | Partner Center seller or publisher ID used by `msstore` |
+
+3. Run **Build and publish release** manually from `main` in the Actions tab. This runs the read-only Store connection check. A successful check reports the published package version.
+4. When ready, set the Actions **repository variable** `MSSTORE_AUTO_SUBMIT` to `true`. Future version tags submit the MSIX for certification after the GitHub release job succeeds. Leave the variable unset to upload the artifact manually. A failed Store job can be retried after resolving the issue in Partner Center. Existing pending submissions need to be reviewed there before retrying. Wait for the Store job to finish before starting a manual submission for the same product.
+
+### Build locally
+
+Build the native app first. From the project root, load the ignored `.env` and pass its package identity and the path to the Windows SDK's `MakeAppx.exe` to `scripts/build-msix.ps1`.
+
+```powershell
+$store = Get-Content -LiteralPath .env -Raw | ConvertFrom-StringData
+.\scripts\build-msix.ps1 -MakeAppx '<path to MakeAppx.exe>' `
+    -IdentityName $store.MSSTORE_PACKAGE_NAME -Publisher $store.MSSTORE_PUBLISHER `
+    -PublisherDisplayName $store.MSSTORE_PUBLISHER_DISPLAY_NAME
+```
+
+The script builds an unsigned package under `build/msix/` and accepts `-DistDirectory` for an isolated build. Verify the generated manifest before submitting the package. Partner Center accepts the [privacy policy](PRIVACY.md) as text or as a published URL. [Store readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist)
 
 For an isolated Windows 11 test VM, pass `-LocalUnsigned` to generate a developer test MSIX with a separate package identity and filename. Use Microsoft's documented unsigned-package test procedure in the VM. Test wallpaper attachment, startup, screensaver launch and restoration, and migration of settings across install and update. Package installation and virtualized registry behavior still need verification. [Unsigned development packages](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package) · [Microsoft Store packaging](https://learn.microsoft.com/en-us/windows/apps/publish/get-started) · [MSIX desktop runtime behavior](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes)
 

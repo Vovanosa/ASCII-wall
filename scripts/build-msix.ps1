@@ -4,7 +4,9 @@ param(
     [string]$DistDirectory,
     [string]$IdentityName = 'AsciiWall.LocalPreview',
     [string]$Publisher = 'CN=AsciiWall local preview',
-    [switch]$LocalUnsigned
+    [switch]$LocalUnsigned,
+    [ValidateNotNullOrEmpty()]
+    [string]$PublisherDisplayName
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,7 +20,8 @@ $output = Join-Path $root 'build\msix'
 $stage = Join-Path $output ('stage-' + [guid]::NewGuid().ToString('N'))
 $suffix = ''
 if ($LocalUnsigned) {
-    if ($PSBoundParameters.ContainsKey('IdentityName') -or $PSBoundParameters.ContainsKey('Publisher')) {
+    if ($PSBoundParameters.ContainsKey('IdentityName') -or $PSBoundParameters.ContainsKey('Publisher') -or
+        $PSBoundParameters.ContainsKey('PublisherDisplayName')) {
         throw 'The local unsigned test package uses its own identity.'
     }
     $IdentityName = 'AsciiWall.LocalTest'
@@ -42,6 +45,9 @@ try {
     $manifest.Package.Identity.SetAttribute('Name', $IdentityName)
     $manifest.Package.Identity.SetAttribute('Publisher', $Publisher)
     $manifest.Package.Identity.SetAttribute('Version', "$version.0")
+    if ($PublisherDisplayName) {
+        $manifest.Package.Properties.PublisherDisplayName = $PublisherDisplayName
+    }
     $manifest.Save((Join-Path $stage 'AppxManifest.xml'))
 
     Add-Type -AssemblyName System.Drawing

@@ -4,21 +4,25 @@ on:
   push:
     tags:
       - 'v*.*.*'
-
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  workflow_dispatch:
 
 jobs:
   release:
+    if: github.event_name == 'push'
     runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
       - name: Validate release tag against VERSION
+        id: version
         shell: pwsh
         run: |
           $version = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
@@ -30,6 +34,7 @@ jobs:
             throw "Release tag $env:GITHUB_REF_NAME does not match VERSION ($expectedTag)."
           }
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Set up GCC and Make
         uses: msys2/setup-msys2@v2
@@ -58,8 +63,8 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-path: |
-            build/AsciiWall-${{ env.VERSION }}-windows-x64.zip
-            build/installer/AsciiWall-Setup-${{ env.VERSION }}.exe
+            build/AsciiWall-${{ steps.version.outputs.version }}-windows-x64.zip
+            build/installer/AsciiWall-Setup-${{ steps.version.outputs.version }}.exe
 
       - name: Publish GitHub release
         shell: pwsh
@@ -97,3 +102,119 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
+
+      - name: Build Microsoft Store MSIX
+        shell: pwsh
+        env:
+          MSSTORE_PACKAGE_NAME: ${{ secrets.MSSTORE_PACKAGE_NAME }}
+          MSSTORE_PUBLISHER: ${{ secrets.MSSTORE_PUBLISHER }}
+          MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ secrets.MSSTORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          if (-not ($env:MSSTORE_PACKAGE_NAME -and $env:MSSTORE_PUBLISHER -and
+                    $env:MSSTORE_PUBLISHER_DISPLAY_NAME)) {
+            throw 'Add MSSTORE_PACKAGE_NAME, MSSTORE_PUBLISHER, and MSSTORE_PUBLISHER_DISPLAY_NAME as repository Actions secrets.'
+          }
+          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $makeAppx = Get-ChildItem -Path (Join-Path $sdkBin '*\x64\MakeAppx.exe') -File |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (-not $makeAppx) { throw 'Windows SDK x64 MakeAppx.exe was not found.' }
+          ./scripts/build-msix.ps1 -MakeAppx $makeAppx.FullName `
+            -IdentityName $env:MSSTORE_PACKAGE_NAME -Publisher $env:MSSTORE_PUBLISHER `
+            -PublisherDisplayName $env:MSSTORE_PUBLISHER_DISPLAY_NAME
+
+      - name: Save MSIX for Store submission
+        uses: actions/upload-artifact@v4
+        with:
+          name: asciiwall-store-msix
+          path: build/msix/AsciiWall-${{ steps.version.outputs.version }}-windows-x64.msix
+          if-no-files-found: error
+          overwrite: true
+
+  microsoft-store:
+    name: Microsoft Store
+    needs: release
+    if: >-
+      !cancelled() &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (needs.release.result == 'success' && vars.MSSTORE_AUTO_SUBMIT == 'true'))
+    runs-on: windows-latest
+    environment: microsoft-store
+    permissions:
+      actions: read
+    concurrency:
+      group: asciiwall-microsoft-store
+      cancel-in-progress: false
+
+    steps:
+      - name: Download the MSIX built by this release
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: asciiwall-store-msix
+          path: store-package
+
+      - name: Set up Microsoft Store Developer CLI
+        uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
+        with:
+          version: v0.4.4
+
+      - name: Connect to Partner Center
+        shell: pwsh
+        env:
+          MSSTORE_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          MSSTORE_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          MSSTORE_SELLER_ID: ${{ secrets.SELLER_ID }}
+        run: |
+          if (-not ($env:MSSTORE_TENANT_ID -and $env:MSSTORE_CLIENT_ID -and
+                    $env:MSSTORE_CLIENT_SECRET -and $env:MSSTORE_SELLER_ID)) {
+            throw 'Add the four Partner Center credentials to the microsoft-store GitHub environment.'
+          }
+          msstore reconfigure --tenantId $env:MSSTORE_TENANT_ID --clientId $env:MSSTORE_CLIENT_ID `
+            --clientSecret $env:MSSTORE_CLIENT_SECRET --sellerId $env:MSSTORE_SELLER_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store CLI configuration failed.' }
+
+      - name: Check Store access or submit for certification
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+          MSSTORE_PRODUCT_ID: ${{ secrets.MSSTORE_PRODUCT_ID }}
+          MSSTORE_PACKAGE_NAME: ${{ secrets.MSSTORE_PACKAGE_NAME }}
+          MSSTORE_PUBLISHER: ${{ secrets.MSSTORE_PUBLISHER }}
+        run: |
+          if (-not ($env:MSSTORE_PRODUCT_ID -and $env:MSSTORE_PACKAGE_NAME -and $env:MSSTORE_PUBLISHER)) {
+            throw 'Add MSSTORE_PRODUCT_ID, MSSTORE_PACKAGE_NAME, and MSSTORE_PUBLISHER as repository Actions secrets.'
+          }
+          $appJson = msstore apps get $env:MSSTORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the AsciiWall product in Partner Center.' }
+          $app = $appJson | Out-String | ConvertFrom-Json
+          if ($app.PackageIdentityName -cne $env:MSSTORE_PACKAGE_NAME -or
+              $app.PublisherName -cne $env:MSSTORE_PUBLISHER -or
+              -not $app.LastPublishedApplicationSubmission.Id) {
+            throw 'Partner Center did not return the expected published AsciiWall product.'
+          }
+          if ($app.PendingApplicationSubmission.Id) {
+            throw 'A Store submission already exists. Review it in Partner Center before submitting another package.'
+          }
+
+          $submissionJson = msstore submission get $env:MSSTORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the published AsciiWall submission.' }
+          $submission = $submissionJson | Out-String | ConvertFrom-Json
+          if ($submission.Id -ne $app.LastPublishedApplicationSubmission.Id -or -not $submission.ApplicationPackages) {
+            throw 'Could not verify the currently published Store packages.'
+          }
+          $publishedVersion = $submission.ApplicationPackages |
+            ForEach-Object { [version]$_.Version } |
+            Sort-Object -Descending | Select-Object -First 1
+          if (-not $publishedVersion) { throw 'The Store did not report a published package version.' }
+          Write-Output "Verified access to AsciiWall in Partner Center. Published package version: $publishedVersion"
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { return }
+
+          if ([version]"$env:RELEASE_VERSION.0" -le $publishedVersion) {
+            Write-Output "The Store already has version $publishedVersion. Skipping submission."
+            return
+          }
+          $package = Resolve-Path -LiteralPath "store-package/AsciiWall-$env:RELEASE_VERSION-windows-x64.msix"
+          msstore publish $package.ProviderPath --appId $env:MSSTORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Store submission failed. Check Partner Center and the workflow log.' }
