@@ -27,6 +27,11 @@ In Sky, set cloud coverage and choose Mixed, Small, Medium, or Large clouds. Sky
 also controls the moon at sunset or night and shooting stars at night. Stars is
 active at night. Size adjusts the composition. Apply full size profile also adjusts
 effects for your current season.
+In Scene > Live Conditions, turn on Use Live Conditions, select a city and the
+effects to follow, and choose Save. The current scene stays visible while the
+new city's data loads. Turning live conditions off remembers the city and effects.
+The wallpaper checks about every 15 minutes and the screensaver can reuse its cache.
+Weather data: https://open-meteo.com/ | City data: https://www.geonames.org/
 Open a shared .awpreset file to preview it. Older presets keep your current season,
 weather, and time of day. Saved tuning takes effect when its scene effects are active.
 Save applies your draft. Cancel discards it. Press Ctrl+F to find a setting by name.

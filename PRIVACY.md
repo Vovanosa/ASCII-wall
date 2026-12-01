@@ -1,9 +1,11 @@
 # AsciiWall privacy policy
 
-AsciiWall does not collect or transmit personal data. The wallpaper, screensaver, and Settings run locally and work offline. The app has no account, ads, analytics, or crash reporting.
+The wallpaper, screensaver, and Settings run locally and work offline. The app has no account, ads, analytics, or crash reporting.
 
 AsciiWall stores preferences and saved presets on your PC. When you enable mouse interactions, the wallpaper uses pointer position, movement, and button presses to animate the scene. It does not record an input history. When you enable launch at sign-in or the screensaver, AsciiWall stores the corresponding preferences in your Windows user profile.
 
 By default, the Microsoft Store version checks for updates when you open Settings, at most once every 24 hours. You can turn off **Automatically check for updates** under **System → Screen** or check manually by selecting the version number. AsciiWall remembers the last check and your preference locally. Microsoft handles the check, downloads, and updates under its own [privacy statement](https://privacy.microsoft.com/privacystatement). If you use GitHub to download AsciiWall or report an issue, [GitHub’s privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) applies to your use of GitHub.
 
-You can delete AsciiWall’s local settings and preset files from your Windows user profile. For questions, contact the maintainer through the [AsciiWall support page](https://github.com/Vovanosa/ASCII-wall/issues).
+When you search for a city in **Live conditions**, AsciiWall sends the search text directly to Open-Meteo. If you enable live conditions, AsciiWall sends the saved city's coordinates to Open-Meteo about every 15 minutes. Open-Meteo can see your public IP address. The selected city and recent weather data are stored on your PC. [Open-Meteo privacy policy](https://open-meteo.com/en/terms#privacy)
+
+You can delete AsciiWall’s local settings, weather cache, and preset files from your Windows user profile. For questions, contact the maintainer through the [AsciiWall support page](https://github.com/Vovanosa/ASCII-wall/issues).

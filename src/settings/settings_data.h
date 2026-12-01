@@ -2,9 +2,10 @@
 #define ASCIIWALL_SETTINGS_DATA_H
 
 #include <windows.h>
+#include "../host/live_weather.h"
 
 enum {
-    PAGE_PRESETS, PAGE_SCREEN, PAGE_SCREENSAVER, PAGE_LOOK, PAGE_SIZE, PAGE_SKY, PAGE_STARS, PAGE_WEATHER, PAGE_FIRE,
+    PAGE_PRESETS, PAGE_SCREEN, PAGE_SCREENSAVER, PAGE_LOOK, PAGE_LIVE, PAGE_SIZE, PAGE_SKY, PAGE_STARS, PAGE_WEATHER, PAGE_FIRE,
     PAGE_TREES, PAGE_GROUND, PAGE_INTERACTION, PAGE_COUNT
 };
 
@@ -36,6 +37,7 @@ typedef struct {
 typedef struct {
     SettingValue values[SETTING_COUNT];
     SettingsChoices saved_choices;
+    LiveWeatherConfig live, saved_live;
 } SettingsDraft;
 
 int setting_index(const WCHAR *key);

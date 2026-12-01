@@ -25,6 +25,7 @@
 #include "settings_preset.h"
 #include "settings_search.h"
 #include "store_update.h"
+#include "live_weather_page.h"
 
 #ifndef ASCIIWALL_VERSION
 #define ASCIIWALL_VERSION "dev"
@@ -65,6 +66,12 @@
 #define ID_SEARCH_RESULT_BASE 120
 #define ID_STORE_CHECK 128
 #define ID_AUTO_UPDATE 129
+#define ID_LIVE_MASTER 130
+#define ID_LIVE_QUERY 131
+#define ID_LIVE_SEARCH 132
+#define ID_LIVE_RESULTS 133
+#define ID_LIVE_FOLLOW 134
+#define LIVE_PAGE_TIMER 2
 #define ID_TRACK_BASE 200
 #define ID_VALUE_BASE 300
 #define SETTINGS_WIDTH 780
@@ -83,7 +90,7 @@ static SettingControl s_controls[SETTING_COUNT];
 static SettingsDraft s_draft;
 
 static const WCHAR *s_pages[PAGE_COUNT] = {
-    L"Presets", L"Screen", L"Screensaver", L"Season and Weather", L"Size", L"Sky", L"Stars", L"Precipitation", L"Fire",
+    L"Presets", L"Screen", L"Screensaver", L"Season and Weather", L"Live Conditions", L"Size", L"Sky", L"Stars", L"Precipitation", L"Fire",
     L"Trees and Lights", L"Ground and Effects", L"Interaction"
 };
 static const WCHAR *s_categories[CATEGORY_COUNT] = {
@@ -94,6 +101,7 @@ static const WCHAR *s_page_hints[PAGE_COUNT] = {
     L"Set the frame rate for plugged-in and battery operation.",
     L"Choose AsciiWall for this Windows account or start the screensaver now.",
     L"Clear is always available. Winter offers Snow, and other seasons offer Rain.",
+    L"Choose a city and which parts of the scene to follow.",
     L"Choose the composition. The full size profile also tunes the current scene.",
     L"Set the moon, drifting clouds, and occasional shooting stars.",
     L"Adjust the number, color, and twinkle speed of the background stars.",
@@ -108,6 +116,13 @@ enum { PRESET_CLASSIC, PRESET_QUIET_NIGHT, PRESET_SNOWSTORM, PRESET_WINTER_SUNSE
        PRESET_AUTUMN_GLOW, PRESET_AUTUMN_DRIZZLE, PRESET_COUNT };
 static HWND s_window, s_subtab, s_tree_lights, s_fps_defaults, s_size_combo;
 static HWND s_size_label, s_legacy_defaults, s_section_preset, s_section_apply;
+static struct {
+    HWND master, query_label, query, search, results, status, effects, credit, follow[5];
+    LiveCitySearch *worker;
+    LiveCity cities[LIVE_CITY_LIMIT];
+    int count;
+    const WCHAR *search_message;
+} s_live_page;
 static HWND s_custom_presets, s_custom_load, s_custom_open, s_custom_save;
 static HWND s_nav[CATEGORY_COUNT], s_preset_buttons[PRESET_COUNT];
 static HWND s_heading, s_save, s_cancel, s_randomize, s_reset, s_status;
@@ -136,7 +151,7 @@ static const COLORREF s_background_color = RGB(247, 249, 252);
 static const WCHAR s_subtitle[] = L"v" WIDEN_LITERAL(ASCIIWALL_VERSION);
 static const WCHAR s_check_prompt[] = L"Click to check for updates";
 static const WCHAR s_auto_update_label[] = L"Automatically check for updates";
-enum { SEARCH_EXTRA_COUNT = 8 };
+enum { SEARCH_EXTRA_COUNT = 9 };
 static SearchTarget s_search_targets[SETTING_COUNT + SEARCH_EXTRA_COUNT];
 static int s_search_target_count;
 static int s_search_matches[SETTING_COUNT + SEARCH_EXTRA_COUNT];
@@ -189,6 +204,7 @@ static const WCHAR *page_hint(int page) {
     int weather = (int)s_draft.values[SETTING_WEATHER].draft;
     switch (page) {
     case PAGE_LOOK:
+        if (live_weather_active(&s_draft.live)) return L"Set the manual values for effects that are independent of live conditions.";
         return draft_season() == SEASON_WINTER ? L"Winter offers Snow or Clear."
                                              : L"This season offers Rain or Clear.";
     case PAGE_SKY:
@@ -405,6 +421,75 @@ static void hide_search_controls(void) {
         ShowWindow(s_search_result_buttons[i], SW_HIDE);
 }
 
+static void set_live_text(HWND control, const WCHAR *text) {
+    WCHAR previous[256];
+    GetWindowTextW(control, previous, ARRAYSIZE(previous));
+    if (wcscmp(previous, text)) SetWindowTextW(control, text);
+}
+
+static void update_live_page(void) {
+    BOOL enabled = s_draft.live.enabled;
+    SendMessageW(s_live_page.master, BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    EnableWindow(s_live_page.query_label, enabled);
+    EnableWindow(s_live_page.query, enabled);
+    EnableWindow(s_live_page.search, enabled && !s_live_page.worker);
+    EnableWindow(s_live_page.results, enabled);
+    for (int i = 0; i < ARRAYSIZE(s_live_page.follow); i++) {
+        SendMessageW(s_live_page.follow[i], BM_SETCHECK, s_draft.live.follow & (1U << i) ? BST_CHECKED : BST_UNCHECKED, 0);
+        EnableWindow(s_live_page.follow[i], enabled);
+    }
+    WCHAR status[256], effects[192];
+    live_conditions_status(s_ini, &s_draft.live, status, effects);
+    set_live_text(s_live_page.status, status);
+    set_live_text(s_live_page.effects, s_live_page.search_message ? s_live_page.search_message : effects);
+}
+
+static void show_live_page(BOOL visible) {
+    int cmd = visible ? SW_SHOW : SW_HIDE;
+    HWND controls[] = {s_live_page.master, s_live_page.query_label, s_live_page.query, s_live_page.search,
+                       s_live_page.results, s_live_page.status, s_live_page.effects, s_live_page.credit};
+    for (int i = 0; i < ARRAYSIZE(controls); i++) ShowWindow(controls[i], cmd);
+    for (int i = 0; i < ARRAYSIZE(s_live_page.follow); i++) ShowWindow(s_live_page.follow[i], cmd);
+    if (visible) {
+        update_live_page();
+        SetTimer(s_window, LIVE_PAGE_TIMER, s_live_page.worker ? 150 : 2000, NULL);
+    } else if (!s_live_page.worker) {
+        KillTimer(s_window, LIVE_PAGE_TIMER);
+    }
+}
+
+static void start_live_search(void) {
+    if (!s_draft.live.enabled || s_live_page.worker) return;
+    WCHAR query[120];
+    GetWindowTextW(s_live_page.query, query, ARRAYSIZE(query));
+    if (wcslen(query) < 2) {
+        s_live_page.search_message = L"Enter at least two characters.";
+    } else {
+        s_live_page.worker = live_city_search_start(query);
+        s_live_page.search_message = s_live_page.worker ? L"Searching Open-Meteo…" : L"City search unavailable. Try again.";
+        if (s_live_page.worker) {
+            s_live_page.count = 0;
+            SendMessageW(s_live_page.results, LB_RESETCONTENT, 0, 0);
+            SetTimer(s_window, LIVE_PAGE_TIMER, 150, NULL);
+        }
+    }
+    update_live_page();
+}
+
+static void poll_live_page(void) {
+    if (live_city_search_poll(&s_live_page.worker, s_live_page.cities, &s_live_page.count)) {
+        for (int i = 0; i < s_live_page.count; i++)
+            SendMessageW(s_live_page.results, LB_ADDSTRING, 0, (LPARAM)s_live_page.cities[i].name);
+        s_live_page.search_message = s_live_page.count < 0 ? L"City search unavailable. Try again."
+            : s_live_page.count == 0 ? L"No cities found." : L"Select a city from the results.";
+        if (s_current_page == PAGE_LIVE && s_current_category != CATEGORY_SEARCH)
+            SetTimer(s_window, LIVE_PAGE_TIMER, 2000, NULL);
+        else
+            KillTimer(s_window, LIVE_PAGE_TIMER);
+    }
+    if (s_current_page == PAGE_LIVE && s_current_category != CATEGORY_SEARCH) update_live_page();
+}
+
 static void show_page_controls(int page) {
     if (page >= 0) layout_page_controls(page);
     for (int i = 0; i < SETTING_COUNT; i++) {
@@ -425,6 +510,7 @@ static void show_page_controls(int page) {
     ShowWindow(s_mouse_interactions, page == PAGE_INTERACTION ? SW_SHOW : SW_HIDE);
     ShowWindow(s_ground_trace_permanent, page == PAGE_INTERACTION ? SW_SHOW : SW_HIDE);
     ShowWindow(s_size_label, page == PAGE_SIZE ? SW_SHOW : SW_HIDE);
+    show_live_page(page == PAGE_LIVE);
     ShowWindow(s_size_combo, page == PAGE_SIZE ? SW_SHOW : SW_HIDE);
     ShowWindow(s_legacy_defaults, page == PAGE_SIZE ? SW_SHOW : SW_HIDE);
     for (int i = 0; i < ARRAYSIZE(s_preset_buttons); i++)
@@ -434,7 +520,7 @@ static void show_page_controls(int page) {
     ShowWindow(s_custom_open, page == PAGE_PRESETS ? SW_SHOW : SW_HIDE);
     ShowWindow(s_custom_save, page == PAGE_PRESETS ? SW_SHOW : SW_HIDE);
     ShowWindow(s_randomize, page == PAGE_PRESETS ? SW_SHOW : SW_HIDE);
-    BOOL can_reset = page > PAGE_SCREENSAVER;
+    BOOL can_reset = page > PAGE_SCREENSAVER && page != PAGE_LIVE;
     if (page == PAGE_WEATHER && s_draft.values[SETTING_WEATHER].draft == WEATHER_CLEAR) can_reset = FALSE;
     ShowWindow(s_reset, can_reset ? SW_SHOW : SW_HIDE);
     configure_section_presets(page);
@@ -501,6 +587,7 @@ static void initialize_search_targets(void) {
         int page, command_id;
     } extra[] = {
         {L"tree_lights", L"Enable tree lights", PAGE_TREES, ID_TREE_LIGHTS},
+        {L"live_conditions", L"Use Live Conditions and choose a city", PAGE_LIVE, ID_LIVE_MASTER},
         {L"enabled", L"Enable animated wallpaper", PAGE_SCREEN, ID_WALLPAPER_ENABLED},
         {L"run_at_startup", L"Run at Windows startup", PAGE_SCREEN, ID_RUN_AT_STARTUP},
         {L"screensaver", L"Use AsciiWall as this account's screensaver", PAGE_SCREENSAVER, ID_SCREENSAVER_ENABLED},
@@ -1119,7 +1206,7 @@ typedef struct {
     int x, y, width, height, font;
 } ChildLayout;
 
-static ChildLayout s_children[4 * SETTING_COUNT + 72];
+static ChildLayout s_children[4 * SETTING_COUNT + 84];
 static int s_child_count;
 
 static BOOL create_child(HWND parent, HWND *out, DWORD exstyle, const WCHAR *klass,
@@ -1360,7 +1447,31 @@ static BOOL build_controls(HWND h) {
     for (int i = 0; i < ARRAYSIZE(size_names); i++)
         if (SendMessageW(s_size_combo, CB_ADDSTRING, 0, (LPARAM)size_names[i]) < 0)
             return FALSE;
-    if (!create_child(h, &s_tree_lights, 0, L"BUTTON", L"Enable tree lights", check,
+    if (!create_child(h, &s_live_page.master, 0, L"BUTTON", L"Use Live Conditions", check,
+            190, 152, 300, 27, ID_LIVE_MASTER) ||
+        !create_child(h, &s_live_page.query_label, 0, L"STATIC", L"&City or postal code", WS_CHILD,
+            190, 183, 270, 21, -1) ||
+        !create_child(h, &s_live_page.query, WS_EX_CLIENTEDGE, L"EDIT", L"", tab | ES_AUTOHSCROLL,
+            190, 205, 244, 27, ID_LIVE_QUERY) ||
+        !create_child(h, &s_live_page.search, 0, L"BUTTON", L"Search", tab,
+            442, 205, 78, 27, ID_LIVE_SEARCH) ||
+        !create_child(h, &s_live_page.results, WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+            tab | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 190, 240, 330, 88, ID_LIVE_RESULTS))
+        return FALSE;
+    SendMessageW(s_live_page.query, EM_SETLIMITTEXT, 119, 0);
+    static const WCHAR *live_labels[] = {
+        L"Follow weather", L"Follow season", L"Follow time of day", L"Follow cloud cover", L"Follow wind"
+    };
+    for (int i = 0; i < ARRAYSIZE(live_labels); i++)
+        if (!create_child(h, &s_live_page.follow[i], 0, L"BUTTON", live_labels[i], check,
+                540, 181 + 29 * i, 214, 27, ID_LIVE_FOLLOW + i)) return FALSE;
+    if (!create_child(h, &s_live_page.status, 0, L"STATIC", L"", WS_CHILD | SS_NOPREFIX,
+            190, 336, 564, 22, -1) ||
+        !create_child(h, &s_live_page.effects, 0, L"STATIC", L"", WS_CHILD,
+            190, 361, 564, 22, -1) ||
+        !create_child(h, &s_live_page.credit, 0, L"STATIC", L"Weather by Open-Meteo. City data by GeoNames.", WS_CHILD,
+            190, 386, 564, 22, -1) ||
+        !create_child(h, &s_tree_lights, 0, L"BUTTON", L"Enable tree lights", check,
             190, 178, 360, 28, ID_TREE_LIGHTS) ||
         !create_child(h, &s_fps_defaults, 0, L"BUTTON", L"Restore default FPS", tab,
             190, 300, 177, 30, ID_FPS_DEFAULTS) ||
@@ -1528,6 +1639,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         break;
     case WM_TIMER: {
+        if (w == LIVE_PAGE_TIMER) { poll_live_page(); return 0; }
         if (w != STORE_UPDATE_TIMER) break;
         show_store_update(h, store_update_poll(h));
         return 0;
@@ -1579,6 +1691,41 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_COMMAND: {
         int id = LOWORD(w), notification = HIWORD(w);
         if (!s_window) return 0;
+        if (id == ID_LIVE_MASTER && notification == BN_CLICKED) {
+            s_draft.live.enabled = checked(s_live_page.master);
+            if (!s_draft.live.enabled) {
+                live_city_search_cancel(&s_live_page.worker);
+                s_live_page.search_message = NULL;
+                SetTimer(s_window, LIVE_PAGE_TIMER, 2000, NULL);
+            }
+            update_live_page();
+            update_draft_status(NULL);
+            return 0;
+        }
+        if (id == ID_LIVE_SEARCH && notification == BN_CLICKED) {
+            start_live_search();
+            return 0;
+        }
+        if (id == ID_LIVE_RESULTS && notification == LBN_SELCHANGE && s_draft.live.enabled) {
+            LRESULT row = SendMessageW(s_live_page.results, LB_GETCURSEL, 0, 0);
+            if (row >= 0 && row < s_live_page.count) {
+                s_draft.live.city = s_live_page.cities[row];
+                s_live_page.search_message = NULL;
+                update_live_page();
+                update_draft_status(NULL);
+            }
+            return 0;
+        }
+        if (id >= ID_LIVE_FOLLOW && id < ID_LIVE_FOLLOW + ARRAYSIZE(s_live_page.follow) &&
+            notification == BN_CLICKED && s_draft.live.enabled) {
+            int index = id - ID_LIVE_FOLLOW;
+            unsigned flag = 1U << index;
+            if (checked(s_live_page.follow[index])) s_draft.live.follow |= flag;
+            else s_draft.live.follow &= ~flag;
+            update_live_page();
+            update_draft_status(NULL);
+            return 0;
+        }
         if (id == ID_STORE_CHECK && notification == BN_CLICKED && (HWND)l == s_store_version) {
             s_manual_update = TRUE;
             show_store_update(h, store_update_begin(h, TRUE));
@@ -1643,8 +1790,9 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 open_search_target(s_search_matches[match]);
             return 0;
         }
-        if (id >= ID_VALUE_BASE && id < ID_VALUE_BASE + SETTING_COUNT) {
-            int index = id - ID_VALUE_BASE;
+        unsigned value_index = (unsigned)id - ID_VALUE_BASE;
+        if (value_index < SETTING_COUNT) {
+            int index = (int)value_index;
             SettingControl *control = &s_controls[index];
             const SettingDefinition *definition = &settings_definitions[index];
             if (!control->track && notification == CBN_SELCHANGE) {
@@ -1735,6 +1883,8 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         DestroyWindow(h);
         return 0;
     case WM_DESTROY:
+        KillTimer(h, LIVE_PAGE_TIMER);
+        live_city_search_cancel(&s_live_page.worker);
         store_update_cancel(h);
         if (s_store_tooltip) DestroyWindow(s_store_tooltip);
         s_window = NULL;
@@ -1744,6 +1894,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         s_status = NULL;
         s_store_version = s_store_tooltip = s_auto_update = NULL;
         s_manual_update = FALSE;
+        memset(&s_live_page, 0, sizeof s_live_page);
         s_child_count = 0;
         s_current_category = -1;
         s_selected_preset = -1;
@@ -1823,6 +1974,10 @@ BOOL settings_ui_translate(MSG *message) {
     if (!s_window || (message->hwnd != s_window && !IsChild(s_window, message->hwnd)))
         return FALSE;
     if (message->message == WM_KEYDOWN) {
+        if (message->wParam == VK_RETURN && message->hwnd == s_live_page.query) {
+            start_live_search();
+            return TRUE;
+        }
         if (message->wParam == VK_RETURN && s_store_version && message->hwnd == s_store_version) {
             SendMessageW(message->hwnd, BM_CLICK, 0, 0);
             return TRUE;

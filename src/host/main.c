@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <wchar.h>
+#include <time.h>
 #include "scene_runtime.h"
 #include "../settings/settings_ui.h"
 #include "windows_paths.h"
@@ -31,7 +32,7 @@
 #define CLS_CTL  L"AsciiWall.Ctl"
 #define CLS_SAVER_CTL L"AsciiWall.SaverCtl"
 #define CLS_WALL L"AsciiWall.View"
-enum { TM_RELOAD = 1, TM_OCCLUDE, TM_REATTACH };
+enum { TM_RELOAD = 1, TM_OCCLUDE, TM_REATTACH, TM_WEATHER };
 #define WM_APP_TRAY (WM_APP + 1)
 #define WM_APP_SETTINGS (WM_APP + 2)
 #define ID_TRAY_SETTINGS 4001
@@ -58,6 +59,17 @@ static struct {
     RECT mon, work;                     /* основний монітор, екранні координати */
     CellRenderer renderer;
     SceneRuntime runtime;
+    LiveWeatherConfig weather_config;
+    LiveWeatherSnapshot weather_snapshot;
+    struct {
+        LiveCity city;
+        LiveWeatherSnapshot snapshot;
+        HANDLE worker;
+        BOOL success;
+    } weather_request;
+    ULONGLONG weather_due;
+    unsigned weather_retry;
+    BOOL weather_scene_pending;
     WCHAR dir[MAX_PATH], config_dir[MAX_PATH], ini[MAX_PATH], scene[MAX_PATH];
     FILETIME ini_time, scene_time;
     int fps, fps_battery;
@@ -151,8 +163,104 @@ static void load_scene(void) {
         scene_set_error(&g.runtime, "could not enable mouse interactions");
 }
 
+static void update_live_scene(void) {
+    LiveSceneValues before = g.runtime.live;
+    LiveSceneValues after = live_weather_resolve(&g.weather_config, &g.weather_snapshot, time(NULL));
+    g.runtime.live = after;
+    unsigned changed = before.follow ^ after.follow;
+    if (before.season != after.season) changed |= LIVE_SEASON;
+    if (before.time_of_day != after.time_of_day) changed |= LIVE_TIME;
+    if (before.weather != after.weather || before.density != after.density) changed |= LIVE_WEATHER;
+    if (before.cloud_coverage != after.cloud_coverage) changed |= LIVE_CLOUDS;
+    if (before.wind != after.wind) changed |= LIVE_WIND;
+    if (changed && ((changed & LIVE_SEASON) || !scene_update_conditions(&g.runtime)))
+        load_scene();
+}
+
+static DWORD WINAPI fetch_weather(void *unused) {
+    (void)unused;
+    g.weather_request.success = live_weather_fetch(&g.weather_request.city, &g.weather_request.snapshot);
+    return 0;
+}
+
+static void weather_tick(void) {
+    ULONGLONG now = GetTickCount64();
+    if (g.weather_request.worker && WaitForSingleObject(g.weather_request.worker, 0) == WAIT_OBJECT_0) {
+        CloseHandle(g.weather_request.worker);
+        g.weather_request.worker = NULL;
+        if (live_weather_active(&g.weather_config) && g.weather_request.city.id == g.weather_config.city.id &&
+            g.weather_request.city.latitude == g.weather_config.city.latitude &&
+            g.weather_request.city.longitude == g.weather_config.city.longitude) {
+            if (g.weather_request.success) {
+                g.weather_snapshot = g.weather_request.snapshot;
+                live_weather_write_cache(g.ini, &g.weather_snapshot);
+                g.weather_retry = 0;
+                g.weather_due = now + 900000;
+            } else {
+                g.weather_retry = min(g.weather_retry + 1, 4);
+                g.weather_due = now + (120000ULL << (g.weather_retry - 1));
+            }
+        }
+    }
+    if (live_weather_active(&g.weather_config)) {
+        if (g.screen_saver) {
+            LiveWeatherSnapshot snapshot;
+            if (live_weather_read_cache(g.ini, g.weather_config.city.id, &snapshot))
+                g.weather_snapshot = snapshot;
+        } else if (!g.weather_request.worker && now >= g.weather_due) {
+            g.weather_request.city = g.weather_config.city;
+            g.weather_request.worker = CreateThread(NULL, 0, fetch_weather, NULL, 0, NULL);
+            if (!g.weather_request.worker) g.weather_due = now + 120000;
+        }
+    }
+    if (g.weather_scene_pending) {
+        LiveSceneValues ready = live_weather_resolve(&g.weather_config, &g.weather_snapshot, time(NULL));
+        if (ready.follow) {
+            g.weather_scene_pending = FALSE;
+            g.runtime.live = ready;
+            load_scene();
+        }
+    } else {
+        update_live_scene();
+    }
+    if (live_weather_active(&g.weather_config) || g.weather_request.worker)
+        SetTimer(g.ctl, TM_WEATHER, g.weather_request.worker ? 500 : 15000, NULL);
+}
+
+static void read_live_conditions(BOOL same_scene) {
+    WCHAR bundled[MAX_PATH];
+    LiveWeatherConfig config = {0};
+    if (join_path(bundled, ARRAYSIZE(bundled), g.dir, L"scenes\\campfire.lua") && !_wcsicmp(g.scene, bundled))
+        config = live_weather_read(g.ini);
+    BOOL active = live_weather_active(&config);
+    BOOL new_source = !live_weather_active(&g.weather_config)
+        || g.weather_config.city.id != config.city.id
+        || g.weather_config.city.latitude != config.city.latitude
+        || g.weather_config.city.longitude != config.city.longitude;
+    if (active && new_source) {
+        g.weather_snapshot = (LiveWeatherSnapshot){0};
+        g.weather_retry = 0;
+        g.weather_due = 0;
+        if (live_weather_read_cache(g.ini, config.city.id, &g.weather_snapshot)) {
+            int64_t age = time(NULL) - g.weather_snapshot.fetched;
+            if (age >= 0 && age < 900) g.weather_due = GetTickCount64() + (900 - age) * 1000;
+            else if (same_scene && g.runtime.running && !g.screen_saver)
+                g.weather_snapshot = (LiveWeatherSnapshot){0};
+        }
+    }
+    // Keep the entire running scene until the new source can be applied in one load.
+    LiveSceneValues ready = live_weather_resolve(&config, &g.weather_snapshot, time(NULL));
+    g.weather_scene_pending = active && !ready.follow && same_scene && g.runtime.running
+        && (new_source || g.weather_scene_pending);
+    g.weather_config = config;
+    if (!g.weather_scene_pending) g.runtime.live = ready;
+    KillTimer(g.ctl, TM_WEATHER);
+    if (active || g.weather_request.worker) SetTimer(g.ctl, TM_WEATHER, 100, NULL);
+}
+
 static void read_ini(void) {
-    WCHAR rel[MAX_PATH];
+    WCHAR rel[MAX_PATH], previous_scene[MAX_PATH];
+    wcscpy(previous_scene, g.scene);
     GetPrivateProfileStringW(L"engine", L"scene", L"scenes\\campfire.lua", rel, MAX_PATH, g.ini);
     if (rel[0] && rel[1] == L':') wcscpy(g.scene, rel);
     else { wcscpy(g.scene, g.dir); wcscat(g.scene, L"\\"); wcscat(g.scene, rel); }
@@ -161,6 +269,7 @@ static void read_ini(void) {
     g.enabled     = GetPrivateProfileIntW(L"engine", L"enabled", 1, g.ini) != 0;
     g.mouse_interactions =
         GetPrivateProfileIntW(L"engine", L"mouse_interactions", 1, g.ini) != 0;
+    read_live_conditions(!_wcsicmp(previous_scene, g.scene));
     reset_mouse_input();
     g.ini_time = file_time(g.ini);
 }
@@ -174,7 +283,7 @@ static void check_reload(void) {
         set_running(TRUE);
     }
     ts = file_time(g.scene);
-    if (ini_changed || CompareFileTime(&ts, &g.scene_time) != 0) load_scene();
+    if (!g.weather_scene_pending && (ini_changed || CompareFileTime(&ts, &g.scene_time) != 0)) load_scene();
 }
 
 /* ───────────── вбудовування в робочий стіл ───────────── */
@@ -498,6 +607,7 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         KillTimer(h, w);
         if (w == TM_OCCLUDE)  { g.covered = desktop_covered(); set_running(FALSE); }
         if (w == TM_RELOAD)   check_reload();
+        if (w == TM_WEATHER)  weather_tick();
         if (w == TM_REATTACH) { if (attach()) set_running(FALSE); else SetTimer(h, TM_REATTACH, 2000, NULL); }
         return 0;
     case WM_WTSSESSION_CHANGE:

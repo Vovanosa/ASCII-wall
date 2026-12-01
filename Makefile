@@ -9,9 +9,9 @@ ifeq ($(STORE_UPDATE_PREVIEW),1)
 CFLAGS += -DASCIIWALL_STORE_UPDATE_PREVIEW
 endif
 LDFLAGS := -s -static -mwindows -municode
-LIBS    := -luser32 -lgdi32 -ladvapi32 -lwtsapi32 -ldwmapi -lshell32 -lcomctl32 -lcomdlg32
+LIBS    := -luser32 -lgdi32 -ladvapi32 -lwtsapi32 -ldwmapi -lshell32 -lcomctl32 -lcomdlg32 -lwinhttp
 LUA     := $(filter-out lua/lua.c lua/luac.c lua/onelua.c,$(wildcard lua/*.c))
-SETTINGS_MODULES := $(addprefix src/settings/,settings_appearance.c settings_data.c settings_preset.c settings_search.c)
+SETTINGS_MODULES := $(addprefix src/settings/,settings_appearance.c settings_data.c settings_preset.c settings_search.c live_weather_page.c) src/host/live_weather.c
 SETTINGS := src/settings/settings_ui.c $(SETTINGS_MODULES) src/settings/store_update.c
 SETTINGS_HEADERS := $(SETTINGS:.c=.h)
 HOST := $(addprefix src/host/,main.c renderer.c scene_runtime.c windows_registration.c)

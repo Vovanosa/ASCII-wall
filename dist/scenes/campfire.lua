@@ -33,21 +33,34 @@ local season = floor(clamp(cfg("season", WINTER), WINTER, AUTUMN) + 0.5)
 local winter, spring = season == WINTER, season == SPRING
 local summer, autumn = season == SUMMER, season == AUTUMN
 local filledCanopies = summer or autumn
-local weather = floor(clamp(cfg("weather", SNOW), SNOW, RAIN) + 0.5)
-if weather ~= CLEAR then weather = winter and SNOW or RAIN end
-local timeOfDay = floor(clamp(cfg("time_of_day", 0), 0, SUNSET) + 0.5)
-local daylight, sunset = timeOfDay == DAY, timeOfDay == SUNSET
-local night = not daylight and not sunset
-local clearSunset = sunset and weather == CLEAR
-local rainBehindTrees = filledCanopies and weather == RAIN
-if sunset then
-  background = weather == RAIN and (autumn and 0x303f49 or 0x354956)
-    or (winter and 0x111b2c or 0x263552)
-elseif weather == CLEAR then
-  background = daylight and (autumn and 0x688493 or 0x83b4d2) or 0x101d34
-else
-  background = daylight and (autumn and 0x4d626a or 0x576f7b) or 0x070a14
+local function read_weather()
+  local value = floor(clamp(cfg("weather", SNOW), SNOW, RAIN) + 0.5)
+  return value == CLEAR and CLEAR or (winter and SNOW or RAIN)
 end
+local weather = read_weather()
+local timeOfDay, daylight, sunset, night
+local function read_lighting()
+  timeOfDay = floor(clamp(cfg("time_of_day", 0), 0, SUNSET) + 0.5)
+  daylight, sunset = timeOfDay == DAY, timeOfDay == SUNSET
+  night = not daylight and not sunset
+end
+read_lighting()
+local clearSunset, rainBehindTrees
+local function update_sky_background()
+  clearSunset = sunset and weather == CLEAR
+  rainBehindTrees = filledCanopies and weather == RAIN
+  if night then
+    background = 0x070a14
+  elseif sunset then
+    background = weather == RAIN and (autumn and 0x303f49 or 0x354956)
+      or (winter and 0x111b2c or 0x263552)
+  elseif weather == CLEAR then
+    background = autumn and 0x688493 or 0x83b4d2
+  else
+    background = autumn and 0x4d626a or 0x576f7b
+  end
+end
+update_sky_background()
 
 local function mix(a, b, k)
   local ar, ag, ab = (a >> 16) & 255, (a >> 8) & 255, a & 255
@@ -86,6 +99,7 @@ local LAYER_V = { 2.5, 4.5, 7.5 }
 local W, H, GY, FW, FH, FX, FY, DECAY
 local heat, stars, flakes, sparks, coals, trees = {}, {}, {}, {}, {}, {}
 local groundCh, groundD, groundAccent = {}, {}, {}
+local springFlowers
 local groundBg, groundFg = {}, {}
 local groundReflection
 local rain, rainGlyph
@@ -123,23 +137,19 @@ local CLOUD_BANDS = {
   },
 }
 local MIXED_CLOUD_SIZES = { 2, 3, 1 }
-local CLOUD_COLORS = daylight and { 0x839ba5, 0xa2b4b8, 0x758c97 }
-  or { 0x27334c, 0x394961, 0x202c42 }
-if weather == CLEAR then
-  CLOUD_COLORS = daylight and { 0xdce9ee, 0xf6faf4, 0xb9d3e1 }
-    or { 0x354968, 0x4a6080, 0x2a3d5a }
-end
-if sunset then
-  CLOUD_COLORS = clearSunset and { 0x9d89a1, 0xc4a2a3, 0x776b8a }
-    or { 0x516a78, 0x6d838e, 0x485d6c }
-end
-if autumn then
-  if clearSunset then
-    CLOUD_COLORS = { 0x8e7887, 0xae8d85, 0x6a6279 }
-  elseif daylight and weather == CLEAR then
-    CLOUD_COLORS = { 0x9baeb0, 0xbdc7bb, 0x849ca3 }
+local CLOUD_COLORS
+local function update_cloud_colors()
+  if sunset then
+    CLOUD_COLORS = clearSunset and (autumn and { 0x8e7887, 0xae8d85, 0x6a6279 } or { 0x9d89a1, 0xc4a2a3, 0x776b8a })
+      or { 0x516a78, 0x6d838e, 0x485d6c }
+  elseif weather == CLEAR then
+    CLOUD_COLORS = daylight and (autumn and { 0x9baeb0, 0xbdc7bb, 0x849ca3 } or { 0xdce9ee, 0xf6faf4, 0xb9d3e1 })
+      or { 0x354968, 0x4a6080, 0x2a3d5a }
+  else
+    CLOUD_COLORS = daylight and { 0x839ba5, 0xa2b4b8, 0x758c97 } or { 0x27334c, 0x394961, 0x202c42 }
   end
 end
+update_cloud_colors()
 local METEOR_CH = { "*", "\\", "\\", ".", "." }
 local METEOR_COLORS = { 0xddeaff, 0x8799b4, 0x65788f, 0x485b73, 0x32435d }
 
@@ -182,19 +192,18 @@ local function sunset_bg(x, y)
 end
 
 -- Keep the local sky color behind glyphs as they cross the gradient.
-local put, text = put, text
-if clearSunset then
-  local host_put = put
-  put = function(x, y, ch, fg, bg)
-    host_put(x, y, ch, fg, bg or sunset_bg(x, y))
-  end
-  text = function(x, y, str, fg, bg)
-    for _, code in utf8.codes(str) do
-      if code ~= 32 then put(x, y, utf8.char(code), fg, bg) end
-      x = x + 1
-    end
+local host_put, host_text = put, text
+local function gradient_put(x, y, ch, fg, bg)
+  host_put(x, y, ch, fg, bg or sunset_bg(x, y))
+end
+local function gradient_text(x, y, str, fg, bg)
+  for _, code in utf8.codes(str) do
+    if code ~= 32 then gradient_put(x, y, utf8.char(code), fg, bg) end
+    x = x + 1
   end
 end
+local put = clearSunset and gradient_put or host_put
+local text = clearSunset and gradient_text or host_text
 
 local function init_sun()
   sunCells = {}
@@ -520,23 +529,29 @@ local function deciduous_canopy(h, halfWidth, center, position)
   return cells
 end
 
-local function makeTree(x, scale, position)
-  local h = floor(6 + scale * 5)
-  local halfWidth = max(2, floor(h * 0.65))
-  local width = halfWidth * 2 + 1
-  local snowRows = winter and settings.treeSnow > 0
-    and max(1, floor(h * settings.treeSnow + 0.5)) or 0
+local function evergreen_colors(x)
   local needles, snowColor = light_by_time(0x244b44, 0x1f4d3a), 0xdce6f5
   if clearSunset and winter then
     local glow = winter_sunset_glow(x / max(1, W - 1))
     needles = mix(0x233d39, 0x3c5143, glow * 0.6)
     snowColor = mix(0xb3c2d6, 0xdfc2ac, glow * 0.65)
   end
+  return needles, snowColor
+end
+
+local function makeTree(x, scale, position)
+  local h = floor(6 + scale * 5)
+  local halfWidth = max(2, floor(h * 0.65))
+  local width = halfWidth * 2 + 1
+  local snowRows = winter and settings.treeSnow > 0
+    and max(1, floor(h * settings.treeSnow + 0.5)) or 0
+  local needles, snowColor = evergreen_colors(x)
   return {
     x = x - halfWidth,
     h = h,
     width = width,
     halfWidth = halfWidth,
+    position = position,
     branches = not winter and deciduous_branches(h, halfWidth, x, position) or nil,
     canopy = not winter and deciduous_canopy(h, halfWidth, x, position) or nil,
     needles = needles,
@@ -693,6 +708,7 @@ local function init_stars()
       x = rand(0, W - 1),
       y = rand(0, max(0, GY - 8)),
       color = mix(background, tint, 0.72),
+      tint = tint,
       bright = mix(tint, 0xffffff, 0.35),
       ph = rand() * 6.28,
       speed = 0.45 + rand() * 0.75,
@@ -833,9 +849,7 @@ local function draw_shaken_leaves(t)
   end
 end
 
-local function init_ground()
-  local cx = FX + FW / 2
-  groundCh, groundD, groundAccent = {}, {}, {}
+local function update_ground_palette()
   local base = spring and light_by_time(0x456148, 0x25382e)
     or light_by_time(0x9daeb4, 0x283146)
   if summer then base = light_by_time(0x4b663c, 0x203823) end
@@ -862,6 +876,14 @@ local function init_ground()
       groundReflection[x] = palette
     end
   end
+  return base
+end
+
+local function init_ground()
+  local cx = FX + FW / 2
+  groundCh, groundD, groundAccent = {}, {}, {}
+  springFlowers = spring and {} or nil
+  local base = update_ground_palette()
   for y = GY, ROWS - 1 do
     for x = 0, W - 1 do
       local i, r = (y - GY) * W + x, rand()
@@ -878,7 +900,8 @@ local function init_ground()
       elseif spring then
         if r < 0.035 and abs(x - cx) > FW * 0.48 then
           groundCh[i] = r < 0.015 and "*" or "+"
-          groundAccent[i] = r < 0.015 and 0xf2dfa0 or r < 0.025 and 0xe6b8cf or 0xd1dcec
+          springFlowers[i] = r < 0.015 and 0xf2dfa0 or r < 0.025 and 0xe6b8cf or 0xd1dcec
+          groundAccent[i] = springFlowers[i]
           if not daylight then groundAccent[i] = mix(base, groundAccent[i], 0.65) end
         else
           groundCh[i] = r < 0.12 and "'" or r < 0.19 and "," or r < 0.23 and "." or " "
@@ -910,6 +933,47 @@ function init()
   mouseGatherSuppressed = false
   fireGust = { x = 0, y = 0, dx = 0, dy = 0, strength = 0 }
   fireClock, glowTimer, coalTimer = 0, 0, 0
+end
+
+function update_conditions()
+  local previous, previousWeather, previousTime = settings, weather, timeOfDay
+  read_lighting()
+  settings, weather = read_settings(), read_weather()
+  local lightingChanged = previousTime ~= timeOfDay
+  local weatherChanged = previousWeather ~= weather
+  if weatherChanged or lightingChanged then
+    update_sky_background()
+    update_cloud_colors()
+    put = clearSunset and gradient_put or host_put
+    text = clearSunset and gradient_text or host_text
+    local base = update_ground_palette()
+    if spring then
+      for i, color in pairs(springFlowers) do
+        groundAccent[i] = daylight and color or mix(base, color, 0.65)
+      end
+    end
+    if lightingChanged then
+      init_stars()
+    else
+      for _, star in ipairs(stars) do star.color = mix(background, star.tint, 0.72) end
+    end
+    if winter then
+      for _, tree in ipairs(trees) do
+        tree.needles, tree.snowColor = evergreen_colors(tree.x + tree.halfWidth)
+      end
+    elseif lightingChanged then
+      for _, tree in ipairs(trees) do
+        local center = tree.x + tree.halfWidth
+        tree.branches = deciduous_branches(tree.h, tree.halfWidth, center, tree.position)
+        tree.canopy = deciduous_canopy(tree.h, tree.halfWidth, center, tree.position)
+      end
+      if filledCanopies then layer_filled_canopies() end
+    end
+  end
+  if weatherChanged or lightingChanged or previous.cloudCoverage ~= settings.cloudCoverage then init_sky() end
+  if weatherChanged or previous.rainDensity ~= settings.rainDensity then init_rain() end
+  if winter and (weatherChanged or previous.snowDensity ~= settings.snowDensity) then init_snow() end
+  if weather == RAIN then rainGlyph = settings.wind > 2 and "\\" or settings.wind < -2 and "/" or "|" end
 end
 
 local function add_falling_snow(x, y, count, halfWidth, burst)

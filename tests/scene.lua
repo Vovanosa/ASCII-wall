@@ -99,6 +99,28 @@ local function upvalue(fn, wanted)
   error("Missing scene binding: " .. wanted)
 end
 
+do
+  local options = { season = 0, weather = 1, time_of_day = 2, tree_lights = 0 }
+  begin(options, 160, 57)
+  local trees = upvalue(update, "trees")
+  local tree = trees[1]
+  tree.snowRows = 0
+  options.weather, options.snow_density, options.cloud_coverage, options.wind = 0, 0.6, 0.8, -8
+  update_conditions()
+  update(1, 0.125)
+  assert(trees == upvalue(update, "trees") and trees[1] == tree and tree.snowRows == 0)
+  assert(upvalue(update_conditions, "weather") == 0)
+  options.weather, options.time_of_day = 1, 0
+  update_conditions()
+  update(2, 0.125)
+  assert(tree.snowRows == 0 and upvalue(update_conditions, "weather") == 1)
+  assert(upvalue(update_conditions, "timeOfDay") == 0 and canvas_background == 0x070a14)
+  options.weather = 0
+  update_conditions()
+  update(3, 0.125)
+  assert(upvalue(update_conditions, "weather") == 0 and canvas_background == 0x070a14)
+end
+
 local day_sky = sky(3, 0.8, 6)
 day_sky.time_of_day = 1
 begin(day_sky, 160, 57)
@@ -271,7 +293,7 @@ for _, fps in ipairs({8, 15}) do
 
   begin(shower(1, 1, 0, 1.4), 160, 57)
   update(1 / fps, 1 / fps)
-  assert(canvas_background == 0x101d34 and count(0x4a653a) > 35 and count(0x4a6080) > 0)
+  assert(canvas_background == 0x070a14 and count(0x4a653a) > 35 and count(0x4a6080) > 0)
   assert(count(0x294632) > 100 and count(0xa4c5cf) == 0)
 
   local clear_sunset = shower(1, 1, 2, 1.4)

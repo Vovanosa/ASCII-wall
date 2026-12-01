@@ -96,6 +96,26 @@ static int l_scene_value(lua_State *L) {
     size_t n;
     const char *name = luaL_checklstring(L, 1, &n);
     double def = lua_isnoneornil(L, 2) ? 0.0 : luaL_checknumber(L, 2);
+    const LiveSceneValues *live = &scene_for_lua(L)->live;
+    struct {
+        const char *name;
+        unsigned follow;
+        double value;
+    } overrides[] = {
+        { "season", LIVE_SEASON, live->season },
+        { "weather", LIVE_WEATHER, live->weather },
+        { "time_of_day", LIVE_TIME, live->time_of_day },
+        { "cloud_coverage", LIVE_CLOUDS, live->cloud_coverage },
+        { "wind", LIVE_WIND, live->wind },
+        { "rain_density", LIVE_WEATHER, live->density },
+        { "snow_density", LIVE_WEATHER, live->density }
+    };
+    for (int i = 0; i < ARRAYSIZE(overrides); i++) {
+        if ((live->follow & overrides[i].follow) && !strcmp(name, overrides[i].name)) {
+            lua_pushnumber(L, overrides[i].value);
+            return 1;
+        }
+    }
 
     char a[64];
     if (n >= sizeof a) { lua_pushnumber(L, def); return 1; }
@@ -213,6 +233,18 @@ BOOL scene_load(SceneRuntime *scene, const WCHAR *path, RenderTarget target) {
 
 void scene_reinitialize(SceneRuntime *scene) {
     if (scene->lua && scene->running) scene->running = call_init(scene, scene->lua);
+}
+
+BOOL scene_update_conditions(SceneRuntime *scene) {
+    lua_State *L = scene->lua;
+    if (!L || !scene->running) return FALSE;
+    lua_getglobal(L, "update_conditions");
+    if (!lua_isfunction(L, -1)) { lua_pop(L, 1); return FALSE; }
+    if (lua_pcall(L, 0, 0, 0) != LUA_OK) { lua_pop(L, 1); return FALSE; }
+    if (lua_getglobal(L, "background") == LUA_TNUMBER)
+        scene->renderer->style.background = RGBX((unsigned)lua_tointeger(L, -1));
+    lua_pop(L, 1);
+    return TRUE;
 }
 
 static void push_mouse_input(lua_State *L, const SceneInput *input, BOOL enabled) {

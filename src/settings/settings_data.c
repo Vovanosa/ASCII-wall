@@ -85,6 +85,7 @@ static double read_setting(const WCHAR *ini, const SettingDefinition *c) {
 }
 
 SettingsChoices settings_read_draft(const WCHAR *ini, SettingsDraft *draft) {
+    draft->live = live_weather_read(ini);
     for (int i = 0; i < SETTING_COUNT; i++) {
         const SettingDefinition *definition = &settings_definitions[i];
         SettingValue *value = &draft->values[i];
@@ -110,6 +111,7 @@ void settings_remember_draft(SettingsDraft *draft, SettingsChoices choices) {
         draft->values[i].reset_requested = FALSE;
     }
     draft->saved_choices = choices;
+    draft->saved_live = draft->live;
 }
 
 static BOOL value_changed(const SettingDefinition *definition, const SettingValue *value) {
@@ -122,6 +124,7 @@ static BOOL value_changed(const SettingDefinition *definition, const SettingValu
 
 BOOL settings_draft_changed(const SettingsDraft *draft, SettingsChoices choices) {
     const SettingsChoices *saved = &draft->saved_choices;
+    if (!live_weather_same(&draft->live, &draft->saved_live)) return TRUE;
     if (choices.size != saved->size || choices.wallpaper != saved->wallpaper || choices.mouse != saved->mouse
         || choices.permanent_trails != saved->permanent_trails || choices.lights != saved->lights
         || choices.automatic_updates != saved->automatic_updates) return TRUE;
@@ -174,6 +177,8 @@ BOOL settings_save_draft(const WCHAR *ini, const SettingsDraft *draft, SettingsC
             && write_ini_choice(temporary, L"engine", L"mouse_interactions", choices.mouse, saved->mouse)
             && write_ini_choice(temporary, L"scene", L"ground_trace_permanent",
                                 choices.permanent_trails, saved->permanent_trails);
+    if (written && !live_weather_same(&draft->live, &draft->saved_live))
+        written = live_weather_write(temporary, &draft->live);
     WritePrivateProfileStringW(NULL, NULL, NULL, temporary);
     if (written) written = MoveFileExW(temporary, ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     if (!written) DeleteFileW(temporary);

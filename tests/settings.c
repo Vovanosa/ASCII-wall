@@ -592,7 +592,80 @@ int wmain(void) {
     SendMessageW(s_save, BM_CLICK, 0, 0);
     assert(GetPrivateProfileIntW(L"scene", L"season", -1, ini) == SEASON_SUMMER);
     assert(GetPrivateProfileIntW(L"scene", L"tree_lights", 1, ini) == 0);
+    show_page(PAGE_LOOK);
+    int live_page = (int)SendMessageW(s_subtab, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Live Conditions");
+    assert(live_page >= 0 && !IsWindowVisible(s_live_page.master));
+    SendMessageW(s_subtab, CB_SETCURSEL, live_page, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_SUBTAB, CBN_SELCHANGE), (LPARAM)s_subtab);
+    assert(s_current_page == PAGE_LIVE && IsWindowVisible(s_live_page.master) && !s_draft.live.enabled);
+    assert(!IsWindowEnabled(s_live_page.query) && !IsWindowEnabled(s_live_page.results)
+           && !IsWindowEnabled(s_live_page.search) && !IsWindowEnabled(s_live_page.follow[0]));
+    assert(!IsWindowEnabled(s_save));
+
+    LiveWeatherConfig live = { .enabled = TRUE, .follow = LIVE_ALL,
+        .city = { 1, 44.43225, 26.10626, L"Bucure\x0219ti, RO", L"Europe/Bucharest" } };
+    SendMessageW(s_live_page.master, BM_CLICK, 0, 0);
+    assert(IsWindowEnabled(s_live_page.query) && IsWindowEnabled(s_live_page.results)
+           && IsWindowEnabled(s_live_page.search) && IsWindowEnabled(s_live_page.follow[0]));
+    s_live_page.cities[0] = live.city;
+    s_live_page.count = 1;
+    SendMessageW(s_live_page.results, LB_ADDSTRING, 0, (LPARAM)live.city.name);
+    SendMessageW(s_live_page.results, LB_SETCURSEL, 0, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_LIVE_RESULTS, LBN_SELCHANGE), (LPARAM)s_live_page.results);
+    for (int i = 0; i < ARRAYSIZE(s_live_page.follow); i++)
+        SendMessageW(s_live_page.follow[i], BM_CLICK, 0, 0);
+    assert(IsWindowEnabled(s_save) && !live_weather_read(ini).follow);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    LiveWeatherConfig stored = live_weather_read(ini);
+    assert(live_weather_same(&stored, &live) && draft(L"season") == SEASON_SUMMER);
+    SendMessageW(s_live_page.master, BM_CLICK, 0, 0);
+    assert(!IsWindowEnabled(s_live_page.follow[0]) && checked(s_live_page.follow[0]));
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    stored = live_weather_read(ini);
+    assert(!stored.enabled && stored.city.id == live.city.id && stored.follow == LIVE_ALL);
     settings_ui_close();
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
+    show_page(PAGE_LIVE);
+    GetWindowTextW(s_live_page.status, raw, ARRAYSIZE(raw));
+    assert(!wcscmp(raw, live.city.name) && !checked(s_live_page.master));
+    SendMessageW(s_live_page.master, BM_CLICK, 0, 0);
+    assert(s_draft.live.city.id == live.city.id && checked(s_live_page.follow[0]));
+
+    const int64_t noon = 1796126400;
+    LiveWeatherSnapshot snapshot = { .city_id = 1, .utc_offset = 7200, .fetched = noon - 1200,
+        .sunrise = {noon - 21600}, .sunset = {noon + 3600}, .code = 61, .is_day = 1,
+        .precipitation = 0.4, .cloud_cover = 73, .wind_speed = 15, .wind_direction = 270 };
+    assert(live_weather_write_cache(ini, &snapshot));
+    assert(!live_weather_read_cache(ini, 2, &snapshot));
+    assert(live_weather_read_cache(ini, 1, &snapshot));
+    LiveSceneValues effective = live_weather_resolve(&live, &snapshot, noon);
+    assert(effective.follow == LIVE_ALL && effective.season == SEASON_WINTER
+           && effective.weather == WEATHER_RAIN && effective.time_of_day == TIME_DAY
+           && effective.cloud_coverage == 0.7 && effective.wind > 0);
+    assert(!live_weather_resolve(&stored, &snapshot, noon).follow);
+    effective = live_weather_resolve(&live, &snapshot, noon + 3600);
+    assert(effective.time_of_day == TIME_SUNSET);
+    live.city.latitude = -33.9;
+    live.follow = LIVE_SEASON | LIVE_CLOUDS;
+    effective = live_weather_resolve(&live, &snapshot, noon);
+    assert(effective.follow == (LIVE_SEASON | LIVE_CLOUDS) && effective.season == SEASON_SUMMER);
+    assert(!live_weather_resolve(&live, &snapshot, noon + 21600).follow);
+    live.follow = LIVE_TIME;
+    snapshot.sunrise[0] = snapshot.sunset[0] = 0;
+    assert(live_weather_resolve(&live, &snapshot, noon).time_of_day == TIME_DAY);
+    snapshot.is_day = 0;
+    assert(live_weather_resolve(&live, &snapshot, noon).time_of_day == TIME_NIGHT);
+    live.follow = LIVE_SEASON;
+    live.city.latitude = 44.43225;
+    const int64_t before_utc_month_change = 1796079600;
+    snapshot.fetched = before_utc_month_change;
+    assert(live_weather_resolve(&live, &snapshot, before_utc_month_change).season == SEASON_WINTER);
+    snapshot.utc_offset = 0;
+    assert(live_weather_resolve(&live, &snapshot, before_utc_month_change).season == SEASON_AUTUMN);
+    settings_ui_close();
+    WCHAR weather_cache[MAX_PATH];
+    assert(swprintf(weather_cache, ARRAYSIZE(weather_cache), L"%ls\\weather.cache", directory) > 0);
+    assert(DeleteFileW(weather_cache));
     assert(DeleteFileW(ini));
     assert(DeleteFileW(profile));
     assert(DeleteFileW(invalid));
