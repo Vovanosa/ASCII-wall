@@ -3,6 +3,7 @@ CC      := gcc
 VERSION ?= $(strip $(file <VERSION))
 COMMA   := ,
 APP_RESOURCE := build/app-$(VERSION).res.o
+WINDOWS_API_FLAGS := -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00
 CFLAGS  := -O2 -Wall -DNDEBUG -Ilua -DASCIIWALL_VERSION=\"$(VERSION)\"
 ifeq ($(STORE_UPDATE_PREVIEW),1)
 CFLAGS += -DASCIIWALL_STORE_UPDATE_PREVIEW
@@ -25,7 +26,7 @@ FORCE:
 
 dist/asciiwall.exe: FORCE $(HOST) $(HOST_HEADERS) $(SETTINGS) $(SETTINGS_HEADERS) $(APP_RESOURCE) $(LUA)
 > @mkdir -p dist
-> $(CC) $(CFLAGS) $(HOST) $(SETTINGS) $(APP_RESOURCE) $(LUA) -o $@ $(LDFLAGS) $(LIBS) $(STORE_LIBS)
+> $(CC) $(WINDOWS_API_FLAGS) $(CFLAGS) $(HOST) $(SETTINGS) $(APP_RESOURCE) $(LUA) -o $@ $(LDFLAGS) $(LIBS) $(STORE_LIBS)
 
 dist/asciiwall.scr: dist/asciiwall.exe
 > cp $< $@
@@ -46,7 +47,7 @@ test-windows: build/settings-check.exe build/registration-check.exe
 > ./build/registration-check.exe
 
 build/settings-check.exe: tests/settings.c src/settings/settings_ui.c $(SETTINGS_MODULES) $(SETTINGS_HEADERS) $(APP_RESOURCE)
-> $(CC) -O2 -Wall -municode tests/settings.c $(SETTINGS_MODULES) $(APP_RESOURCE) -o $@ $(LIBS) -loleacc -loleaut32 -luuid
+> $(CC) $(WINDOWS_API_FLAGS) -O2 -Wall -municode tests/settings.c $(SETTINGS_MODULES) $(APP_RESOURCE) -o $@ $(LIBS) -loleacc -loleaut32 -luuid
 
 build/registration-check.exe: tests/registration.c src/host/windows_registration.c src/host/windows_registration.h src/host/windows_paths.h
 > @mkdir -p build
