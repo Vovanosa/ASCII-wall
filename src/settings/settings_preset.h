@@ -6,7 +6,7 @@
 typedef struct {
     double values[SETTING_COUNT];
     BOOL has_value[SETTING_COUNT];
-    int size, lights, permanent;
+    int version, size, lights, permanent;
     unsigned pages;
 } PresetDraft;
 

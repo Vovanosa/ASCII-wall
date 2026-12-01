@@ -8,11 +8,15 @@
 const SettingDefinition settings_definitions[] = {
     {L"fps", L"Plugged-in FPS", L"engine", PAGE_SCREEN, 0, 1, 60, 1, 15},
     {L"fps_battery", L"Battery FPS", L"engine", PAGE_SCREEN, 0, 1, 60, 1, 8},
+    [SETTING_SEASON] = {L"season", L"Season", L"scene", PAGE_LOOK, 0, SEASON_WINTER, SEASON_AUTUMN, 1, SEASON_WINTER},
+    [SETTING_WEATHER] = {L"weather", L"Weather", L"scene", PAGE_LOOK, 0, WEATHER_SNOW, WEATHER_RAIN, 1, WEATHER_SNOW},
+    {L"time_of_day", L"Time of day", L"scene", PAGE_LOOK, 0, TIME_NIGHT, TIME_SUNSET, 1, TIME_NIGHT},
     {L"moon_phase", L"Moon phase", L"scene", PAGE_SKY, 0, 0, 3, 1, 0},
     {L"moon_size", L"Moon size", L"scene", PAGE_SKY, 0, 2, 9, 1, 4},
     {L"moon_x", L"Moon horizontal position (%)", L"scene", PAGE_SKY, 0, 0, 100, 1, 75},
     {L"moon_y", L"Moon vertical position (%)", L"scene", PAGE_SKY, 0, 0, 100, 1, 25},
     {L"cloud_coverage", L"Cloud coverage", L"scene", PAGE_SKY, 1, 0, 1, 0.1, 0},
+    {L"cloud_size", L"Cloud size", L"scene", PAGE_SKY, 0, 0, 3, 1, 0},
     {L"cloud_speed", L"Cloud drift (cells per second)", L"scene", PAGE_SKY, 1, 0, 12, 0.1, 1.5},
     {L"shooting_stars", L"Shooting stars per minute", L"scene", PAGE_SKY, 1, 0, 6, 0.1, 0},
     {L"stars_density", L"Star amount", L"scene", PAGE_STARS, 1, 0, 5, 0.1, 1},
@@ -21,6 +25,7 @@ const SettingDefinition settings_definitions[] = {
     {L"snow_density", L"Snow amount", L"scene", PAGE_WEATHER, 1, 0, 5, 0.1, 1},
     {L"snow_speed", L"Snow fall speed", L"scene", PAGE_WEATHER, 1, 0, 10, 0.1, 1},
     {L"snow_drift", L"Snow sway", L"scene", PAGE_WEATHER, 1, 0, 5, 0.1, 1},
+    {L"rain_density", L"Rain amount", L"scene", PAGE_WEATHER, 1, 0, 5, 0.1, 1},
     {L"wind", L"Wind (left - / right +)", L"scene", PAGE_FIRE, 1, -20, 20, 0.1, 0},
     {L"fire_power", L"Fire power", L"scene", PAGE_FIRE, 1, 0, 3, 0.1, 1},
     {L"fire_speed", L"Fire speed", L"scene", PAGE_FIRE, 1, 0, 5, 0.1, 1},
@@ -33,7 +38,7 @@ const SettingDefinition settings_definitions[] = {
     {L"tree_light_count", L"Trees with lights", L"scene", PAGE_TREES, 0, 0, 20, 1, 4},
     {L"tree_light_interval", L"Light blink interval (seconds)", L"scene", PAGE_TREES, 2, 0.25, 30, 0.25, 1.5},
     {L"coal_rate", L"Coal emission chance", L"scene", PAGE_GROUND, 2, 0, 1, 0.01, 0.35},
-    {L"glow_power", L"Snow glow", L"scene", PAGE_GROUND, 1, 0, 3, 0.1, 1},
+    {L"glow_power", L"Campfire ground glow", L"scene", PAGE_GROUND, 1, 0, 3, 0.1, 1},
     {L"ground_trace_seconds", L"Ground trail duration (seconds)", L"scene", PAGE_INTERACTION, 0, 1, 60, 1, 10},
     {L"mouse_fire_power", L"Fire gust power", L"scene", PAGE_INTERACTION, 1, 0, 3, 0.1, 1},
     {L"mouse_snow_radius", L"Snow attraction range (cells)", L"scene", PAGE_INTERACTION, 0, 1, 12, 1, 7},
@@ -50,6 +55,11 @@ int setting_index(const WCHAR *key) {
     for (int i = 0; i < SETTING_COUNT; i++)
         if (!wcscmp(settings_definitions[i].key, key)) return i;
     return -1;
+}
+
+int settings_season_weather(int season, int weather) {
+    if (weather == WEATHER_CLEAR) return WEATHER_CLEAR;
+    return season == SEASON_WINTER ? WEATHER_SNOW : WEATHER_RAIN;
 }
 
 static double clamp_value(double v, double lo, double hi) {
@@ -81,6 +91,8 @@ SettingsChoices settings_read_draft(const WCHAR *ini, SettingsDraft *draft) {
         value->saved_raw = read_setting(ini, definition);
         value->draft = setting_snap(definition, value->saved_raw);
     }
+    SettingValue *weather = &draft->values[SETTING_WEATHER];
+    weather->draft = settings_season_weather((int)draft->values[SETTING_SEASON].draft, (int)weather->draft);
     int size = GetPrivateProfileIntW(L"scene", L"size", 1, ini);
     return (SettingsChoices){
         .size = size >= 1 && size <= 3 ? size : 1,

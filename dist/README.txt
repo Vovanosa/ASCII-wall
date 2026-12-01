@@ -16,10 +16,19 @@ icon. The shortcut starts AsciiWall if it is not already running.
 SETTINGS AND STARTUP
 Your active settings are stored in %APPDATA%\AsciiWall\settings.ini.
 The first launch copies the included settings.ini there if no settings file exists yet.
-Choose a look in Presets, or use Scene to adjust the sky, weather, fire, trees and lights,
-ground effects, or size. Size changes the composition. Apply full size profile also
-changes the profile's weather and effects. The Sky page has moon, cloud, and shooting
-star controls. Use the local preset list or open a shared .awpreset file to preview it.
+Choose one of ten built-in looks in Presets. Scene > Season and Weather lets you
+choose a season and time of day. Winter offers Clear or Snow. Spring, Summer, and
+Autumn offer Clear or Rain. Switching seasons keeps Clear or changes the
+precipitation to match. The Snow or Rain page adjusts precipitation. Each offers
+section presets that turn precipitation on and set its amount.
+Decorative tree lights are available only in Winter. A manual season change
+turns them off in the draft.
+In Sky, set cloud coverage and choose Mixed, Small, Medium, or Large clouds. Sky
+also controls the moon at sunset or night and shooting stars at night. Stars is
+active at night. Size adjusts the composition. Apply full size profile also adjusts
+effects for your current season.
+Open a shared .awpreset file to preview it. Older presets keep your current season,
+weather, and time of day. Saved tuning takes effect when its scene effects are active.
 Save applies your draft. Cancel discards it. Press Ctrl+F to find a setting by name.
 Use System > Screen to enable or disable the wallpaper and control Windows startup.
 System > Screensaver can select AsciiWall for this Windows account or start it now.
@@ -32,12 +41,14 @@ that copy. Disabling an inactive copy leaves the active copy's Windows settings 
 
 INTERACTION
 Mouse interaction is enabled by default and does not capture clicks, so desktop icons
-remain usable. Hold the left mouse button to gather nearby snow; releasing it lets the
-snow fall. Moving the pointer alone does not attract snow. Clicking snowy trees shakes
-snow loose without magnetizing snow during that press. The Interaction page controls fire
-gust power, snow attraction, the tree snow shower, and ground-trail lifetime. Trails fade
-after 10 seconds by default, can be set up to 60 seconds, or can be kept until the scene
-reloads.
+remain usable. Snowflakes fall into the foreground and land at different depths.
+In Snow weather, hold the left mouse button to gather nearby snow. Releasing it lets the
+snow fall. In Winter, click snowy trees in Clear or Snow to shake snow off their branches.
+That snow stays off until the scene reloads. In Autumn, click a tree to shake
+loose leaves that drift with the wind. Every click can release more leaves. Set Leaf
+shake amount in Interaction. That page also controls fire gusts, ground-trail lifetime,
+and snow attraction in Snow weather. Trails fade after 10 seconds by default, can last
+up to 60 seconds, or can stay until the scene reloads.
 Fire speed is independent of FPS; setting Fire power or Fire speed to 0 hides the
 campfire, including its logs, embers, and glow.
 

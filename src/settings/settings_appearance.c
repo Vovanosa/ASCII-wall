@@ -79,16 +79,18 @@ BOOL settings_draw_button(SettingsAppearance theme, const DRAWITEMSTRUCT *item,
         InflateRect(&inside, -px(theme.dpi, active ? 2 : 1), -px(theme.dpi, active ? 2 : 1));
         fill_color(dc, &inside, panel);
         if (!theme.high_contrast) {
-            static const COLORREF swatches[] = { RGB(61, 43, 54), RGB(30, 49, 77), RGB(41, 64, 84) };
-            static const COLORREF ink[] = { RGB(255, 185, 108), RGB(191, 215, 251), RGB(231, 242, 255) };
-            static const WCHAR *glyphs[] = { L".:*", L"  )", L"* · *" };
-            RECT swatch = { px(theme.dpi, 14), px(theme.dpi, 12), px(theme.dpi, 66), px(theme.dpi, 54) };
+            static const COLORREF swatches[] = { RGB(61, 43, 54), RGB(30, 49, 77), RGB(41, 64, 84),
+                RGB(50, 80, 66), RGB(37, 76, 53), RGB(100, 54, 35) };
+            static const COLORREF ink[] = { RGB(255, 185, 108), RGB(191, 215, 251), RGB(231, 242, 255),
+                RGB(221, 240, 171), RGB(252, 218, 121), RGB(245, 175, 101) };
+            static const WCHAR *glyphs[] = { L".:*", L")", L"* ·", L"* /", L"o", L"~" };
+            RECT swatch = { px(theme.dpi, 8), px(theme.dpi, 6), px(theme.dpi, 42), px(theme.dpi, 36) };
             fill_color(dc, &swatch, swatches[choice]);
             draw_label(dc, theme.fonts[FONT_HEADER], swatch, glyphs[choice], ink[choice],
                        DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
-        RECT title = { px(theme.dpi, 80), px(theme.dpi, 9), bounds.right - px(theme.dpi, 16), px(theme.dpi, 35) };
-        RECT description = { px(theme.dpi, 80), px(theme.dpi, 33), bounds.right - px(theme.dpi, 16), px(theme.dpi, 58) };
+        RECT title = { px(theme.dpi, 52), px(theme.dpi, 3), bounds.right - px(theme.dpi, 8), px(theme.dpi, 24) };
+        RECT description = { px(theme.dpi, 52), px(theme.dpi, 22), bounds.right - px(theme.dpi, 8), px(theme.dpi, 41) };
         draw_label(dc, theme.fonts[FONT_HEADER], title, button.label, name, DT_LEFT | DT_SINGLELINE);
         draw_label(dc, theme.fonts[FONT_BODY], description, button.description, detail,
                    DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);

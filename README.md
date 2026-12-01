@@ -1,6 +1,6 @@
 # AsciiWall
 
-AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. Its interactive ASCII campfire has falling snow, glowing trees, and a customizable sky. The wallpaper and screensaver work offline. Wallpaper animation pauses when another window covers the desktop.
+AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. Its interactive ASCII campfire has four seasons, seasonal weather, and a customizable sky. The wallpaper and screensaver work offline. Wallpaper animation pauses when another window covers the desktop.
 
 <a href="https://get.microsoft.com/installer/download/9NH80RSL0XN7?referrer=appbadge">
   <img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Download AsciiWall from the Microsoft Store">
@@ -37,16 +37,19 @@ See the [AsciiWall privacy policy](PRIVACY.md) for how the app handles local set
 
 Open **AsciiWall Settings** from the tray or Start menu.
 
-![The Settings window showing the three scene presets](docs/media/settings.png)
+![The native AsciiWall Settings window](docs/media/settings.png)
 
-- Pick **Classic Campfire**, **Quiet Night**, or **Snowstorm** in Presets. Save a named preset to reuse or share. Shared `.awpreset` files carry scene values only.
-- Mix section presets in **Scene** or tune individual values for the moon, clouds, snowfall, fire, tree lights, and more. **Size** adjusts the composition. Use **Apply full size profile** to include the original size profile's weather and effects.
+- **Presets** has ten built-in looks, from **Classic Campfire** and **Winter Sunset** to **Spring Shower**, **Summer Day**, and **Autumn Drizzle**.
+- Choose a season and time of day in **Scene → Season and Weather**. Clear is available in every season. Winter offers Snow, while Spring, Summer, and Autumn offer Rain. Switching seasons keeps Clear or changes the precipitation to match. Decorative tree lights are available only in Winter. A manual season change turns them off in the draft.
+- Use **Snow** or **Rain** to adjust precipitation or enable it with a section preset. In **Sky**, set cloud coverage and choose Mixed, Small, Medium, or Large clouds. **Sky** also controls the moon at sunset or night and shooting stars at night. **Stars** is active at night.
+- **Size** adjusts the composition. **Apply full size profile** also adjusts fire, weather tuning, and effects for your current season.
+- Save a named `.awpreset` to reuse or share scene values. Older presets keep your current season, weather, and time of day. Tuning for other conditions is saved for when those effects are active.
 - Press **Ctrl+F** to find a setting. Choose **Save** to apply your draft or **Cancel** to discard it.
 - Use **System** to enable the wallpaper, control its frame rate and startup, or select AsciiWall as your account's screensaver. Windows manages the idle timeout and sign-in options.
 
 ![Sky settings for moon phase, cloud coverage, and shooting stars](docs/media/settings-sky.png)
 
-Hold the left mouse button over the desktop to gather snow, then release it to let the snow fall. Click a snowy tree to shake it. Nearby pointer movement can disturb the fire or leave a trail in the snow. Desktop icons and their context menus remain usable. Setting Fire power or Fire speed to zero hides the campfire, including its logs, embers, and glow.
+In Snow weather, hold the left mouse button over the desktop to gather snow, then release it to let the flakes fall into the foreground. In Winter, click snowy trees in Clear or Snow to shake snow off their branches. It stays off until the scene reloads. In Autumn, click a tree to shake loose leaves that drift with the wind. Every click can release more leaves. Nearby pointer movement can disturb the fire or leave a trail on the ground. Desktop icons and their context menus remain usable. Setting Fire power or Fire speed to zero hides the campfire, including its logs, embers, and glow.
 
 Settings are stored in `%APPDATA%\AsciiWall\settings.ini`. [About the author](ABOUT.md)
 

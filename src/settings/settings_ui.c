@@ -36,7 +36,7 @@
 #define CLS_SETTINGS L"AsciiWall.Settings"
 #define IDI_APP_ICON 1
 #define ID_NAV_BASE 160
-#define ID_PRESET_BASE 170
+#define ID_PRESET_BASE 400
 #define ID_SECTION_PRESET 176
 #define ID_SECTION_APPLY 177
 #define ID_LEGACY_DEFAULTS 178
@@ -75,14 +75,15 @@ enum { CATEGORY_PRESETS, CATEGORY_SCENE, CATEGORY_INTERACTION, CATEGORY_GENERAL,
        CATEGORY_COUNT, CATEGORY_SEARCH = CATEGORY_COUNT };
 
 typedef struct {
-    HWND label_hwnd, track, value_hwnd;
+    HWND label_hwnd, input_label, track, value_hwnd;
+    int first_child, child_count;
 } SettingControl;
 
 static SettingControl s_controls[SETTING_COUNT];
 static SettingsDraft s_draft;
 
 static const WCHAR *s_pages[PAGE_COUNT] = {
-    L"Presets", L"Screen", L"Screensaver", L"Size", L"Sky", L"Stars", L"Weather", L"Fire",
+    L"Presets", L"Screen", L"Screensaver", L"Season and Weather", L"Size", L"Sky", L"Stars", L"Precipitation", L"Fire",
     L"Trees and Lights", L"Ground and Effects", L"Interaction"
 };
 static const WCHAR *s_categories[CATEGORY_COUNT] = {
@@ -92,25 +93,23 @@ static const WCHAR *s_page_hints[PAGE_COUNT] = {
     L"Choose a look, then save to change your wallpaper.",
     L"Set the frame rate for plugged-in and battery operation.",
     L"Choose AsciiWall for this Windows account or start the screensaver now.",
-    L"Choose the composition. Apply the full size profile to include its weather and effects.",
+    L"Clear is always available. Winter offers Snow, and other seasons offer Rain.",
+    L"Choose the composition. The full size profile also tunes the current scene.",
     L"Set the moon, drifting clouds, and occasional shooting stars.",
     L"Adjust the number, color, and twinkle speed of the background stars.",
-    L"Adjust the amount, falling speed, and sway of the snow.",
+    L"Adjust precipitation for the selected season. Wind is shared with the campfire under Fire.",
     L"Adjust flame and wind. Fire power or speed 0 hides the whole campfire.",
     L"Set tree spacing, size, and snow coverage. Turn on lights to edit their settings.",
-    L"Control embers and snow glow. Type values or drag sliders; values are clamped.",
+    L"Control embers and ground glow. Type values or drag sliders; values are clamped.",
     L"Hold left mouse to gather snow; click snowy trees to shake them. Tune effects below."
 };
-static const WCHAR *s_preset_names[] = { L"Classic Campfire", L"Quiet Night", L"Snowstorm" };
-static const WCHAR *s_preset_descriptions[] = {
-    L"Soft snowfall, warm firelight, and colorful trees.",
-    L"A crescent moon, fewer flakes, and a low fire.",
-    L"Heavy snow, fast clouds, and a bright campfire."
-};
+enum { PRESET_CLASSIC, PRESET_QUIET_NIGHT, PRESET_SNOWSTORM, PRESET_WINTER_SUNSET,
+       PRESET_SPRING_SHOWER, PRESET_SPRING_AFTERNOON, PRESET_SUMMER_DAY, PRESET_SUMMER_RAIN,
+       PRESET_AUTUMN_GLOW, PRESET_AUTUMN_DRIZZLE, PRESET_COUNT };
 static HWND s_window, s_subtab, s_tree_lights, s_fps_defaults, s_size_combo;
 static HWND s_size_label, s_legacy_defaults, s_section_preset, s_section_apply;
 static HWND s_custom_presets, s_custom_load, s_custom_open, s_custom_save;
-static HWND s_nav[CATEGORY_COUNT], s_preset_buttons[ARRAYSIZE(s_preset_names)];
+static HWND s_nav[CATEGORY_COUNT], s_preset_buttons[PRESET_COUNT];
 static HWND s_heading, s_save, s_cancel, s_randomize, s_reset, s_status;
 static HWND s_wallpaper_enabled, s_run_at_startup, s_screensaver_enabled;
 static HWND s_start_screensaver, s_screensaver_hint, s_hint;
@@ -147,6 +146,7 @@ static int px(int v) { return MulDiv(v, s_layout_dpi, 96); }
 static void update_draft_status(const WCHAR *message);
 static void clear_preset_selection(void);
 static BOOL create_value_controls(HWND parent, int page);
+static void layout_page_controls(int page);
 static void configure_section_presets(int page);
 static void reload_custom_presets(void);
 static void apply_composition(void);
@@ -155,13 +155,138 @@ static int control_steps(const SettingDefinition *definition) {
     return (int)floor((definition->max - definition->min) / definition->step + 0.5);
 }
 
-static void update_tree_dependencies(void);
+static void update_effect_dependencies(void);
+
+static int draft_season(void) {
+    return (int)s_draft.values[SETTING_SEASON].draft;
+}
+
+static double draft_value(const WCHAR *key) {
+    return s_draft.values[setting_index(key)].draft;
+}
+
+static BOOL snow_interaction(const WCHAR *key) {
+    return !wcsncmp(key, L"mouse_snow_", 11);
+}
+
+static const WCHAR *setting_label(const SettingDefinition *definition) {
+    if (draft_season() == SEASON_AUTUMN && !wcscmp(definition->key, L"tree_shake_power"))
+        return L"Leaf shake amount";
+    return definition->label;
+}
+
+static BOOL fire_active(void) {
+    return draft_value(L"fire_power") > 0 && draft_value(L"fire_speed") > 0;
+}
+
+static const WCHAR *page_label(int page) {
+    if (page == PAGE_WEATHER) return draft_season() == SEASON_WINTER ? L"Snow" : L"Rain";
+    if (page == PAGE_TREES && draft_season() != SEASON_WINTER) return L"Trees";
+    return s_pages[page];
+}
+
+static const WCHAR *page_hint(int page) {
+    int weather = (int)s_draft.values[SETTING_WEATHER].draft;
+    switch (page) {
+    case PAGE_LOOK:
+        return draft_season() == SEASON_WINTER ? L"Winter offers Snow or Clear."
+                                             : L"This season offers Rain or Clear.";
+    case PAGE_SKY:
+        return draft_value(L"time_of_day") == TIME_DAY ? L"Adjust cloud cover and drift for daylight."
+             : draft_value(L"time_of_day") == TIME_SUNSET ? L"Adjust the moon and clouds at sunset."
+             : L"Adjust the moon, clouds, and shooting stars at night.";
+    case PAGE_WEATHER:
+        if (draft_season() == SEASON_WINTER)
+            return weather == WEATHER_CLEAR ? L"Choose Snow or apply a snow preset to enable snowfall."
+                                            : L"Adjust snowfall. Set shared wind under Fire.";
+        return weather == WEATHER_CLEAR ? L"Choose Rain or apply a rain preset to enable rainfall."
+                                        : L"Adjust rainfall. Set shared wind under Fire.";
+    case PAGE_TREES:
+        if (draft_season() != SEASON_WINTER) return L"Set tree size and spacing.";
+        if (draft_value(L"tree_light_count") > draft_value(L"tree_count") &&
+            SendMessageW(s_tree_lights, BM_GETCHECK, 0, 0) == BST_CHECKED)
+            return L"Light count is capped by the number of trees.";
+        return L"Set tree size, spacing, snow cover, and lights.";
+    case PAGE_FIRE:
+        if (!fire_active()) return L"Set fire power and speed above zero to show the campfire.";
+        if (draft_season() == SEASON_WINTER) return L"Set flame power and speed. Wind also moves snow.";
+        if (draft_season() == SEASON_AUTUMN) return L"Set the campfire. Wind also moves rain and falling leaves.";
+        return L"Set flame power and speed. Wind also moves rain.";
+    case PAGE_GROUND:
+        return fire_active() ? s_page_hints[page] : L"Enable the campfire to adjust embers and ground glow.";
+    case PAGE_INTERACTION:
+        if (SendMessageW(s_mouse_interactions, BM_GETCHECK, 0, 0) != BST_CHECKED)
+            return L"Turn on mouse interactions to customize pointer effects.";
+        if (draft_season() == SEASON_AUTUMN)
+            return L"Click an autumn tree to shake loose leaves. Set shared wind under Fire.";
+        if (draft_season() == SEASON_WINTER && weather == WEATHER_CLEAR)
+            return L"Click a snowy tree to shake it. Snow stays off the tree until the scene reloads.";
+        return weather == WEATHER_SNOW ? L"Hold left click to gather snow. Click a snowy tree to shake it."
+                                       : L"Move the pointer near the fire or across the ground.";
+    default:
+        return s_page_hints[page];
+    }
+}
+
+static BOOL setting_available(int index) {
+    const SettingDefinition *definition = &settings_definitions[index];
+    const WCHAR *key = definition->key;
+    if (definition->page == PAGE_WEATHER)
+        return (!wcscmp(key, L"rain_density")) == (draft_season() != SEASON_WINTER);
+    if (!wcscmp(key, L"tree_snow") || !wcsncmp(key, L"tree_light_", 11))
+        return draft_season() == SEASON_WINTER;
+    if (definition->page == PAGE_INTERACTION && snow_interaction(key))
+        return s_draft.values[SETTING_WEATHER].draft == WEATHER_SNOW;
+    if (!wcscmp(key, L"tree_shake_power"))
+        return draft_season() == SEASON_AUTUMN || draft_season() == SEASON_WINTER;
+    if (definition->page == PAGE_STARS || !wcscmp(key, L"shooting_stars"))
+        return draft_value(L"time_of_day") == TIME_NIGHT;
+    if (!wcsncmp(key, L"moon_", 5)) return draft_value(L"time_of_day") != TIME_DAY;
+    return TRUE;
+}
+
+static BOOL setting_enabled(int index) {
+    const SettingDefinition *definition = &settings_definitions[index];
+    const WCHAR *key = definition->key;
+    if (!setting_available(index)) return FALSE;
+    if (definition->page == PAGE_WEATHER)
+        return s_draft.values[SETTING_WEATHER].draft != WEATHER_CLEAR;
+    if (definition->page == PAGE_INTERACTION &&
+        SendMessageW(s_mouse_interactions, BM_GETCHECK, 0, 0) != BST_CHECKED) return FALSE;
+    if (!wcscmp(key, L"ground_trace_seconds"))
+        return SendMessageW(s_ground_trace_permanent, BM_GETCHECK, 0, 0) != BST_CHECKED;
+    if (!wcscmp(key, L"tree_light_count") || !wcscmp(key, L"tree_light_interval"))
+        return SendMessageW(s_tree_lights, BM_GETCHECK, 0, 0) == BST_CHECKED && draft_value(L"tree_count") > 0;
+    if (!wcscmp(key, L"tree_shake_power"))
+        return draft_value(L"tree_count") > 0 && (draft_season() == SEASON_AUTUMN || draft_value(L"tree_snow") > 0);
+    if (!wcsncmp(key, L"moon_", 5) && wcscmp(key, L"moon_phase"))
+        return draft_value(L"moon_phase") > 0;
+    if (!wcscmp(key, L"cloud_size") || !wcscmp(key, L"cloud_speed"))
+        return draft_value(L"cloud_coverage") > 0;
+    if (!wcscmp(key, L"stars_speed") || !wcscmp(key, L"stars_variety"))
+        return draft_value(L"stars_density") > 0;
+    if (definition->page == PAGE_GROUND || !wcscmp(key, L"fire_width") || !wcscmp(key, L"mouse_fire_power"))
+        return fire_active();
+    return TRUE;
+}
 
 static void sync_control_value(int index) {
     SettingControl *c = &s_controls[index];
     const SettingDefinition *definition = &settings_definitions[index];
     double value = s_draft.values[index].draft;
     if (!c->value_hwnd) return;
+    if (index == SETTING_WEATHER) {
+        int wet = settings_season_weather(draft_season(), WEATHER_SNOW);
+        if (SendMessageW(c->value_hwnd, CB_GETITEMDATA, 0, 0) != wet) {
+            SendMessageW(c->value_hwnd, CB_RESETCONTENT, 0, 0);
+            SendMessageW(c->value_hwnd, CB_ADDSTRING, 0, (LPARAM)(wet == WEATHER_SNOW ? L"Snow" : L"Rain"));
+            SendMessageW(c->value_hwnd, CB_SETITEMDATA, 0, wet);
+            SendMessageW(c->value_hwnd, CB_ADDSTRING, 0, (LPARAM)L"Clear");
+            SendMessageW(c->value_hwnd, CB_SETITEMDATA, 1, WEATHER_CLEAR);
+        }
+        SendMessageW(c->value_hwnd, CB_SETCURSEL, value == WEATHER_CLEAR ? 1 : 0, 0);
+        return;
+    }
     int pos = (int)floor((value - definition->min) / definition->step + 0.5);
     if (!c->track) {
         SendMessageW(c->value_hwnd, CB_SETCURSEL, pos, 0);
@@ -177,12 +302,23 @@ static void sync_control_value(int index) {
 
 static void set_control_value(int index, double value) {
     s_draft.values[index].draft = setting_snap(&settings_definitions[index], value);
+    if (index == SETTING_SEASON || index == SETTING_WEATHER) {
+        SettingValue *weather = &s_draft.values[SETTING_WEATHER];
+        weather->draft = settings_season_weather(draft_season(), (int)weather->draft);
+        if (index == SETTING_SEASON) sync_control_value(SETTING_WEATHER);
+    }
     sync_control_value(index);
 }
 
 static void reset_control_value(int index) {
     set_control_value(index, settings_definitions[index].def);
     s_draft.values[index].reset_requested = TRUE;
+}
+
+static void normalize_tree_range(void) {
+    int maximum = setting_index(L"tree_max_scale");
+    double minimum = draft_value(L"tree_min_scale");
+    if (s_draft.values[maximum].draft < minimum) set_control_value(maximum, minimum);
 }
 
 static void show_page_hint(const WCHAR *text) {
@@ -205,10 +341,10 @@ static void commit_value_edit(int index) {
     double previous = s_draft.values[index].draft;
     set_control_value(index, value);
     const SettingDefinition *definition = &settings_definitions[index];
+    if (definition->page == PAGE_TREES) normalize_tree_range();
     if (s_draft.values[index].draft != previous && definition->page != PAGE_SCREEN) clear_preset_selection();
-    if (!wcscmp(definition->key, L"tree_count") || !wcscmp(definition->key, L"tree_light_count"))
-        update_tree_dependencies();
-    show_page_hint(s_page_hints[s_current_page]);
+    update_effect_dependencies();
+    show_page_hint(page_hint(s_current_page));
     update_draft_status(NULL);
 }
 
@@ -226,14 +362,17 @@ static LRESULT CALLBACK value_edit_proc(HWND edit, UINT message, WPARAM w, LPARA
 static int category_for_page(int page) {
     if (page == PAGE_PRESETS) return CATEGORY_PRESETS;
     if (page == PAGE_SCREEN || page == PAGE_SCREENSAVER) return CATEGORY_GENERAL;
-    if (page == PAGE_SIZE) return CATEGORY_SCENE;
-    if (page >= PAGE_SKY && page <= PAGE_GROUND) return CATEGORY_SCENE;
+    if (page >= PAGE_LOOK && page <= PAGE_GROUND) return CATEGORY_SCENE;
     return CATEGORY_INTERACTION;
+}
+
+static BOOL page_available(int page) {
+    return page != PAGE_STARS || draft_value(L"time_of_day") == TIME_NIGHT;
 }
 
 static int page_for_category_index(int category, int index) {
     for (int page = 0, found = 0; page < PAGE_COUNT; page++) {
-        if (category_for_page(page) == category && found++ == index) return page;
+        if (category_for_page(page) == category && page_available(page) && found++ == index) return page;
     }
     return -1;
 }
@@ -241,38 +380,20 @@ static int page_for_category_index(int category, int index) {
 static int category_index_for_page(int page) {
     int category = category_for_page(page), index = 0;
     for (int candidate = 0; candidate < page; candidate++)
-        if (category_for_page(candidate) == category) index++;
+        if (category_for_page(candidate) == category && page_available(candidate)) index++;
     return index;
 }
 
-static void update_tree_dependencies(void) {
-    int count_index = setting_index(L"tree_count");
-    int lights_index = setting_index(L"tree_light_count");
-    double count = s_draft.values[count_index].draft;
-    double lights = s_draft.values[lights_index].draft;
-    if (lights > count) set_control_value(lights_index, count);
-    BOOL enabled = SendMessageW(s_tree_lights, BM_GETCHECK, 0, 0) == BST_CHECKED && count > 0;
+static void update_effect_dependencies(void) {
+    EnableWindow(s_ground_trace_permanent, SendMessageW(s_mouse_interactions, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    EnableWindow(s_tree_lights, draft_season() == SEASON_WINTER && draft_value(L"tree_count") > 0);
     for (int i = 0; i < SETTING_COUNT; i++) {
-        if (!wcscmp(settings_definitions[i].key, L"tree_light_count") ||
-            !wcscmp(settings_definitions[i].key, L"tree_light_interval")) {
-            EnableWindow(s_controls[i].track, enabled);
-            EnableWindow(s_controls[i].label_hwnd, enabled);
-            EnableWindow(s_controls[i].value_hwnd, enabled);
-        }
-    }
-}
-
-static void update_interaction_dependencies(void) {
-    int trace_index = setting_index(L"ground_trace_seconds");
-    BOOL enabled = SendMessageW(s_mouse_interactions, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    BOOL timed = SendMessageW(s_ground_trace_permanent, BM_GETCHECK, 0, 0) != BST_CHECKED;
-    EnableWindow(s_ground_trace_permanent, enabled);
-    for (int i = 0; i < SETTING_COUNT; i++) {
-        if (settings_definitions[i].page != PAGE_INTERACTION) continue;
-        BOOL control_enabled = enabled && (i != trace_index || timed);
-        EnableWindow(s_controls[i].track, control_enabled);
-        EnableWindow(s_controls[i].label_hwnd, control_enabled);
-        EnableWindow(s_controls[i].value_hwnd, control_enabled);
+        SettingControl *control = &s_controls[i];
+        if (!control->value_hwnd) continue;
+        BOOL enabled = setting_enabled(i);
+        if (control->track) EnableWindow(control->track, enabled);
+        EnableWindow(control->label_hwnd, enabled);
+        EnableWindow(control->value_hwnd, enabled);
     }
 }
 
@@ -285,14 +406,15 @@ static void hide_search_controls(void) {
 }
 
 static void show_page_controls(int page) {
+    if (page >= 0) layout_page_controls(page);
     for (int i = 0; i < SETTING_COUNT; i++) {
         if (!s_controls[i].value_hwnd) continue;
-        int cmd = settings_definitions[i].page == page ? SW_SHOW : SW_HIDE;
+        int cmd = settings_definitions[i].page == page && setting_available(i) ? SW_SHOW : SW_HIDE;
         ShowWindow(s_controls[i].label_hwnd, cmd);
         if (s_controls[i].track) ShowWindow(s_controls[i].track, cmd);
         ShowWindow(s_controls[i].value_hwnd, cmd);
     }
-    ShowWindow(s_tree_lights, page == PAGE_TREES ? SW_SHOW : SW_HIDE);
+    ShowWindow(s_tree_lights, page == PAGE_TREES && draft_season() == SEASON_WINTER ? SW_SHOW : SW_HIDE);
     ShowWindow(s_fps_defaults, page == PAGE_SCREEN ? SW_SHOW : SW_HIDE);
     ShowWindow(s_wallpaper_enabled, page == PAGE_SCREEN ? SW_SHOW : SW_HIDE);
     ShowWindow(s_run_at_startup, page == PAGE_SCREEN ? SW_SHOW : SW_HIDE);
@@ -312,44 +434,62 @@ static void show_page_controls(int page) {
     ShowWindow(s_custom_open, page == PAGE_PRESETS ? SW_SHOW : SW_HIDE);
     ShowWindow(s_custom_save, page == PAGE_PRESETS ? SW_SHOW : SW_HIDE);
     ShowWindow(s_randomize, page == PAGE_PRESETS ? SW_SHOW : SW_HIDE);
-    ShowWindow(s_reset, page > PAGE_SCREENSAVER ? SW_SHOW : SW_HIDE);
+    BOOL can_reset = page > PAGE_SCREENSAVER;
+    if (page == PAGE_WEATHER && s_draft.values[SETTING_WEATHER].draft == WEATHER_CLEAR) can_reset = FALSE;
+    ShowWindow(s_reset, can_reset ? SW_SHOW : SW_HIDE);
     configure_section_presets(page);
 }
 
+static void configure_page_list(int category, int page) {
+    SendMessageW(s_subtab, CB_RESETCONTENT, 0, 0);
+    for (int candidate = 0; candidate < PAGE_COUNT; candidate++)
+        if (category_for_page(candidate) == category && page_available(candidate))
+            SendMessageW(s_subtab, CB_ADDSTRING, 0, (LPARAM)page_label(candidate));
+    SendMessageW(s_subtab, CB_SETCURSEL, category_index_for_page(page), 0);
+}
+
 static void show_page(int page) {
+    if (!page_available(page)) page = PAGE_SKY;
     if (!create_value_controls(s_window, page)) {
         show_page_hint(L"Could not open this settings page.");
         return;
     }
     int category = category_for_page(page);
     s_current_page = page;
-    if (s_current_category != category) {
-        SendMessageW(s_subtab, CB_RESETCONTENT, 0, 0);
-        for (int candidate = 0; candidate < PAGE_COUNT; candidate++)
-            if (category_for_page(candidate) == category)
-                SendMessageW(s_subtab, CB_ADDSTRING, 0, (LPARAM)s_pages[candidate]);
-        s_current_category = category;
-    }
-    SendMessageW(s_subtab, CB_SETCURSEL, category_index_for_page(page), 0);
+    if (s_current_category != category) configure_page_list(category, page);
+    else SendMessageW(s_subtab, CB_SETCURSEL, category_index_for_page(page), 0);
+    s_current_category = category;
     ShowWindow(s_subtab, category == CATEGORY_GENERAL || category == CATEGORY_SCENE ? SW_SHOW : SW_HIDE);
     s_clear_search = TRUE;
     SetWindowTextW(s_search_edit, L"");
     s_clear_search = FALSE;
-    SetWindowTextW(s_heading, s_pages[page]);
+    SetWindowTextW(s_heading, page_label(page));
     show_page_controls(page);
     if (page == PAGE_PRESETS) reload_custom_presets();
     hide_search_controls();
-    SetWindowTextW(s_hint, s_page_hints[page]);
-    update_tree_dependencies();
-    update_interaction_dependencies();
+    SetWindowTextW(s_hint, page_hint(page));
+    update_effect_dependencies();
     for (int i = 0; i < CATEGORY_COUNT; i++) InvalidateRect(s_nav[i], NULL, TRUE);
+}
+
+static void refresh_scene_page(void) {
+    if (s_current_category != CATEGORY_SCENE && s_current_category != CATEGORY_INTERACTION) return;
+    if (!page_available(s_current_page)) {
+        s_current_category = -1;
+        show_page(PAGE_SKY);
+        return;
+    }
+    configure_page_list(s_current_category, s_current_page);
+    SetWindowTextW(s_heading, page_label(s_current_page));
+    show_page_hint(page_hint(s_current_page));
+    show_page_controls(s_current_page);
 }
 
 static void add_search_target(const WCHAR *key, const WCHAR *label, int page,
                               int control_index, int command_id) {
     if (s_search_target_count >= ARRAYSIZE(s_search_targets)) return;
     s_search_targets[s_search_target_count++] = (SearchTarget){
-        .key = key, .label = label, .page_label = s_pages[page],
+        .key = key, .label = label, .page_label = page_label(page),
         .category_label = s_categories[category_for_page(page)],
         .page = page, .control_index = control_index, .command_id = command_id,
     };
@@ -370,11 +510,12 @@ static void initialize_search_targets(void) {
     };
     s_search_target_count = 0;
     for (int i = 0; i < SETTING_COUNT; i++)
-        add_search_target(settings_definitions[i].key, settings_definitions[i].label,
+        add_search_target(settings_definitions[i].key, setting_label(&settings_definitions[i]),
                           settings_definitions[i].page, i, 0);
     for (int i = 0; i < ARRAYSIZE(extra); i++)
-        add_search_target(extra[i].key, extra[i].label, extra[i].page, -1,
-                          extra[i].command_id);
+        if (extra[i].command_id != ID_TREE_LIGHTS || draft_season() == SEASON_WINTER)
+            add_search_target(extra[i].key, extra[i].label, extra[i].page, -1,
+                              extra[i].command_id);
     if (s_auto_update) add_search_target(settings_automatic_updates_key, s_auto_update_label, PAGE_SCREEN, -1, ID_AUTO_UPDATE);
 }
 
@@ -412,9 +553,17 @@ static void render_search_page(void) {
 
 static void update_search_results(void) {
     if (!s_search_edit) return;
+    initialize_search_targets();
     WCHAR query[128];
     GetWindowTextW(s_search_edit, query, ARRAYSIZE(query));
     s_search_match_count = settings_search(s_search_targets, s_search_target_count, query, s_search_matches);
+    int available = 0;
+    for (int i = 0; i < s_search_match_count; i++) {
+        int match = s_search_matches[i];
+        int index = s_search_targets[match].control_index;
+        if (index < 0 || setting_available(index)) s_search_matches[available++] = match;
+    }
+    s_search_match_count = available;
     s_search_page = 0;
 
     render_search_page();
@@ -440,7 +589,7 @@ static void open_search_target(int target_index) {
     HWND focus = target->control_index >= 0
         ? s_controls[target->control_index].value_hwnd
         : GetDlgItem(s_window, target->command_id);
-    if (focus) {
+    if (focus && IsWindowEnabled(focus)) {
         SetFocus(focus);
         if (target->control_index >= 0 && s_controls[target->control_index].track)
             SendMessageW(focus, EM_SETSEL, 0, -1);
@@ -469,6 +618,7 @@ static SettingsChoices draft_choices(void) {
 
 static void read_settings_draft(void) {
     SettingsChoices choices = settings_read_draft(s_ini, &s_draft);
+    normalize_tree_range();
     for (int i = 0; i < SETTING_COUNT; i++) sync_control_value(i);
     SendMessageW(s_size_combo, CB_SETCURSEL, choices.size - 1, 0);
     SendMessageW(s_tree_lights, BM_SETCHECK, choices.lights ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -477,8 +627,7 @@ static void read_settings_draft(void) {
         SendMessageW(s_auto_update, BM_SETCHECK, choices.automatic_updates ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(s_mouse_interactions, BM_SETCHECK, choices.mouse ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(s_ground_trace_permanent, BM_SETCHECK, choices.permanent_trails ? BST_CHECKED : BST_UNCHECKED, 0);
-    update_tree_dependencies();
-    update_interaction_dependencies();
+    update_effect_dependencies();
 }
 
 static void update_draft_status(const WCHAR *message) {
@@ -504,7 +653,7 @@ static void save_settings(void) {
     if (focused_index >= 0 && focused_index < SETTING_COUNT && s_controls[focused_index].track
         && focus == s_controls[focused_index].value_hwnd)
         commit_value_edit(focused_index);
-    update_tree_dependencies();
+    update_effect_dependencies();
     if (!settings_save_draft(s_ini, &s_draft, draft_choices())) {
         MessageBoxW(s_window, L"Could not save settings.ini. Your latest changes are still open in Settings.",
                     L"AsciiWall settings", MB_OK | MB_ICONERROR);
@@ -527,6 +676,8 @@ static void save_settings(void) {
     BOOL was_auto_update = s_draft.saved_choices.automatic_updates;
     read_settings_draft();
     settings_remember_draft(&s_draft, draft_choices());
+    if (s_current_category == CATEGORY_SEARCH) update_search_results();
+    else refresh_scene_page();
     if (was_auto_update && !s_draft.saved_choices.automatic_updates && !s_manual_update) store_update_cancel(s_window);
     update_draft_status(startup_saved && screensaver_saved ? L"Saved" : NULL);
     if (!startup_saved || !screensaver_saved) {
@@ -541,7 +692,8 @@ static void save_settings(void) {
 
 static void apply_defaults(void) {
     for (int i = 0; i < SETTING_COUNT; i++)
-        if (settings_definitions[i].page != PAGE_SCREEN)
+        if (settings_definitions[i].page != PAGE_SCREEN && settings_definitions[i].page != PAGE_LOOK
+            && setting_available(i))
             reset_control_value(i);
 
     static const struct {
@@ -574,19 +726,20 @@ static void apply_defaults(void) {
     };
     for (int i = 0; i < ARRAYSIZE(keys); i++) {
         int index = setting_index(keys[i]);
-        if (index >= 0) set_control_value(index, values[i]);
+        if (index >= 0 && setting_available(index)) set_control_value(index, values[i]);
     }
+    if (draft_season() != SEASON_WINTER)
+        set_control_value(setting_index(L"rain_density"), presets[preset_index].snow_density);
     int wind_sign = rand() % 2 ? 1 : -1;
     double wind = wind_sign * random_int(presets[preset_index].wind_min_tenths,
                                           presets[preset_index].wind_max_tenths) / 10.0;
     int wind_index = setting_index(L"wind");
     if (wind_index >= 0) set_control_value(wind_index, wind);
 
-    SendMessageW(s_tree_lights, BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(s_tree_lights, BM_SETCHECK, draft_season() == SEASON_WINTER ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(s_ground_trace_permanent, BM_SETCHECK, BST_UNCHECKED, 0);
     apply_composition();
-    update_tree_dependencies();
-    update_interaction_dependencies();
+    update_effect_dependencies();
 }
 
 static void apply_fps_defaults(void) {
@@ -635,20 +788,29 @@ static const PresetValue s_unlit_trees[] = {
 static const PresetValue s_snowy_trees[] = {
     {L"tree_snow", 0.48}, {L"tree_light_count", 6}, {L"tree_light_interval", 1.0}, {0}
 };
+static const PresetValue s_open_sky[] = {{L"cloud_coverage", 0}, {0}};
+static const PresetValue s_light_clouds[] = {{L"cloud_coverage", 0.3}, {L"cloud_size", 1}, {L"cloud_speed", 1}, {0}};
+static const PresetValue s_overcast[] = {{L"cloud_coverage", 0.8}, {L"cloud_size", 3}, {L"cloud_speed", 3}, {0}};
+static const PresetValue s_light_rain[] = {{L"rain_density", 0.4}, {0}};
+static const PresetValue s_heavy_rain[] = {{L"rain_density", 2.4}, {0}};
 
+enum { SECTION_SKY, SECTION_STARS, SECTION_SNOW, SECTION_RAIN, SECTION_FIRE, SECTION_TREES };
 static const struct {
     int page;
     const WCHAR *names[3];
     const PresetValue *values[3];
 } s_section_presets[] = {
-    {PAGE_SKY, {L"Classic sky", L"Crescent moon", L"Cloud banks"}, {NULL, s_crescent, s_cloudbanks}},
-    {PAGE_STARS, {L"Classic stars", L"Slow twinkle", L"Sparse stars"}, {NULL, s_slow_stars, s_sparse_stars}},
-    {PAGE_WEATHER, {L"Classic snow", L"Light snow", L"Heavy snow"}, {NULL, s_light_snow, s_heavy_snow}},
-    {PAGE_FIRE, {L"Classic fire", L"Low fire", L"Bright fire"}, {NULL, s_small_fire, s_bright_fire}},
-    {PAGE_TREES, {L"Classic lights", L"Unlit trees", L"Snowy lanterns"}, {NULL, s_unlit_trees, s_snowy_trees}},
+    [SECTION_SKY] = {PAGE_SKY, {L"Open sky", L"Light clouds", L"Cloud banks"}, {s_open_sky, s_light_clouds, s_overcast}},
+    [SECTION_STARS] = {PAGE_STARS, {L"Classic stars", L"Slow twinkle", L"Sparse stars"}, {NULL, s_slow_stars, s_sparse_stars}},
+    [SECTION_SNOW] = {PAGE_WEATHER, {L"Classic snow", L"Light snow", L"Heavy snow"}, {NULL, s_light_snow, s_heavy_snow}},
+    [SECTION_RAIN] = {PAGE_WEATHER, {L"Steady rain", L"Light rain", L"Heavy rain"}, {NULL, s_light_rain, s_heavy_rain}},
+    [SECTION_FIRE] = {PAGE_FIRE, {L"Classic fire", L"Low fire", L"Bright fire"}, {NULL, s_small_fire, s_bright_fire}},
+    [SECTION_TREES] = {PAGE_TREES, {L"Classic lights", L"Unlit trees", L"Snowy lanterns"}, {NULL, NULL, s_snowy_trees}},
 };
 
 static int section_preset_index(int page) {
+    if (page == PAGE_WEATHER) return draft_season() == SEASON_WINTER ? SECTION_SNOW : SECTION_RAIN;
+    if (page == PAGE_TREES && draft_season() != SEASON_WINTER) return -1;
     for (int i = 0; i < ARRAYSIZE(s_section_presets); i++)
         if (s_section_presets[i].page == page) return i;
     return -1;
@@ -685,29 +847,95 @@ static BOOL composition_value(const SettingDefinition *control) {
 static void reset_page_values(int page, BOOL preserve_composition) {
     for (int i = 0; i < SETTING_COUNT; i++) {
         const SettingDefinition *definition = &settings_definitions[i];
-        if (definition->page == page && !(preserve_composition && composition_value(definition)))
+        if (definition->page == page && setting_available(i)
+            && !(preserve_composition && (composition_value(definition) || !wcscmp(definition->key, L"wind"))))
             reset_control_value(i);
     }
-    if (page == PAGE_TREES) SendMessageW(s_tree_lights, BM_SETCHECK, BST_CHECKED, 0);
+    if (page == PAGE_TREES)
+        SendMessageW(s_tree_lights, BM_SETCHECK, draft_season() == SEASON_WINTER ? BST_CHECKED : BST_UNCHECKED, 0);
     if (page == PAGE_INTERACTION) SendMessageW(s_ground_trace_permanent, BM_SETCHECK, BST_UNCHECKED, 0);
 }
 
 static void apply_section_preset(int section, int preset) {
     int page = s_section_presets[section].page;
-    reset_page_values(page, TRUE);
-    apply_values(s_section_presets[section].values[preset]);
-    if (page == PAGE_TREES && preset == 1)
-        SendMessageW(s_tree_lights, BM_SETCHECK, BST_UNCHECKED, 0);
-    update_tree_dependencies();
+    if (page == PAGE_SKY) {
+        apply_values(s_section_presets[section].values[preset]);
+    } else {
+        if (page == PAGE_TREES) {
+            if (preset == 0) {
+                reset_control_value(setting_index(L"tree_light_count"));
+                reset_control_value(setting_index(L"tree_light_interval"));
+            }
+            SendMessageW(s_tree_lights, BM_SETCHECK, preset == 1 ? BST_UNCHECKED : BST_CHECKED, 0);
+        } else {
+            reset_page_values(page, TRUE);
+        }
+        const PresetValue *values = s_section_presets[section].values[preset];
+        for (; values && values->key; values++) {
+            int index = setting_index(values->key);
+            if (index >= 0 && setting_available(index) && wcscmp(values->key, L"wind"))
+                set_control_value(index, values->value);
+        }
+        if (page == PAGE_WEATHER)
+            set_control_value(SETTING_WEATHER, section == SECTION_SNOW ? WEATHER_SNOW : WEATHER_RAIN);
+    }
+    refresh_scene_page();
+    update_effect_dependencies();
 }
 
+static const PresetValue s_quiet_ground[] = {{L"glow_power", 0.65}, {L"coal_rate", 0.18}, {0}};
+static const PresetValue s_winter_sunset[] = {{L"cloud_coverage", 0.3}, {L"tree_snow", 0.28}, {0}};
+static const PresetValue s_spring_shower[] = {
+    {L"rain_density", 1.4}, {L"wind", 4}, {L"cloud_coverage", 0.8},
+    {L"fire_power", 1.2}, {L"fire_speed", 1.5}, {0}
+};
+static const PresetValue s_spring_afternoon[] = {{L"cloud_coverage", 0.2}, {L"fire_power", 0.7}, {0}};
+static const PresetValue s_summer_day[] = {{L"cloud_coverage", 0.1}, {L"fire_power", 0.8}, {0}};
+static const PresetValue s_summer_rain[] = {
+    {L"rain_density", 1.8}, {L"cloud_coverage", 0.8}, {L"wind", 3.5}, {L"fire_power", 1.3}, {0}
+};
+static const PresetValue s_autumn_glow[] = {
+    {L"cloud_coverage", 0.2}, {L"wind", 1.5}, {L"fire_power", 1.2}, {0}
+};
+static const PresetValue s_autumn_drizzle[] = {
+    {L"rain_density", 0.4}, {L"cloud_coverage", 0.7}, {L"wind", 2}, {0}
+};
+
+static const struct {
+    const WCHAR *name, *description;
+    int season, weather, time, style;
+    BOOL lights;
+    const PresetValue *values[6];
+} s_scene_presets[PRESET_COUNT] = {
+    [PRESET_CLASSIC] = {L"Classic Campfire", L"Soft snow at night", SEASON_WINTER, WEATHER_SNOW, TIME_NIGHT, 0, TRUE},
+    [PRESET_QUIET_NIGHT] = {L"Quiet Night", L"Crescent moon and light snow", SEASON_WINTER, WEATHER_SNOW, TIME_NIGHT, 1, FALSE,
+        {s_crescent, s_slow_stars, s_light_snow, s_small_fire, s_unlit_trees, s_quiet_ground}},
+    [PRESET_SNOWSTORM] = {L"Snowstorm", L"Heavy snow and a bright fire", SEASON_WINTER, WEATHER_SNOW, TIME_NIGHT, 2, TRUE,
+        {s_cloudbanks, s_sparse_stars, s_heavy_snow, s_bright_fire, s_snowy_trees}},
+    [PRESET_WINTER_SUNSET] = {L"Winter Sunset", L"Clear sky and snowy evergreens", SEASON_WINTER, WEATHER_CLEAR, TIME_SUNSET, 2, FALSE, {s_winter_sunset}},
+    [PRESET_SPRING_SHOWER] = {L"Spring Shower", L"Daylight rain and wildflowers", SEASON_SPRING, WEATHER_RAIN, TIME_DAY, 3, FALSE, {s_spring_shower}},
+    [PRESET_SPRING_AFTERNOON] = {L"Spring Afternoon", L"Clear day among wildflowers", SEASON_SPRING, WEATHER_CLEAR, TIME_DAY, 3, FALSE, {s_spring_afternoon}},
+    [PRESET_SUMMER_DAY] = {L"Summer Day", L"Sunlight and dense green leaves", SEASON_SUMMER, WEATHER_CLEAR, TIME_DAY, 4, FALSE, {s_summer_day}},
+    [PRESET_SUMMER_RAIN] = {L"Summer Rain", L"Warm forest in a steady shower", SEASON_SUMMER, WEATHER_RAIN, TIME_DAY, 4, FALSE, {s_summer_rain}},
+    [PRESET_AUTUMN_GLOW] = {L"Autumn Glow", L"Clear sunset and drifting leaves", SEASON_AUTUMN, WEATHER_CLEAR, TIME_SUNSET, 5, FALSE, {s_autumn_glow}},
+    [PRESET_AUTUMN_DRIZZLE] = {L"Autumn Drizzle", L"Light rain at sunset", SEASON_AUTUMN, WEATHER_RAIN, TIME_SUNSET, 5, FALSE, {s_autumn_drizzle}},
+};
+
 static void apply_scene_preset(int preset) {
-    for (int i = 0; i < ARRAYSIZE(s_section_presets); i++) apply_section_preset(i, preset);
-    reset_page_values(PAGE_GROUND, TRUE);
-    if (preset == 1) {
-        static const PresetValue quiet_ground[] = {{L"glow_power", 0.65}, {L"coal_rate", 0.18}, {0}};
-        apply_values(quiet_ground);
+    set_control_value(SETTING_SEASON, s_scene_presets[preset].season);
+    set_control_value(SETTING_WEATHER, s_scene_presets[preset].weather);
+    set_control_value(setting_index(L"time_of_day"), s_scene_presets[preset].time);
+    const int pages[] = {PAGE_SKY, PAGE_STARS, PAGE_WEATHER, PAGE_FIRE, PAGE_TREES, PAGE_GROUND};
+    for (int i = 0; i < ARRAYSIZE(pages); i++) {
+        if (pages[i] == PAGE_WEATHER && s_scene_presets[preset].weather == WEATHER_CLEAR) continue;
+        reset_page_values(pages[i], TRUE);
     }
+    reset_control_value(setting_index(L"wind"));
+    for (int i = 0; i < ARRAYSIZE(s_scene_presets[preset].values); i++)
+        apply_values(s_scene_presets[preset].values[i]);
+    SendMessageW(s_tree_lights, BM_SETCHECK, s_scene_presets[preset].lights ? BST_CHECKED : BST_UNCHECKED, 0);
+    refresh_scene_page();
+    update_effect_dependencies();
     clear_preset_selection();
     s_selected_preset = preset;
     InvalidateRect(s_preset_buttons[preset], NULL, TRUE);
@@ -757,12 +985,15 @@ static void apply_preset_draft(const PresetDraft *draft) {
     }
     for (int i = 0; i < SETTING_COUNT; i++)
         if (draft->has_value[i]) set_control_value(i, draft->values[i]);
-    if (draft->lights >= 0)
+    normalize_tree_range();
+    if (draft_season() != SEASON_WINTER)
+        SendMessageW(s_tree_lights, BM_SETCHECK, BST_UNCHECKED, 0);
+    else if (draft->lights >= 0)
         SendMessageW(s_tree_lights, BM_SETCHECK, draft->lights ? BST_CHECKED : BST_UNCHECKED, 0);
     if (draft->permanent >= 0)
         SendMessageW(s_ground_trace_permanent, BM_SETCHECK, draft->permanent ? BST_CHECKED : BST_UNCHECKED, 0);
-    update_tree_dependencies();
-    update_interaction_dependencies();
+    refresh_scene_page();
+    update_effect_dependencies();
     clear_preset_selection();
     update_draft_status(NULL);
 }
@@ -773,12 +1004,33 @@ static void load_preset_file(const WCHAR *path) {
         MessageBoxW(s_window, L"This file is not a valid AsciiWall preset.", L"Open preset", MB_OK | MB_ICONWARNING);
         return;
     }
-    WCHAR message[512] = L"This preset will edit the following sections:\r\n";
+    int season = draft.has_value[SETTING_SEASON] ? (int)draft.values[SETTING_SEASON] : draft_season();
+    int weather = draft.has_value[SETTING_WEATHER]
+        ? (int)draft.values[SETTING_WEATHER] : (int)s_draft.values[SETTING_WEATHER].draft;
+    int adjusted = settings_season_weather(season, weather);
+    int time_index = setting_index(L"time_of_day");
+    double time = draft.has_value[time_index] ? draft.values[time_index] : draft_value(L"time_of_day");
+    WCHAR message[512] = L"This preset updates your draft.";
     for (int page = 0; page < PAGE_COUNT; page++) {
         if (!(draft.pages & (1U << page))) continue;
+        if (page == PAGE_STARS && time != TIME_NIGHT) continue;
+        if (page == PAGE_WEATHER) {
+            BOOL snow = draft.has_value[setting_index(L"snow_density")] ||
+                draft.has_value[setting_index(L"snow_speed")] || draft.has_value[setting_index(L"snow_drift")];
+            BOOL rain = draft.has_value[setting_index(L"rain_density")];
+            if (season == SEASON_WINTER && snow) wcscat(message, L"\r\n• Snow");
+            if (season != SEASON_WINTER && rain) wcscat(message, L"\r\n• Rain");
+            continue;
+        }
         wcscat(message, L"\r\n• ");
-        wcscat(message, s_pages[page]);
+        wcscat(message, page == PAGE_TREES && season != SEASON_WINTER ? L"Trees" : s_pages[page]);
     }
+    if (draft.version == 1)
+        wcscat(message, L"\r\n\r\nYour season, weather, and time of day will stay as selected.");
+    else if (adjusted != weather)
+        wcscat(message, adjusted == WEATHER_SNOW ? L"\r\n\r\nWinter uses Snow for precipitation."
+                                                : L"\r\n\r\nThis season uses Rain for precipitation.");
+    wcscat(message, L"\r\n\r\nSaved tuning takes effect when its scene effects are active.");
     wcscat(message, L"\r\n\r\nUse these values in your draft?");
     if (MessageBoxW(s_window, message, L"Preview preset", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES)
         apply_preset_draft(&draft);
@@ -835,6 +1087,7 @@ static void randomize_settings(void) {
         {L"stars_density", 0.3, 2.2}, {L"stars_speed", 0.5, 2.5},
         {L"stars_variety", 0.35, 1}, {L"snow_density", 0.3, 2.0},
         {L"snow_speed", 0.5, 2.5}, {L"snow_drift", 0.4, 1.8},
+        {L"rain_density", 0.3, 2.0},
         {L"wind", -8, 8}, {L"fire_power", 0.6, 2.4},
         {L"fire_speed", 0.5, 3.0}, {L"fire_width", 0.6, 2.2},
         {L"tree_count", 4, 14}, {L"tree_jitter", 0.08, 0.4},
@@ -849,15 +1102,16 @@ static void randomize_settings(void) {
     };
     for (int i = 0; i < ARRAYSIZE(ranges); i++) {
         int index = setting_index(ranges[i].key);
+        if (!setting_available(index)) continue;
         double v = ranges[i].lo + (double)rand() / RAND_MAX * (ranges[i].hi - ranges[i].lo);
         set_control_value(index, v);
     }
-    int tree_count_index = setting_index(L"tree_count");
-    int lights_index = setting_index(L"tree_light_count");
-    int tree_count = (int)s_draft.values[tree_count_index].draft;
-    set_control_value(lights_index, random_int(0, min(tree_count, 10)));
-    SendMessageW(s_tree_lights, BM_SETCHECK, rand() % 5 == 0 ? BST_UNCHECKED : BST_CHECKED, 0);
-    update_tree_dependencies();
+    if (draft_season() == SEASON_WINTER) {
+        int tree_count = (int)draft_value(L"tree_count");
+        set_control_value(setting_index(L"tree_light_count"), random_int(0, min(tree_count, 10)));
+        SendMessageW(s_tree_lights, BM_SETCHECK, rand() % 5 == 0 ? BST_UNCHECKED : BST_CHECKED, 0);
+    }
+    update_effect_dependencies();
 }
 
 typedef struct {
@@ -884,30 +1138,41 @@ static BOOL create_accessible_label(HWND parent, HWND *label, const WCHAR *name)
 }
 
 static BOOL create_value_controls(HWND parent, int page) {
+    static const struct {
+        const WCHAR *key, *labels[4];
+    } choices[] = {
+        {L"moon_phase", {L"Off", L"Crescent", L"Half", L"Full"}},
+        {L"cloud_size", {L"Mixed", L"Small", L"Medium", L"Large"}},
+        {L"season", {[SEASON_WINTER] = L"Winter", [SEASON_SPRING] = L"Spring",
+                     [SEASON_SUMMER] = L"Summer", [SEASON_AUTUMN] = L"Autumn"}},
+        {L"time_of_day", {[TIME_NIGHT] = L"Night", [TIME_DAY] = L"Day", [TIME_SUNSET] = L"Sunset"}}
+    };
     int first_child = s_child_count;
     HWND previous = s_ground_trace_permanent;
-    for (int i = 0, row = 0; i < SETTING_COUNT; i++) {
+    for (int i = 0; i < SETTING_COUNT; i++) {
         SettingControl *c = &s_controls[i];
         const SettingDefinition *definition = &settings_definitions[i];
         if (definition->page != page || c->value_hwnd) continue;
-        int start = page == PAGE_TREES ? 208 : page == PAGE_INTERACTION ? 198
-            : section_preset_index(page) >= 0 ? 188 : 158;
-        int y = start + row++ * 27;
+        const int y = 158;
+        c->first_child = s_child_count;
         HWND value_label = NULL;
-        if (!create_child(parent, &c->label_hwnd, 0, L"STATIC", definition->label,
+        const WCHAR *label = setting_label(definition);
+        if (!create_child(parent, &c->label_hwnd, 0, L"STATIC", label,
                           WS_CHILD | SS_LEFT | SS_CENTERIMAGE, 190, y, 242, 25, 0))
             goto failed;
-        if (!wcscmp(definition->key, L"moon_phase")) {
+        const WCHAR *const *labels = NULL;
+        for (int j = 0; j < ARRAYSIZE(choices); j++)
+            if (!wcscmp(definition->key, choices[j].key)) labels = choices[j].labels;
+        if (labels || i == SETTING_WEATHER) {
             if (!create_child(parent, &c->value_hwnd, 0, WC_COMBOBOXW, L"",
                     WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, 433, y, 321, 120, ID_VALUE_BASE + i))
                 goto failed;
-            static const WCHAR *phases[] = { L"Off", L"Crescent", L"Half", L"Full" };
-            for (int j = 0; j < ARRAYSIZE(phases); j++)
-                if (SendMessageW(c->value_hwnd, CB_ADDSTRING, 0, (LPARAM)phases[j]) < 0) goto failed;
+            for (int j = 0; labels && j <= control_steps(definition); j++)
+                if (SendMessageW(c->value_hwnd, CB_ADDSTRING, 0, (LPARAM)labels[j]) < 0) goto failed;
         } else {
-            if (!create_child(parent, &c->track, 0, TRACKBAR_CLASSW, definition->label,
+            if (!create_child(parent, &c->track, 0, TRACKBAR_CLASSW, label,
                     WS_CHILD | WS_TABSTOP | TBS_HORZ | TBS_NOTICKS, 433, y, 229, 25, ID_TRACK_BASE + i) ||
-                !create_accessible_label(parent, &value_label, definition->label) ||
+                !create_accessible_label(parent, &value_label, label) ||
                 !create_child(parent, &c->value_hwnd, 0, L"EDIT", L"",
                     WS_CHILD | WS_TABSTOP | WS_BORDER | ES_CENTER | ES_AUTOHSCROLL,
                     680, y, 74, 24, ID_VALUE_BASE + i) ||
@@ -918,6 +1183,8 @@ static BOOL create_value_controls(HWND parent, int page) {
             SendMessageW(c->track, TBM_SETPAGESIZE, 0, max(1, steps / 10));
             SendMessageW(c->value_hwnd, EM_SETLIMITTEXT, 31, 0);
         }
+        c->input_label = value_label;
+        c->child_count = s_child_count - c->first_child;
         sync_control_value(i);
         SetWindowPos(c->label_hwnd, previous, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         if (c->track)
@@ -936,6 +1203,29 @@ failed:
         if (settings_definitions[i].page == page)
             s_controls[i].label_hwnd = s_controls[i].track = s_controls[i].value_hwnd = NULL;
     return FALSE;
+}
+
+static void layout_page_controls(int page) {
+    int y = page == PAGE_TREES && draft_season() == SEASON_WINTER ? 208 : page == PAGE_INTERACTION ? 198
+        : section_preset_index(page) >= 0 ? 188 : 158;
+    for (int i = 0; i < SETTING_COUNT; i++) {
+        SettingControl *control = &s_controls[i];
+        if (settings_definitions[i].page != page || !control->value_hwnd || !setting_available(i)) continue;
+        if (!wcscmp(settings_definitions[i].key, L"tree_shake_power")) {
+            const WCHAR *label = setting_label(&settings_definitions[i]);
+            SetWindowTextW(control->label_hwnd, label);
+            SetWindowTextW(control->track, label);
+            SetWindowTextW(control->input_label, label);
+        }
+        for (int j = 0; j < control->child_count; j++) {
+            ChildLayout *child = &s_children[control->first_child + j];
+            if (!child->width || child->y == y) continue;
+            child->y = y;
+            SetWindowPos(child->window, NULL, px(child->x), px(y), 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        y += 27;
+    }
 }
 
 static void build_store_version(HWND h) {
@@ -1034,8 +1324,8 @@ static BOOL build_controls(HWND h) {
         return FALSE;
 
     for (int i = 0; i < ARRAYSIZE(s_preset_buttons); i++)
-        if (!create_child(h, &s_preset_buttons[i], 0, L"BUTTON", s_preset_names[i],
-                tab | BS_OWNERDRAW, 190, 155 + i * 78, 564, 66, ID_PRESET_BASE + i))
+        if (!create_child(h, &s_preset_buttons[i], 0, L"BUTTON", s_scene_presets[i].name,
+                tab | BS_OWNERDRAW, 190 + (i % 2) * 288, 149 + (i / 2) * 46, 276, 42, ID_PRESET_BASE + i))
             return FALSE;
     if (!create_accessible_label(h, &name, L"Saved presets") ||
         !create_child(h, &s_custom_presets, 0, WC_COMBOBOXW, L"",
@@ -1143,8 +1433,9 @@ static BOOL draw_button(const DRAWITEMSTRUCT *item) {
             .active = category == s_current_category };
     } else if (id >= ID_PRESET_BASE && id < ID_PRESET_BASE + ARRAYSIZE(s_preset_buttons)) {
         int preset = id - ID_PRESET_BASE;
-        button = (SettingsButton){ .kind = SETTINGS_PRESET_CARD, .label = s_preset_names[preset],
-            .description = s_preset_descriptions[preset], .preset = preset, .active = preset == s_selected_preset };
+        button = (SettingsButton){ .kind = SETTINGS_PRESET_CARD, .label = s_scene_presets[preset].name,
+            .description = s_scene_presets[preset].description, .preset = s_scene_presets[preset].style,
+            .active = preset == s_selected_preset };
     } else if (id == ID_STORE_CHECK) {
         button = (SettingsButton){ .kind = SETTINGS_VERSION_LINK, .label = s_subtitle };
     } else if (id == ID_SAVE) {
@@ -1276,7 +1567,9 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 int position = (int)SendMessageW(control->track, TBM_GETPOS, 0, 0);
                 const SettingDefinition *definition = &settings_definitions[i];
                 set_control_value(i, definition->min + position * definition->step);
-                if (definition->page == PAGE_TREES) update_tree_dependencies();
+                if (definition->page == PAGE_TREES) normalize_tree_range();
+                update_effect_dependencies();
+                show_page_hint(page_hint(s_current_page));
                 if (definition->page != PAGE_SCREEN) clear_preset_selection();
                 update_draft_status(NULL);
                 break;
@@ -1308,7 +1601,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (id == ID_SIZE_COMBO && notification == CBN_SELCHANGE) {
             apply_composition();
-            update_tree_dependencies();
+            update_effect_dependencies();
             clear_preset_selection();
             update_draft_status(NULL);
             return 0;
@@ -1356,7 +1649,17 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             const SettingDefinition *definition = &settings_definitions[index];
             if (!control->track && notification == CBN_SELCHANGE) {
                 int selected = (int)SendMessageW(control->value_hwnd, CB_GETCURSEL, 0, 0);
-                if (selected >= 0) set_control_value(index, definition->min + selected * definition->step);
+                if (selected >= 0) {
+                    if (index == SETTING_SEASON && selected != draft_season())
+                        SendMessageW(s_tree_lights, BM_SETCHECK, BST_UNCHECKED, 0);
+                    if (index == SETTING_WEATHER)
+                        set_control_value(index, SendMessageW(control->value_hwnd, CB_GETITEMDATA, selected, 0));
+                    else
+                        set_control_value(index, definition->min + selected * definition->step);
+                    if (index == SETTING_SEASON || index == SETTING_WEATHER ||
+                        !wcscmp(definition->key, L"time_of_day")) refresh_scene_page();
+                    update_effect_dependencies();
+                }
                 clear_preset_selection();
                 update_draft_status(NULL);
             }
@@ -1380,15 +1683,16 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (s_current_page == PAGE_SIZE) {
                 SendMessageW(s_size_combo, CB_SETCURSEL, 0, 0);
                 apply_composition();
-                update_tree_dependencies();
+                update_effect_dependencies();
             } else {
                 reset_page_values(s_current_page, FALSE);
-                update_tree_dependencies();
-                update_interaction_dependencies();
+                refresh_scene_page();
+                update_effect_dependencies();
             }
             break;
         case ID_LEGACY_DEFAULTS:
             apply_defaults();
+            refresh_scene_page();
             break;
         case ID_SECTION_APPLY: {
             int section = section_preset_index(s_current_page);
@@ -1407,11 +1711,11 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         case ID_CLOSE: DestroyWindow(h); return 0;
         case ID_TREE_LIGHTS:
-            update_tree_dependencies();
+            update_effect_dependencies();
             break;
         case ID_MOUSE_INTERACTIONS:
         case ID_GROUND_TRACE_PERMANENT:
-            update_interaction_dependencies();
+            update_effect_dependencies();
             break;
         case ID_WALLPAPER_ENABLED:
         case ID_AUTO_UPDATE:
@@ -1423,6 +1727,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (s_current_page != PAGE_SCREEN && s_current_page != PAGE_SCREENSAVER)
             clear_preset_selection();
+        if (s_current_category != CATEGORY_SEARCH) show_page_hint(page_hint(s_current_page));
         update_draft_status(NULL);
         return 0;
     }

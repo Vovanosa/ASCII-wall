@@ -6,7 +6,7 @@
 #include <string.h>
 #include <wchar.h>
 
-static const WCHAR s_preset_header[] = L"AsciiWall preset 1";
+static const WCHAR s_preset_header[] = L"AsciiWall preset 2";
 
 BOOL settings_preset_read(const WCHAR *path, PresetDraft *draft) {
     char bytes[8192];
@@ -23,16 +23,16 @@ BOOL settings_preset_read(const WCHAR *path, PresetDraft *draft) {
     if (!wide) return FALSE;
     contents[wide] = 0;
     *draft = (PresetDraft){ .lights = -1, .permanent = -1 };
-    BOOL header = FALSE;
     for (WCHAR *line = contents; line; ) {
         WCHAR *next = wcschr(line, L'\n');
         if (next) *next++ = 0;
         WCHAR *end = line + wcslen(line);
         if (end > line && end[-1] == L'\r') end[-1] = 0;
-        if (!header) {
+        if (!draft->version) {
             if (*line == 0xfeff) line++;
-            if (wcscmp(line, s_preset_header)) return FALSE;
-            header = TRUE;
+            if (!wcscmp(line, s_preset_header)) draft->version = 2;
+            else if (!wcscmp(line, L"AsciiWall preset 1")) draft->version = 1;
+            else return FALSE;
         } else if (*line) {
             WCHAR *value = wcschr(line, L'=');
             if (!value) return FALSE;
@@ -43,6 +43,8 @@ BOOL settings_preset_read(const WCHAR *path, PresetDraft *draft) {
                 WCHAR *tail;
                 double number = wcstod(value, &tail);
                 if (draft->has_value[index] || wcscmp(c->section, L"scene")
+                    || (draft->version == 1 && (c->page == PAGE_LOOK || !wcscmp(c->key, L"rain_density")
+                                               || !wcscmp(c->key, L"cloud_size")))
                     || value == tail || *tail || !isfinite(number) || number < c->min || number > c->max
                     || (c->decimals == 0 && number != floor(number)))
                     return FALSE;
@@ -66,7 +68,7 @@ BOOL settings_preset_read(const WCHAR *path, PresetDraft *draft) {
         }
         line = next;
     }
-    return header && draft->pages;
+    return draft->version && draft->pages;
 }
 
 BOOL settings_preset_write(const WCHAR *path, const SettingsDraft *draft, SettingsChoices choices) {
@@ -77,7 +79,9 @@ BOOL settings_preset_write(const WCHAR *path, const SettingsDraft *draft, Settin
     BOOL written = FALSE;
     if (file) {
         fprintf(file, "%ls\nsize=%d\ntree_lights=%d\nground_trace_permanent=%d\n",
-                s_preset_header, choices.size, choices.lights, choices.permanent_trails);
+                s_preset_header, choices.size,
+                choices.lights && draft->values[SETTING_SEASON].draft == SEASON_WINTER,
+                choices.permanent_trails);
         for (int i = 0; i < SETTING_COUNT; i++) {
             const SettingDefinition *c = &settings_definitions[i];
             if (wcscmp(c->section, L"scene")) continue;

@@ -4,11 +4,15 @@
 #include <windows.h>
 
 enum {
-    PAGE_PRESETS, PAGE_SCREEN, PAGE_SCREENSAVER, PAGE_SIZE, PAGE_SKY, PAGE_STARS, PAGE_WEATHER, PAGE_FIRE,
+    PAGE_PRESETS, PAGE_SCREEN, PAGE_SCREENSAVER, PAGE_LOOK, PAGE_SIZE, PAGE_SKY, PAGE_STARS, PAGE_WEATHER, PAGE_FIRE,
     PAGE_TREES, PAGE_GROUND, PAGE_INTERACTION, PAGE_COUNT
 };
 
-enum { SETTING_COUNT = 34 };
+enum { SETTING_COUNT = 39 };
+enum { SETTING_SEASON = 2, SETTING_WEATHER };
+enum { SEASON_WINTER, SEASON_SPRING, SEASON_SUMMER, SEASON_AUTUMN };
+enum { WEATHER_SNOW, WEATHER_CLEAR, WEATHER_RAIN };
+enum { TIME_NIGHT, TIME_DAY, TIME_SUNSET };
 
 typedef struct {
     const WCHAR *key, *label, *section;
@@ -35,6 +39,7 @@ typedef struct {
 } SettingsDraft;
 
 int setting_index(const WCHAR *key);
+int settings_season_weather(int season, int weather);
 double setting_snap(const SettingDefinition *definition, double value);
 void setting_format(const SettingDefinition *definition, double value, WCHAR *out, size_t count);
 SettingsChoices settings_read_draft(const WCHAR *ini, SettingsDraft *draft);
