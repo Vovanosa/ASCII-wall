@@ -44,9 +44,11 @@ static LSTATUS WINAPI test_set_value(HKEY key, LPCWSTR name, DWORD reserved, DWO
 #define GetModuleFileNameW test_module_filename
 #define GetFileAttributesW test_file_attributes
 #define RegSetValueExW test_set_value
-#define wWinMain app_main
-#include "../src/main.c"
-#undef wWinMain
+#include "../src/host/windows_registration.c"
+#undef SendMessageTimeoutW
+#undef GetModuleFileNameW
+#undef GetFileAttributesW
+#undef RegSetValueExW
 
 static const WCHAR old_saver[] = L"%SystemRoot%\\System32\\old.scr";
 static const WCHAR new_saver[] = L"C:\\NewSaver.scr";

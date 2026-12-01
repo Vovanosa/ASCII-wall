@@ -21,6 +21,10 @@
 #include <wchar.h>
 #include <wctype.h>
 #include "settings_ui.h"
+#include "settings_appearance.h"
+#include "settings_preset.h"
+#include "settings_search.h"
+#include "store_update.h"
 
 #ifndef ASCIIWALL_VERSION
 #define ASCIIWALL_VERSION "dev"
@@ -59,73 +63,23 @@
 #define ID_SEARCH_NEXT 117
 #define ID_SEARCH_PAGE_LABEL 118
 #define ID_SEARCH_RESULT_BASE 120
+#define ID_STORE_CHECK 128
+#define ID_AUTO_UPDATE 129
 #define ID_TRACK_BASE 200
 #define ID_VALUE_BASE 300
 #define SETTINGS_WIDTH 780
 #define SETTINGS_HEIGHT 462
 #define SEARCH_PAGE_SIZE 7
-#define SIDEBAR_WIDTH 166
-#define FOOTER_TOP 415
-
-enum {
-    PAGE_PRESETS, PAGE_SCREEN, PAGE_SCREENSAVER, PAGE_SIZE, PAGE_SKY, PAGE_STARS, PAGE_WEATHER, PAGE_FIRE,
-    PAGE_TREES, PAGE_GROUND, PAGE_INTERACTION, PAGE_COUNT
-};
 
 enum { CATEGORY_PRESETS, CATEGORY_SCENE, CATEGORY_INTERACTION, CATEGORY_GENERAL,
        CATEGORY_COUNT, CATEGORY_SEARCH = CATEGORY_COUNT };
-enum { FONT_BODY, FONT_HEADER, FONT_HEADING, FONT_COUNT };
 
 typedef struct {
-    const WCHAR *key, *label, *section;
-    int page, decimals;
-    double min, max, step, def;
     HWND label_hwnd, track, value_hwnd;
-    double draft, saved, saved_raw;
-    BOOL reset_requested;
 } SettingControl;
 
-typedef struct {
-    const WCHAR *key, *label;
-    int page, control_index, command_id;
-} SearchTarget;
-
-static SettingControl s_controls[] = {
-    {L"fps", L"Plugged-in FPS", L"engine", PAGE_SCREEN, 0, 1, 60, 1, 15},
-    {L"fps_battery", L"Battery FPS", L"engine", PAGE_SCREEN, 0, 1, 60, 1, 8},
-    {L"moon_phase", L"Moon phase", L"scene", PAGE_SKY, 0, 0, 3, 1, 0},
-    {L"moon_size", L"Moon size", L"scene", PAGE_SKY, 0, 2, 9, 1, 4},
-    {L"moon_x", L"Moon horizontal position (%)", L"scene", PAGE_SKY, 0, 0, 100, 1, 75},
-    {L"moon_y", L"Moon vertical position (%)", L"scene", PAGE_SKY, 0, 0, 100, 1, 25},
-    {L"cloud_coverage", L"Cloud coverage", L"scene", PAGE_SKY, 1, 0, 1, 0.1, 0},
-    {L"cloud_speed", L"Cloud drift (cells per second)", L"scene", PAGE_SKY, 1, 0, 12, 0.1, 1.5},
-    {L"shooting_stars", L"Shooting stars per minute", L"scene", PAGE_SKY, 1, 0, 6, 0.1, 0},
-    {L"stars_density", L"Star amount", L"scene", PAGE_STARS, 1, 0, 5, 0.1, 1},
-    {L"stars_speed", L"Star twinkle speed", L"scene", PAGE_STARS, 1, 0, 10, 0.1, 1},
-    {L"stars_variety", L"Star color variety", L"scene", PAGE_STARS, 2, 0, 1, 0.01, 1},
-    {L"snow_density", L"Snow amount", L"scene", PAGE_WEATHER, 1, 0, 5, 0.1, 1},
-    {L"snow_speed", L"Snow fall speed", L"scene", PAGE_WEATHER, 1, 0, 10, 0.1, 1},
-    {L"snow_drift", L"Snow sway", L"scene", PAGE_WEATHER, 1, 0, 5, 0.1, 1},
-    {L"wind", L"Wind (left - / right +)", L"scene", PAGE_FIRE, 1, -20, 20, 0.1, 0},
-    {L"fire_power", L"Fire power", L"scene", PAGE_FIRE, 1, 0, 3, 0.1, 1},
-    {L"fire_speed", L"Fire speed", L"scene", PAGE_FIRE, 1, 0, 5, 0.1, 1},
-    {L"fire_width", L"Fire width", L"scene", PAGE_FIRE, 2, 0.25, 3, 0.05, 1},
-    {L"tree_count", L"Number of trees", L"scene", PAGE_TREES, 0, 0, 20, 1, 10},
-    {L"tree_jitter", L"Tree position variation", L"scene", PAGE_TREES, 2, 0, 0.45, 0.01, 0.25},
-    {L"tree_min_scale", L"Smallest tree size", L"scene", PAGE_TREES, 2, 0.35, 3, 0.05, 0.75},
-    {L"tree_max_scale", L"Largest tree size", L"scene", PAGE_TREES, 2, 0.35, 4, 0.05, 1.9},
-    {L"tree_snow", L"Tree-top snow coverage", L"scene", PAGE_TREES, 2, 0, 1, 0.01, 0.15},
-    {L"tree_light_count", L"Trees with lights", L"scene", PAGE_TREES, 0, 0, 20, 1, 4},
-    {L"tree_light_interval", L"Light blink interval (seconds)", L"scene", PAGE_TREES, 2, 0.25, 30, 0.25, 1.5},
-    {L"coal_rate", L"Coal emission chance", L"scene", PAGE_GROUND, 2, 0, 1, 0.01, 0.35},
-    {L"glow_power", L"Snow glow", L"scene", PAGE_GROUND, 1, 0, 3, 0.1, 1},
-    {L"ground_trace_seconds", L"Ground trail duration (seconds)", L"scene", PAGE_INTERACTION, 0, 1, 60, 1, 10},
-    {L"mouse_fire_power", L"Fire gust power", L"scene", PAGE_INTERACTION, 1, 0, 3, 0.1, 1},
-    {L"mouse_snow_radius", L"Snow attraction range (cells)", L"scene", PAGE_INTERACTION, 0, 1, 12, 1, 7},
-    {L"mouse_snow_pull", L"Snow pull strength", L"scene", PAGE_INTERACTION, 1, 0.1, 3, 0.1, 1},
-    {L"mouse_snow_limit", L"Maximum held snowflakes", L"scene", PAGE_INTERACTION, 0, 1, 72, 1, 36},
-    {L"tree_shake_power", L"Tree snow shower", L"scene", PAGE_INTERACTION, 1, 0, 3, 0.1, 1}
-};
+static SettingControl s_controls[SETTING_COUNT];
+static SettingsDraft s_draft;
 
 static const WCHAR *s_pages[PAGE_COUNT] = {
     L"Presets", L"Screen", L"Screensaver", L"Size", L"Sky", L"Stars", L"Weather", L"Fire",
@@ -162,6 +116,7 @@ static HWND s_wallpaper_enabled, s_run_at_startup, s_screensaver_enabled;
 static HWND s_start_screensaver, s_screensaver_hint, s_hint;
 static HWND s_mouse_interactions, s_ground_trace_permanent;
 static HWND s_search_edit, s_search_previous, s_search_next, s_search_page_label;
+static HWND s_store_version, s_store_tooltip, s_auto_update;
 static HWND s_search_result_buttons[SEARCH_PAGE_SIZE];
 static HINSTANCE s_instance;
 static const WCHAR *s_ini;
@@ -173,18 +128,19 @@ static BOOL s_startup_enabled, s_screensaver_initial;
 static UINT s_layout_dpi = 96;
 static int s_current_page, s_current_category = -1;
 static int s_selected_preset = -1;
-static int s_saved_size;
-static BOOL s_saved_wallpaper, s_saved_mouse, s_saved_lights, s_saved_trace;
 static BOOL s_clear_search, s_high_contrast, s_sync_value_text;
+static BOOL s_manual_update;
 static HFONT s_fonts[FONT_COUNT];
 static HBRUSH s_background_brush;
 static HICON s_app_icon;
 static const COLORREF s_background_color = RGB(247, 249, 252);
 static const WCHAR s_subtitle[] = L"v" WIDEN_LITERAL(ASCIIWALL_VERSION);
-enum { SEARCH_EXTRA_COUNT = 7 };
-static SearchTarget s_search_targets[ARRAYSIZE(s_controls) + SEARCH_EXTRA_COUNT];
+static const WCHAR s_check_prompt[] = L"Click to check for updates";
+static const WCHAR s_auto_update_label[] = L"Automatically check for updates";
+enum { SEARCH_EXTRA_COUNT = 8 };
+static SearchTarget s_search_targets[SETTING_COUNT + SEARCH_EXTRA_COUNT];
 static int s_search_target_count;
-static int s_search_matches[ARRAYSIZE(s_controls) + SEARCH_EXTRA_COUNT];
+static int s_search_matches[SETTING_COUNT + SEARCH_EXTRA_COUNT];
 static int s_search_match_count, s_search_page;
 
 static int px(int v) { return MulDiv(v, s_layout_dpi, 96); }
@@ -193,61 +149,40 @@ static void clear_preset_selection(void);
 static BOOL create_value_controls(HWND parent, int page);
 static void configure_section_presets(int page);
 static void reload_custom_presets(void);
-static BOOL path_directory(const WCHAR *file, WCHAR *directory);
 static void apply_composition(void);
 
-static double clamp_value(double v, double lo, double hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-}
-
-static int control_steps(const SettingControl *c) {
-    return (int)floor((c->max - c->min) / c->step + 0.5);
-}
-
-static double snap_value(const SettingControl *c, double v) {
-    double n = floor((clamp_value(v, c->min, c->max) - c->min) / c->step + 0.5);
-    return c->min + n * c->step;
-}
-
-static void format_value(const SettingControl *c, double value, WCHAR *out, size_t count) {
-    swprintf(out, count, c->decimals == 0 ? L"%.0f" :
-             (c->decimals == 1 ? L"%.1f" : L"%.2f"), value);
-}
-
-static double read_setting(const SettingControl *c) {
-    WCHAR text[64], *end = NULL;
-    GetPrivateProfileStringW(c->section, c->key, L"", text, ARRAYSIZE(text), s_ini);
-    if (!text[0]) return c->def;
-    double v = wcstod(text, &end);
-    return end && *end == 0 && isfinite(v) ? v : c->def;
-}
-
-static double control_value(const SettingControl *c) {
-    return c->draft;
+static int control_steps(const SettingDefinition *definition) {
+    return (int)floor((definition->max - definition->min) / definition->step + 0.5);
 }
 
 static void update_tree_dependencies(void);
 
-static void set_control_value(SettingControl *c, double value) {
-    value = snap_value(c, value);
-    c->draft = value;
+static void sync_control_value(int index) {
+    SettingControl *c = &s_controls[index];
+    const SettingDefinition *definition = &settings_definitions[index];
+    double value = s_draft.values[index].draft;
     if (!c->value_hwnd) return;
-    int pos = (int)floor((value - c->min) / c->step + 0.5);
+    int pos = (int)floor((value - definition->min) / definition->step + 0.5);
     if (!c->track) {
         SendMessageW(c->value_hwnd, CB_SETCURSEL, pos, 0);
         return;
     }
     SendMessageW(c->track, TBM_SETPOS, TRUE, pos);
     WCHAR text[32];
-    format_value(c, value, text, ARRAYSIZE(text));
+    setting_format(definition, value, text, ARRAYSIZE(text));
     s_sync_value_text = TRUE;
     SetWindowTextW(c->value_hwnd, text);
     s_sync_value_text = FALSE;
 }
 
-static void reset_control_value(SettingControl *c) {
-    set_control_value(c, c->def);
-    c->reset_requested = TRUE;
+static void set_control_value(int index, double value) {
+    s_draft.values[index].draft = setting_snap(&settings_definitions[index], value);
+    sync_control_value(index);
+}
+
+static void reset_control_value(int index) {
+    set_control_value(index, settings_definitions[index].def);
+    s_draft.values[index].reset_requested = TRUE;
 }
 
 static void show_page_hint(const WCHAR *text) {
@@ -262,15 +197,16 @@ static void commit_value_edit(int index) {
     BOOL parsed = end && end != text;
     while (end && iswspace(*end)) end++;
     if (!parsed || *end != 0 || !isfinite(value)) {
-        set_control_value(c, control_value(c));
+        sync_control_value(index);
         show_page_hint(L"Enter a valid number; the previous value was kept.");
         return;
     }
 
-    double previous = c->draft;
-    set_control_value(c, value);
-    if (c->draft != previous && c->page != PAGE_SCREEN) clear_preset_selection();
-    if (!wcscmp(c->key, L"tree_count") || !wcscmp(c->key, L"tree_light_count"))
+    double previous = s_draft.values[index].draft;
+    set_control_value(index, value);
+    const SettingDefinition *definition = &settings_definitions[index];
+    if (s_draft.values[index].draft != previous && definition->page != PAGE_SCREEN) clear_preset_selection();
+    if (!wcscmp(definition->key, L"tree_count") || !wcscmp(definition->key, L"tree_light_count"))
         update_tree_dependencies();
     show_page_hint(s_page_hints[s_current_page]);
     update_draft_status(NULL);
@@ -285,12 +221,6 @@ static LRESULT CALLBACK value_edit_proc(HWND edit, UINT message, WPARAM w, LPARA
     if (message == WM_GETDLGCODE && l && ((MSG *)l)->wParam == VK_RETURN)
         return DefSubclassProc(edit, message, w, l) | DLGC_WANTMESSAGE;
     return DefSubclassProc(edit, message, w, l);
-}
-
-static int find_control(const WCHAR *key) {
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++)
-        if (!wcscmp(s_controls[i].key, key)) return i;
-    return -1;
 }
 
 static int category_for_page(int page) {
@@ -315,25 +245,16 @@ static int category_index_for_page(int page) {
     return index;
 }
 
-static BOOL contains_text_ci(const WCHAR *text, const WCHAR *word, size_t length) {
-    for (const WCHAR *start = text; *start; start++) {
-        size_t i = 0;
-        while (i < length && start[i] && towlower(start[i]) == towlower(word[i])) i++;
-        if (i == length) return TRUE;
-    }
-    return FALSE;
-}
-
 static void update_tree_dependencies(void) {
-    int count_index = find_control(L"tree_count");
-    int lights_index = find_control(L"tree_light_count");
-    double count = control_value(&s_controls[count_index]);
-    double lights = control_value(&s_controls[lights_index]);
-    if (lights > count) set_control_value(&s_controls[lights_index], count);
+    int count_index = setting_index(L"tree_count");
+    int lights_index = setting_index(L"tree_light_count");
+    double count = s_draft.values[count_index].draft;
+    double lights = s_draft.values[lights_index].draft;
+    if (lights > count) set_control_value(lights_index, count);
     BOOL enabled = SendMessageW(s_tree_lights, BM_GETCHECK, 0, 0) == BST_CHECKED && count > 0;
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++) {
-        if (!wcscmp(s_controls[i].key, L"tree_light_count") ||
-            !wcscmp(s_controls[i].key, L"tree_light_interval")) {
+    for (int i = 0; i < SETTING_COUNT; i++) {
+        if (!wcscmp(settings_definitions[i].key, L"tree_light_count") ||
+            !wcscmp(settings_definitions[i].key, L"tree_light_interval")) {
             EnableWindow(s_controls[i].track, enabled);
             EnableWindow(s_controls[i].label_hwnd, enabled);
             EnableWindow(s_controls[i].value_hwnd, enabled);
@@ -342,12 +263,12 @@ static void update_tree_dependencies(void) {
 }
 
 static void update_interaction_dependencies(void) {
-    int trace_index = find_control(L"ground_trace_seconds");
+    int trace_index = setting_index(L"ground_trace_seconds");
     BOOL enabled = SendMessageW(s_mouse_interactions, BM_GETCHECK, 0, 0) == BST_CHECKED;
     BOOL timed = SendMessageW(s_ground_trace_permanent, BM_GETCHECK, 0, 0) != BST_CHECKED;
     EnableWindow(s_ground_trace_permanent, enabled);
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++) {
-        if (s_controls[i].page != PAGE_INTERACTION) continue;
+    for (int i = 0; i < SETTING_COUNT; i++) {
+        if (settings_definitions[i].page != PAGE_INTERACTION) continue;
         BOOL control_enabled = enabled && (i != trace_index || timed);
         EnableWindow(s_controls[i].track, control_enabled);
         EnableWindow(s_controls[i].label_hwnd, control_enabled);
@@ -364,9 +285,9 @@ static void hide_search_controls(void) {
 }
 
 static void show_page_controls(int page) {
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++) {
+    for (int i = 0; i < SETTING_COUNT; i++) {
         if (!s_controls[i].value_hwnd) continue;
-        int cmd = s_controls[i].page == page ? SW_SHOW : SW_HIDE;
+        int cmd = settings_definitions[i].page == page ? SW_SHOW : SW_HIDE;
         ShowWindow(s_controls[i].label_hwnd, cmd);
         if (s_controls[i].track) ShowWindow(s_controls[i].track, cmd);
         ShowWindow(s_controls[i].value_hwnd, cmd);
@@ -375,6 +296,7 @@ static void show_page_controls(int page) {
     ShowWindow(s_fps_defaults, page == PAGE_SCREEN ? SW_SHOW : SW_HIDE);
     ShowWindow(s_wallpaper_enabled, page == PAGE_SCREEN ? SW_SHOW : SW_HIDE);
     ShowWindow(s_run_at_startup, page == PAGE_SCREEN ? SW_SHOW : SW_HIDE);
+    if (s_auto_update) ShowWindow(s_auto_update, page == PAGE_SCREEN ? SW_SHOW : SW_HIDE);
     ShowWindow(s_screensaver_enabled, page == PAGE_SCREENSAVER ? SW_SHOW : SW_HIDE);
     ShowWindow(s_start_screensaver, page == PAGE_SCREENSAVER ? SW_SHOW : SW_HIDE);
     ShowWindow(s_screensaver_hint, page == PAGE_SCREENSAVER ? SW_SHOW : SW_HIDE);
@@ -426,8 +348,11 @@ static void show_page(int page) {
 static void add_search_target(const WCHAR *key, const WCHAR *label, int page,
                               int control_index, int command_id) {
     if (s_search_target_count >= ARRAYSIZE(s_search_targets)) return;
-    s_search_targets[s_search_target_count++] =
-        (SearchTarget){ key, label, page, control_index, command_id };
+    s_search_targets[s_search_target_count++] = (SearchTarget){
+        .key = key, .label = label, .page_label = s_pages[page],
+        .category_label = s_categories[category_for_page(page)],
+        .page = page, .control_index = control_index, .command_id = command_id,
+    };
 }
 
 static void initialize_search_targets(void) {
@@ -444,12 +369,13 @@ static void initialize_search_targets(void) {
         {L"size", L"Scene size preset (Small, Medium, Large)", PAGE_SIZE, ID_SIZE_COMBO}
     };
     s_search_target_count = 0;
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++)
-        add_search_target(s_controls[i].key, s_controls[i].label,
-                          s_controls[i].page, i, 0);
+    for (int i = 0; i < SETTING_COUNT; i++)
+        add_search_target(settings_definitions[i].key, settings_definitions[i].label,
+                          settings_definitions[i].page, i, 0);
     for (int i = 0; i < ARRAYSIZE(extra); i++)
         add_search_target(extra[i].key, extra[i].label, extra[i].page, -1,
                           extra[i].command_id);
+    if (s_auto_update) add_search_target(settings_automatic_updates_key, s_auto_update_label, PAGE_SCREEN, -1, ID_AUTO_UPDATE);
 }
 
 static void render_search_page(void) {
@@ -461,11 +387,10 @@ static void render_search_page(void) {
             continue;
         }
 
-        SearchTarget *target = &s_search_targets[s_search_matches[match]];
-        int category = category_for_page(target->page);
+        const SearchTarget *target = &s_search_targets[s_search_matches[match]];
         WCHAR display[256];
         swprintf(display, ARRAYSIZE(display), L"%ls  -  %ls > %ls",
-                 target->label, s_categories[category], s_pages[target->page]);
+                 target->label, target->category_label, target->page_label);
         SetWindowTextW(s_search_result_buttons[row], display);
         ShowWindow(s_search_result_buttons[row], SW_SHOW);
     }
@@ -485,47 +410,12 @@ static void render_search_page(void) {
     }
 }
 
-static BOOL matches_search(const SearchTarget *target, const WCHAR *query) {
-    int category = category_for_page(target->page);
-    BOOL matched_word = FALSE;
-    while (*query) {
-        while (iswspace(*query)) query++;
-        if (!*query) break;
-        const WCHAR *word = query;
-        while (*query && !iswspace(*query)) query++;
-        size_t length = (size_t)(query - word);
-        if (!contains_text_ci(target->label, word, length) &&
-            !contains_text_ci(target->key, word, length) &&
-            !contains_text_ci(s_pages[target->page], word, length) &&
-            !contains_text_ci(s_categories[category], word, length)) return FALSE;
-        matched_word = TRUE;
-    }
-    return matched_word;
-}
-
 static void update_search_results(void) {
     if (!s_search_edit) return;
     WCHAR query[128];
     GetWindowTextW(s_search_edit, query, ARRAYSIZE(query));
-    s_search_match_count = 0;
+    s_search_match_count = settings_search(s_search_targets, s_search_target_count, query, s_search_matches);
     s_search_page = 0;
-
-    if (query[0]) {
-        for (int i = 0; i < s_search_target_count; i++) {
-            SearchTarget *target = &s_search_targets[i];
-            if (!matches_search(target, query)) continue;
-
-            int insert = s_search_match_count;
-            while (insert > 0 &&
-                   lstrcmpiW(s_search_targets[s_search_matches[insert - 1]].label,
-                             target->label) > 0) {
-                s_search_matches[insert] = s_search_matches[insert - 1];
-                insert--;
-            }
-            s_search_matches[insert] = i;
-            s_search_match_count++;
-        }
-    }
 
     render_search_page();
     if (!query[0])
@@ -566,58 +456,34 @@ static BOOL checked(HWND control) {
     return SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
 }
 
+static SettingsChoices draft_choices(void) {
+    return (SettingsChoices){
+        .size = selected_scene_size(),
+        .lights = checked(s_tree_lights),
+        .wallpaper = checked(s_wallpaper_enabled),
+        .automatic_updates = s_auto_update && checked(s_auto_update),
+        .mouse = checked(s_mouse_interactions),
+        .permanent_trails = checked(s_ground_trace_permanent),
+    };
+}
+
 static void read_settings_draft(void) {
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++) {
-        SettingControl *c = &s_controls[i];
-        c->saved_raw = read_setting(c);
-        set_control_value(c, c->saved_raw);
-    }
-    int size = GetPrivateProfileIntW(L"scene", L"size", 1, s_ini);
-    SendMessageW(s_size_combo, CB_SETCURSEL, size < 1 || size > 3 ? 0 : size - 1, 0);
-    SendMessageW(s_tree_lights, BM_SETCHECK,
-        GetPrivateProfileIntW(L"scene", L"tree_lights", 1, s_ini) ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(s_wallpaper_enabled, BM_SETCHECK,
-        GetPrivateProfileIntW(L"engine", L"enabled", 1, s_ini) ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(s_mouse_interactions, BM_SETCHECK,
-        GetPrivateProfileIntW(L"engine", L"mouse_interactions", 1, s_ini) ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(s_ground_trace_permanent, BM_SETCHECK,
-        GetPrivateProfileIntW(L"scene", L"ground_trace_permanent", 0, s_ini) ? BST_CHECKED : BST_UNCHECKED, 0);
+    SettingsChoices choices = settings_read_draft(s_ini, &s_draft);
+    for (int i = 0; i < SETTING_COUNT; i++) sync_control_value(i);
+    SendMessageW(s_size_combo, CB_SETCURSEL, choices.size - 1, 0);
+    SendMessageW(s_tree_lights, BM_SETCHECK, choices.lights ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(s_wallpaper_enabled, BM_SETCHECK, choices.wallpaper ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (s_auto_update)
+        SendMessageW(s_auto_update, BM_SETCHECK, choices.automatic_updates ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(s_mouse_interactions, BM_SETCHECK, choices.mouse ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(s_ground_trace_permanent, BM_SETCHECK, choices.permanent_trails ? BST_CHECKED : BST_UNCHECKED, 0);
     update_tree_dependencies();
     update_interaction_dependencies();
 }
 
-static void remember_scene(void) {
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++) {
-        s_controls[i].saved = s_controls[i].draft;
-        s_controls[i].reset_requested = FALSE;
-    }
-    s_saved_size = selected_scene_size();
-    s_saved_wallpaper = checked(s_wallpaper_enabled);
-    s_saved_mouse = checked(s_mouse_interactions);
-    s_saved_trace = checked(s_ground_trace_permanent);
-    s_saved_lights = checked(s_tree_lights);
-}
-
-static BOOL control_changed(const SettingControl *c) {
-    if (c->draft != c->saved) return TRUE;
-    if (!c->reset_requested) return FALSE;
-    WCHAR text[32];
-    format_value(c, c->draft, text, ARRAYSIZE(text));
-    return wcstod(text, NULL) != c->saved_raw;
-}
-
-static BOOL ini_changed(void) {
-    if (selected_scene_size() != s_saved_size || checked(s_wallpaper_enabled) != s_saved_wallpaper
-        || checked(s_mouse_interactions) != s_saved_mouse || checked(s_ground_trace_permanent) != s_saved_trace
-        || checked(s_tree_lights) != s_saved_lights) return TRUE;
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++)
-        if (control_changed(&s_controls[i])) return TRUE;
-    return FALSE;
-}
-
 static void update_draft_status(const WCHAR *message) {
     if (!s_status) return;
-    BOOL dirty = ini_changed() || checked(s_run_at_startup) != s_startup_enabled
+    BOOL dirty = settings_draft_changed(&s_draft, draft_choices()) || checked(s_run_at_startup) != s_startup_enabled
         || checked(s_screensaver_enabled) != s_screensaver_initial;
     SetWindowTextW(s_status, message ? message : dirty ? L"Unsaved changes" : L"");
     EnableWindow(s_save, dirty);
@@ -632,48 +498,14 @@ static void clear_preset_selection(void) {
 
 static int random_int(int lo, int hi);
 
-static BOOL write_ini_choice(const WCHAR *path, const WCHAR *section, const WCHAR *key, int value, int previous) {
-    if (value == previous) return TRUE;
-    WCHAR text[12];
-    swprintf(text, ARRAYSIZE(text), L"%d", value);
-    return WritePrivateProfileStringW(section, key, text, path);
-}
-
-static BOOL save_ini(void) {
-    if (!ini_changed()) return TRUE;
-    WCHAR directory[MAX_PATH], temporary[MAX_PATH];
-    if (!path_directory(s_ini, directory) || !GetTempFileNameW(directory, L"awi", 0, temporary))
-        return FALSE;
-    BOOL saved = CopyFileW(s_ini, temporary, FALSE);
-    for (int i = 0; i < ARRAYSIZE(s_controls) && saved; i++) {
-        SettingControl *c = &s_controls[i];
-        if (!control_changed(c)) continue;
-        WCHAR value[32];
-        format_value(c, c->draft, value, ARRAYSIZE(value));
-        saved = WritePrivateProfileStringW(c->section, c->key, value, temporary);
-    }
-    if (saved)
-        saved = write_ini_choice(temporary, L"scene", L"size", selected_scene_size(), s_saved_size)
-            && write_ini_choice(temporary, L"scene", L"tree_lights", checked(s_tree_lights), s_saved_lights)
-            && write_ini_choice(temporary, L"engine", L"enabled", checked(s_wallpaper_enabled), s_saved_wallpaper)
-            && write_ini_choice(temporary, L"engine", L"mouse_interactions", checked(s_mouse_interactions), s_saved_mouse)
-            && write_ini_choice(temporary, L"scene", L"ground_trace_permanent",
-                                checked(s_ground_trace_permanent), s_saved_trace);
-    WritePrivateProfileStringW(NULL, NULL, NULL, temporary);
-    if (saved) saved = MoveFileExW(temporary, s_ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    if (!saved) DeleteFileW(temporary);
-    else WritePrivateProfileStringW(NULL, NULL, NULL, s_ini);
-    return saved;
-}
-
 static void save_settings(void) {
     HWND focus = GetFocus();
     int focused_index = focus ? GetDlgCtrlID(focus) - ID_VALUE_BASE : -1;
-    if (focused_index >= 0 && focused_index < ARRAYSIZE(s_controls) && s_controls[focused_index].track
+    if (focused_index >= 0 && focused_index < SETTING_COUNT && s_controls[focused_index].track
         && focus == s_controls[focused_index].value_hwnd)
         commit_value_edit(focused_index);
     update_tree_dependencies();
-    if (!save_ini()) {
+    if (!settings_save_draft(s_ini, &s_draft, draft_choices())) {
         MessageBoxW(s_window, L"Could not save settings.ini. Your latest changes are still open in Settings.",
                     L"AsciiWall settings", MB_OK | MB_ICONERROR);
         return;
@@ -692,8 +524,10 @@ static void save_settings(void) {
         if (screensaver_saved) s_screensaver_initial = screensaver_enabled;
     }
     if (s_reload) s_reload();
+    BOOL was_auto_update = s_draft.saved_choices.automatic_updates;
     read_settings_draft();
-    remember_scene();
+    settings_remember_draft(&s_draft, draft_choices());
+    if (was_auto_update && !s_draft.saved_choices.automatic_updates && !s_manual_update) store_update_cancel(s_window);
     update_draft_status(startup_saved && screensaver_saved ? L"Saved" : NULL);
     if (!startup_saved || !screensaver_saved) {
         const WCHAR *message = !startup_saved && !screensaver_saved
@@ -706,9 +540,9 @@ static void save_settings(void) {
 }
 
 static void apply_defaults(void) {
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++)
-        if (s_controls[i].page != PAGE_SCREEN)
-            reset_control_value(&s_controls[i]);
+    for (int i = 0; i < SETTING_COUNT; i++)
+        if (settings_definitions[i].page != PAGE_SCREEN)
+            reset_control_value(i);
 
     static const struct {
         double snow_density, snow_speed, fire_power, tree_light_count;
@@ -739,14 +573,14 @@ static void apply_defaults(void) {
         L"mouse_snow_limit", L"tree_shake_power"
     };
     for (int i = 0; i < ARRAYSIZE(keys); i++) {
-        int index = find_control(keys[i]);
-        if (index >= 0) set_control_value(&s_controls[index], values[i]);
+        int index = setting_index(keys[i]);
+        if (index >= 0) set_control_value(index, values[i]);
     }
     int wind_sign = rand() % 2 ? 1 : -1;
     double wind = wind_sign * random_int(presets[preset_index].wind_min_tenths,
                                           presets[preset_index].wind_max_tenths) / 10.0;
-    int wind_index = find_control(L"wind");
-    if (wind_index >= 0) set_control_value(&s_controls[wind_index], wind);
+    int wind_index = setting_index(L"wind");
+    if (wind_index >= 0) set_control_value(wind_index, wind);
 
     SendMessageW(s_tree_lights, BM_SETCHECK, BST_CHECKED, 0);
     SendMessageW(s_ground_trace_permanent, BM_SETCHECK, BST_UNCHECKED, 0);
@@ -756,9 +590,9 @@ static void apply_defaults(void) {
 }
 
 static void apply_fps_defaults(void) {
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++)
-        if (s_controls[i].page == PAGE_SCREEN)
-            reset_control_value(&s_controls[i]);
+    for (int i = 0; i < SETTING_COUNT; i++)
+        if (settings_definitions[i].page == PAGE_SCREEN)
+            reset_control_value(i);
 }
 
 typedef struct { const WCHAR *key; double value; } PresetValue;
@@ -766,8 +600,8 @@ typedef struct { const WCHAR *key; double value; } PresetValue;
 static void apply_values(const PresetValue *values) {
     if (!values) return;
     for (; values->key; values++) {
-        int index = find_control(values->key);
-        if (index >= 0) set_control_value(&s_controls[index], values->value);
+        int index = setting_index(values->key);
+        if (index >= 0) set_control_value(index, values->value);
     }
 }
 
@@ -843,16 +677,16 @@ static void apply_composition(void) {
     apply_values(sizes[selected_scene_size() - 1]);
 }
 
-static BOOL composition_value(const SettingControl *control) {
+static BOOL composition_value(const SettingDefinition *control) {
     return !wcscmp(control->key, L"fire_width") || !wcscmp(control->key, L"tree_count")
         || !wcscmp(control->key, L"tree_min_scale") || !wcscmp(control->key, L"tree_max_scale");
 }
 
 static void reset_page_values(int page, BOOL preserve_composition) {
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++) {
-        SettingControl *control = &s_controls[i];
-        if (control->page == page && !(preserve_composition && composition_value(control)))
-            reset_control_value(control);
+    for (int i = 0; i < SETTING_COUNT; i++) {
+        const SettingDefinition *definition = &settings_definitions[i];
+        if (definition->page == page && !(preserve_composition && composition_value(definition)))
+            reset_control_value(i);
     }
     if (page == PAGE_TREES) SendMessageW(s_tree_lights, BM_SETCHECK, BST_CHECKED, 0);
     if (page == PAGE_INTERACTION) SendMessageW(s_ground_trace_permanent, BM_SETCHECK, BST_UNCHECKED, 0);
@@ -881,29 +715,9 @@ static void apply_scene_preset(int preset) {
 }
 
 static const WCHAR s_preset_extension[] = L".awpreset";
-static const WCHAR s_preset_header[] = L"AsciiWall preset 1";
-
-typedef struct {
-    double values[ARRAYSIZE(s_controls)];
-    BOOL has_value[ARRAYSIZE(s_controls)];
-    int size, lights, permanent;
-    unsigned pages;
-} PresetDraft;
-
-static BOOL path_directory(const WCHAR *file, WCHAR *directory) {
-    if (wcslen(file) >= MAX_PATH) return FALSE;
-    wcscpy(directory, file);
-    WCHAR *separator = wcsrchr(directory, L'\\');
-    if (!separator) return FALSE;
-    // Keep the slash for a file stored at the root of a drive.
-    if (separator == directory + 2 && directory[1] == L':') separator++;
-    *separator = 0;
-    return TRUE;
-}
-
 static BOOL preset_directory(WCHAR *path) {
     static const WCHAR folder[] = L"\\Presets";
-    if (!path_directory(s_ini, path) || wcslen(path) + ARRAYSIZE(folder) > MAX_PATH)
+    if (!settings_file_directory(s_ini, path) || wcslen(path) + ARRAYSIZE(folder) > MAX_PATH)
         return FALSE;
     wcscat(path, folder);
     return TRUE;
@@ -936,74 +750,13 @@ static void reload_custom_presets(void) {
     EnableWindow(s_custom_load, any);
 }
 
-static BOOL parse_preset(const WCHAR *path, PresetDraft *draft) {
-    char bytes[8192];
-    WCHAR contents[ARRAYSIZE(bytes)];
-    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (file == INVALID_HANDLE_VALUE) return FALSE;
-    LARGE_INTEGER size;
-    DWORD length = 0;
-    BOOL read = GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart < sizeof bytes
-        && ReadFile(file, bytes, (DWORD)size.QuadPart, &length, NULL) && length == size.QuadPart;
-    CloseHandle(file);
-    if (!read || memchr(bytes, 0, length)) return FALSE;
-    int wide = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes, length, contents, ARRAYSIZE(contents) - 1);
-    if (!wide) return FALSE;
-    contents[wide] = 0;
-    *draft = (PresetDraft){ .lights = -1, .permanent = -1 };
-    BOOL header = FALSE;
-    for (WCHAR *line = contents; line; ) {
-        WCHAR *next = wcschr(line, L'\n');
-        if (next) *next++ = 0;
-        WCHAR *end = line + wcslen(line);
-        if (end > line && end[-1] == L'\r') end[-1] = 0;
-        if (!header) {
-            if (*line == 0xfeff) line++;
-            if (wcscmp(line, s_preset_header)) return FALSE;
-            header = TRUE;
-        } else if (*line) {
-            WCHAR *value = wcschr(line, L'=');
-            if (!value) return FALSE;
-            *value++ = 0;
-            int index = find_control(line);
-            if (index >= 0) {
-                SettingControl *c = &s_controls[index];
-                WCHAR *tail;
-                double number = wcstod(value, &tail);
-                if (draft->has_value[index] || wcscmp(c->section, L"scene")
-                    || value == tail || *tail || !isfinite(number) || number < c->min || number > c->max
-                    || (c->decimals == 0 && number != floor(number)))
-                    return FALSE;
-                draft->has_value[index] = TRUE;
-                draft->values[index] = number;
-                draft->pages |= 1U << c->page;
-            } else if (!wcscmp(line, L"size")) {
-                if (draft->size || value[0] < L'1' || value[0] > L'3' || value[1]) return FALSE;
-                draft->size = value[0] - L'0';
-                draft->pages |= (1U << PAGE_SIZE) | (1U << PAGE_FIRE) | (1U << PAGE_TREES);
-            } else {
-                int *flag;
-                int page;
-                if (!wcscmp(line, L"tree_lights")) { flag = &draft->lights; page = PAGE_TREES; }
-                else if (!wcscmp(line, L"ground_trace_permanent")) { flag = &draft->permanent; page = PAGE_INTERACTION; }
-                else return FALSE;
-                if (*flag >= 0 || (value[0] != L'0' && value[0] != L'1') || value[1]) return FALSE;
-                *flag = value[0] - L'0';
-                draft->pages |= 1U << page;
-            }
-        }
-        line = next;
-    }
-    return header && draft->pages;
-}
-
 static void apply_preset_draft(const PresetDraft *draft) {
     if (draft->size) {
         SendMessageW(s_size_combo, CB_SETCURSEL, draft->size - 1, 0);
         apply_composition();
     }
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++)
-        if (draft->has_value[i]) set_control_value(&s_controls[i], draft->values[i]);
+    for (int i = 0; i < SETTING_COUNT; i++)
+        if (draft->has_value[i]) set_control_value(i, draft->values[i]);
     if (draft->lights >= 0)
         SendMessageW(s_tree_lights, BM_SETCHECK, draft->lights ? BST_CHECKED : BST_UNCHECKED, 0);
     if (draft->permanent >= 0)
@@ -1016,7 +769,7 @@ static void apply_preset_draft(const PresetDraft *draft) {
 
 static void load_preset_file(const WCHAR *path) {
     PresetDraft draft;
-    if (!parse_preset(path, &draft)) {
+    if (!settings_preset_read(path, &draft)) {
         MessageBoxW(s_window, L"This file is not a valid AsciiWall preset.", L"Open preset", MB_OK | MB_ICONWARNING);
         return;
     }
@@ -1029,31 +782,6 @@ static void load_preset_file(const WCHAR *path) {
     wcscat(message, L"\r\n\r\nUse these values in your draft?");
     if (MessageBoxW(s_window, message, L"Preview preset", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES)
         apply_preset_draft(&draft);
-}
-
-static BOOL write_preset_file(const WCHAR *path) {
-    WCHAR directory[MAX_PATH], temporary[MAX_PATH];
-    if (!path_directory(path, directory) || !GetTempFileNameW(directory, L"awp", 0, temporary))
-        return FALSE;
-    FILE *file = _wfopen(temporary, L"wb");
-    BOOL written = FALSE;
-    if (file) {
-        fprintf(file, "%ls\nsize=%d\ntree_lights=%d\nground_trace_permanent=%d\n",
-                s_preset_header, selected_scene_size(), checked(s_tree_lights), checked(s_ground_trace_permanent));
-        for (int i = 0; i < ARRAYSIZE(s_controls); i++) {
-            SettingControl *c = &s_controls[i];
-            if (wcscmp(c->section, L"scene")) continue;
-            WCHAR value[32];
-            format_value(c, c->draft, value, ARRAYSIZE(value));
-            fprintf(file, "%ls=%ls\n", c->key, value);
-        }
-        written = !ferror(file);
-        written = fclose(file) == 0 && written;
-    }
-    if (written && MoveFileExW(temporary, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        return TRUE;
-    DeleteFileW(temporary);
-    return FALSE;
 }
 
 static void browse_preset_file(BOOL saving) {
@@ -1075,7 +803,7 @@ static void browse_preset_file(BOOL saving) {
     };
     if (saving) {
         if (!GetSaveFileNameW(&dialog)) return;
-        if (!write_preset_file(path)) {
+        if (!settings_preset_write(path, &s_draft, draft_choices())) {
             MessageBoxW(s_window, L"Could not save the preset.", L"Save preset", MB_OK | MB_ICONERROR);
             return;
         }
@@ -1120,14 +848,14 @@ static void randomize_settings(void) {
         {L"coal_rate", 0.1, 0.8}, {L"glow_power", 0.4, 1.8}
     };
     for (int i = 0; i < ARRAYSIZE(ranges); i++) {
-        int index = find_control(ranges[i].key);
+        int index = setting_index(ranges[i].key);
         double v = ranges[i].lo + (double)rand() / RAND_MAX * (ranges[i].hi - ranges[i].lo);
-        set_control_value(&s_controls[index], v);
+        set_control_value(index, v);
     }
-    int tree_count_index = find_control(L"tree_count");
-    int lights_index = find_control(L"tree_light_count");
-    int tree_count = (int)control_value(&s_controls[tree_count_index]);
-    set_control_value(&s_controls[lights_index], random_int(0, min(tree_count, 10)));
+    int tree_count_index = setting_index(L"tree_count");
+    int lights_index = setting_index(L"tree_light_count");
+    int tree_count = (int)s_draft.values[tree_count_index].draft;
+    set_control_value(lights_index, random_int(0, min(tree_count, 10)));
     SendMessageW(s_tree_lights, BM_SETCHECK, rand() % 5 == 0 ? BST_UNCHECKED : BST_CHECKED, 0);
     update_tree_dependencies();
 }
@@ -1137,7 +865,7 @@ typedef struct {
     int x, y, width, height, font;
 } ChildLayout;
 
-static ChildLayout s_children[4 * ARRAYSIZE(s_controls) + 72];
+static ChildLayout s_children[4 * SETTING_COUNT + 72];
 static int s_child_count;
 
 static BOOL create_child(HWND parent, HWND *out, DWORD exstyle, const WCHAR *klass,
@@ -1158,17 +886,18 @@ static BOOL create_accessible_label(HWND parent, HWND *label, const WCHAR *name)
 static BOOL create_value_controls(HWND parent, int page) {
     int first_child = s_child_count;
     HWND previous = s_ground_trace_permanent;
-    for (int i = 0, row = 0; i < ARRAYSIZE(s_controls); i++) {
+    for (int i = 0, row = 0; i < SETTING_COUNT; i++) {
         SettingControl *c = &s_controls[i];
-        if (c->page != page || c->value_hwnd) continue;
+        const SettingDefinition *definition = &settings_definitions[i];
+        if (definition->page != page || c->value_hwnd) continue;
         int start = page == PAGE_TREES ? 208 : page == PAGE_INTERACTION ? 198
             : section_preset_index(page) >= 0 ? 188 : 158;
         int y = start + row++ * 27;
         HWND value_label = NULL;
-        if (!create_child(parent, &c->label_hwnd, 0, L"STATIC", c->label,
+        if (!create_child(parent, &c->label_hwnd, 0, L"STATIC", definition->label,
                           WS_CHILD | SS_LEFT | SS_CENTERIMAGE, 190, y, 242, 25, 0))
             goto failed;
-        if (!wcscmp(c->key, L"moon_phase")) {
+        if (!wcscmp(definition->key, L"moon_phase")) {
             if (!create_child(parent, &c->value_hwnd, 0, WC_COMBOBOXW, L"",
                     WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST, 433, y, 321, 120, ID_VALUE_BASE + i))
                 goto failed;
@@ -1176,20 +905,20 @@ static BOOL create_value_controls(HWND parent, int page) {
             for (int j = 0; j < ARRAYSIZE(phases); j++)
                 if (SendMessageW(c->value_hwnd, CB_ADDSTRING, 0, (LPARAM)phases[j]) < 0) goto failed;
         } else {
-            if (!create_child(parent, &c->track, 0, TRACKBAR_CLASSW, c->label,
+            if (!create_child(parent, &c->track, 0, TRACKBAR_CLASSW, definition->label,
                     WS_CHILD | WS_TABSTOP | TBS_HORZ | TBS_NOTICKS, 433, y, 229, 25, ID_TRACK_BASE + i) ||
-                !create_accessible_label(parent, &value_label, c->label) ||
+                !create_accessible_label(parent, &value_label, definition->label) ||
                 !create_child(parent, &c->value_hwnd, 0, L"EDIT", L"",
                     WS_CHILD | WS_TABSTOP | WS_BORDER | ES_CENTER | ES_AUTOHSCROLL,
                     680, y, 74, 24, ID_VALUE_BASE + i) ||
                 !SetWindowSubclass(c->value_hwnd, value_edit_proc, 1, (DWORD_PTR)i))
                 goto failed;
-            int steps = control_steps(c);
+            int steps = control_steps(definition);
             SendMessageW(c->track, TBM_SETRANGE, TRUE, MAKELONG(0, steps));
             SendMessageW(c->track, TBM_SETPAGESIZE, 0, max(1, steps / 10));
             SendMessageW(c->value_hwnd, EM_SETLIMITTEXT, 31, 0);
         }
-        set_control_value(c, c->draft);
+        sync_control_value(i);
         SetWindowPos(c->label_hwnd, previous, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         if (c->track)
             SetWindowPos(c->track, c->label_hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1203,10 +932,68 @@ static BOOL create_value_controls(HWND parent, int page) {
 failed:
     for (int i = first_child; i < s_child_count; i++) DestroyWindow(s_children[i].window);
     s_child_count = first_child;
-    for (int i = 0; i < ARRAYSIZE(s_controls); i++)
-        if (s_controls[i].page == page)
+    for (int i = 0; i < SETTING_COUNT; i++)
+        if (settings_definitions[i].page == page)
             s_controls[i].label_hwnd = s_controls[i].track = s_controls[i].value_hwnd = NULL;
     return FALSE;
+}
+
+static void build_store_version(HWND h) {
+    if (!store_update_supported() ||
+        !create_child(h, &s_store_version, 0, L"BUTTON",
+                      L"v" WIDEN_LITERAL(ASCIIWALL_VERSION) L". Check for updates",
+                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 167, 15, 103, 34, ID_STORE_CHECK)) return;
+
+    s_store_tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+                                    WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                    CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                    h, NULL, s_instance, NULL);
+    if (s_store_tooltip) {
+        TOOLINFOW tool = { .cbSize = sizeof tool, .uFlags = TTF_IDISHWND | TTF_SUBCLASS,
+                          .hwnd = h, .uId = (UINT_PTR)s_store_version, .lpszText = (WCHAR *)s_check_prompt };
+        SendMessageW(s_store_tooltip, TTM_ADDTOOLW, 0, (LPARAM)&tool);
+    }
+}
+
+static void show_store_update(HWND window, StoreUpdateState result) {
+    if (window != s_window || result == STORE_UPDATE_IDLE || result == STORE_UPDATE_CHECKING) return;
+    BOOL manual = s_manual_update;
+    s_manual_update = FALSE;
+    if (!manual && (!s_draft.saved_choices.automatic_updates || result != STORE_UPDATE_AVAILABLE)) return;
+
+    const TASKDIALOG_BUTTON open_store = { IDYES, L"Open Microsoft Store" };
+    TASKDIALOGCONFIG dialog = {
+        .cbSize = sizeof dialog,
+        .hwndParent = GetLastActivePopup(window),
+        .dwFlags = TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ALLOW_DIALOG_CANCELLATION,
+        .dwCommonButtons = TDCBF_OK_BUTTON,
+        .pszWindowTitle = L"AsciiWall Updates",
+        .pszMainIcon = TD_INFORMATION_ICON,
+    };
+    switch (result) {
+    case STORE_UPDATE_AVAILABLE:
+        dialog.pszMainInstruction = L"An AsciiWall update is available.";
+        dialog.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+        dialog.cButtons = 1;
+        dialog.pButtons = &open_store;
+        dialog.nDefaultButton = IDCLOSE;
+        break;
+    case STORE_UPDATE_CURRENT:
+        dialog.pszMainInstruction = L"AsciiWall is up to date.";
+        break;
+    case STORE_UPDATE_FAILED:
+        dialog.pszMainInstruction = L"AsciiWall couldn't check for updates.";
+        dialog.pszMainIcon = TD_WARNING_ICON;
+        break;
+    default:
+        return;
+    }
+
+    int choice = 0;
+    if (SUCCEEDED(TaskDialogIndirect(&dialog, &choice, NULL, NULL)) && choice == IDYES &&
+        window == s_window && !store_update_open_listing(window))
+        MessageBoxW(window, L"AsciiWall couldn't open Microsoft Store. Search for AsciiWall in the Store app to update.",
+                    L"AsciiWall", MB_OK | MB_ICONERROR);
 }
 
 static BOOL build_controls(HWND h) {
@@ -1221,6 +1008,7 @@ static BOOL build_controls(HWND h) {
         return FALSE;
     SendMessageW(s_search_edit, EM_SETCUEBANNER, TRUE, (LPARAM)L"Search settings (Ctrl+F)");
     SendMessageW(s_search_edit, EM_SETLIMITTEXT, 127, 0);
+    build_store_version(h);
 
     for (int i = 0; i < CATEGORY_COUNT; i++)
         if (!create_child(h, &s_nav[i], 0, L"BUTTON", s_categories[i],
@@ -1303,6 +1091,9 @@ static BOOL build_controls(HWND h) {
             L"Keep ground trails until the scene reloads", check, 190, 370, 564, 30, ID_GROUND_TRACE_PERMANENT))
         return FALSE;
 
+    if (s_store_version && !create_child(h, &s_auto_update, 0, L"BUTTON", s_auto_update_label,
+            check, 190, 342, 400, 30, ID_AUTO_UPDATE)) return FALSE;
+
     SendMessageW(s_run_at_startup, BM_SETCHECK, s_startup_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(s_screensaver_enabled, BM_SETCHECK, s_screensaver_initial ? BST_CHECKED : BST_UNCHECKED, 0);
 
@@ -1320,18 +1111,13 @@ static BOOL build_controls(HWND h) {
 
     read_settings_draft();
     initialize_search_targets();
-    remember_scene();
+    settings_remember_draft(&s_draft, draft_choices());
     show_page(PAGE_PRESETS);
     update_draft_status(NULL);
     return TRUE;
 }
 
 static const DWORD s_window_style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-
-static void fill_color(HDC dc, const RECT *bounds, COLORREF color) {
-    SetDCBrushColor(dc, color);
-    FillRect(dc, bounds, GetStockObject(DC_BRUSH));
-}
 
 static void update_contrast(void) {
     HIGHCONTRASTW contrast = { .cbSize = sizeof contrast };
@@ -1343,106 +1129,35 @@ static HBRUSH background_brush(void) {
     return s_high_contrast ? GetSysColorBrush(COLOR_WINDOW) : s_background_brush;
 }
 
-static COLORREF foreground(void) {
-    return s_high_contrast ? GetSysColor(COLOR_WINDOWTEXT) : RGB(27, 41, 57);
-}
-
-static void draw_label(HDC dc, HFONT font, RECT bounds, const WCHAR *label,
-                       COLORREF color, UINT flags) {
-    SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, color);
-    DrawTextW(dc, label, -1, &bounds, flags | DT_NOPREFIX);
+static SettingsAppearance appearance(void) {
+    return (SettingsAppearance){ s_fonts, s_layout_dpi, s_high_contrast };
 }
 
 static BOOL draw_button(const DRAWITEMSTRUCT *item) {
     if (item->CtlType != ODT_BUTTON) return FALSE;
-    RECT bounds = item->rcItem;
-    HDC dc = item->hDC;
-    int saved = SaveDC(dc);
     int id = item->CtlID;
-    BOOL pressed = (item->itemState & ODS_SELECTED) != 0;
-    BOOL disabled = (item->itemState & ODS_DISABLED) != 0;
+    SettingsButton button;
     if (id >= ID_NAV_BASE && id < ID_NAV_BASE + CATEGORY_COUNT) {
         int category = id - ID_NAV_BASE;
-        BOOL active = category == s_current_category || pressed;
-        COLORREF bg = active ? RGB(46, 63, 83) : RGB(24, 36, 52);
-        COLORREF fg = active ? RGB(255, 248, 238) : RGB(226, 234, 246);
-        if (s_high_contrast) {
-            bg = GetSysColor(active ? COLOR_HIGHLIGHT : COLOR_WINDOW);
-            fg = GetSysColor(active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
-        }
-        fill_color(dc, &bounds, bg);
-        if (active) {
-            RECT marker = { bounds.left, bounds.top + px(8), bounds.left + px(3), bounds.bottom - px(8) };
-            fill_color(dc, &marker, s_high_contrast ? fg : RGB(246, 174, 101));
-        }
-        RECT label = bounds;
-        label.left += px(15);
-        draw_label(dc, s_fonts[FONT_BODY], label, s_categories[category], fg,
-                   DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        button = (SettingsButton){ .kind = SETTINGS_NAVIGATION, .label = s_categories[category],
+            .active = category == s_current_category };
     } else if (id >= ID_PRESET_BASE && id < ID_PRESET_BASE + ARRAYSIZE(s_preset_buttons)) {
-        int choice = id - ID_PRESET_BASE;
-        BOOL active = choice == s_selected_preset || pressed;
-        COLORREF frame = RGB(218, 227, 238), panel = RGB(255, 255, 255);
-        COLORREF name = foreground(), detail = RGB(72, 91, 111);
-        if (active) { frame = RGB(188, 103, 40); panel = RGB(255, 247, 236); }
-        if (s_high_contrast) {
-            frame = GetSysColor(COLOR_WINDOWTEXT);
-            panel = GetSysColor(active ? COLOR_HIGHLIGHT : COLOR_WINDOW);
-            name = detail = GetSysColor(active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
-        }
-        fill_color(dc, &bounds, frame);
-        RECT inside = bounds;
-        InflateRect(&inside, -px(active ? 2 : 1), -px(active ? 2 : 1));
-        fill_color(dc, &inside, panel);
-        if (!s_high_contrast) {
-            static const COLORREF swatches[] = { RGB(61, 43, 54), RGB(30, 49, 77), RGB(41, 64, 84) };
-            static const COLORREF ink[] = { RGB(255, 185, 108), RGB(191, 215, 251), RGB(231, 242, 255) };
-            static const WCHAR *glyphs[] = { L".:*", L"  )", L"* · *" };
-            RECT swatch = { px(14), px(12), px(66), px(54) };
-            fill_color(dc, &swatch, swatches[choice]);
-            draw_label(dc, s_fonts[FONT_HEADER], swatch, glyphs[choice], ink[choice],
-                       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        }
-        RECT title = { px(80), px(9), bounds.right - px(16), px(35) };
-        RECT description = { px(80), px(33), bounds.right - px(16), px(58) };
-        draw_label(dc, s_fonts[FONT_HEADER], title, s_preset_names[choice], name, DT_LEFT | DT_SINGLELINE);
-        draw_label(dc, s_fonts[FONT_BODY], description, s_preset_descriptions[choice], detail,
-                   DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        int preset = id - ID_PRESET_BASE;
+        button = (SettingsButton){ .kind = SETTINGS_PRESET_CARD, .label = s_preset_names[preset],
+            .description = s_preset_descriptions[preset], .preset = preset, .active = preset == s_selected_preset };
+    } else if (id == ID_STORE_CHECK) {
+        button = (SettingsButton){ .kind = SETTINGS_VERSION_LINK, .label = s_subtitle };
     } else if (id == ID_SAVE) {
-        COLORREF bg = disabled ? RGB(227, 232, 239) : pressed ? RGB(112, 52, 24) : RGB(143, 64, 26);
-        COLORREF fg = disabled ? RGB(76, 91, 109) : RGB(255, 255, 255);
-        if (s_high_contrast) {
-            bg = GetSysColor(disabled ? COLOR_BTNFACE : COLOR_HIGHLIGHT);
-            fg = GetSysColor(disabled ? COLOR_GRAYTEXT : COLOR_HIGHLIGHTTEXT);
-        }
-        fill_color(dc, &bounds, bg);
-        draw_label(dc, s_fonts[FONT_BODY], bounds, L"Save", fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        button = (SettingsButton){ .kind = SETTINGS_SAVE_BUTTON };
     } else {
-        RestoreDC(dc, saved);
         return FALSE;
     }
-    if (item->itemState & ODS_FOCUS) {
-        InflateRect(&bounds, -px(4), -px(4));
-        DrawFocusRect(dc, &bounds);
-    }
-    RestoreDC(dc, saved);
-    return TRUE;
+    return settings_draw_button(appearance(), item, button);
 }
 
 static BOOL replace_fonts(void) {
-    static const int heights[] = { 14, 17, 23 };
-    HFONT fonts[FONT_COUNT] = {0};
-    for (int i = 0; i < FONT_COUNT; i++) {
-        fonts[i] = CreateFontW(-px(heights[i]), 0, 0, 0, i == FONT_BODY ? FW_NORMAL : FW_SEMIBOLD,
-            FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-        if (!fonts[i]) {
-            for (int j = 0; j < i; j++) DeleteObject(fonts[j]);
-            return FALSE;
-        }
-    }
+    HFONT fonts[FONT_COUNT];
+    if (!settings_create_fonts(s_layout_dpi, fonts)) return FALSE;
     for (int i = 0; i < s_child_count; i++)
         SendMessageW(s_children[i].window, WM_SETFONT, (WPARAM)fonts[s_children[i].font], FALSE);
     for (int i = 0; i < FONT_COUNT; i++) {
@@ -1515,6 +1230,17 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_DRAWITEM:
         return draw_button((DRAWITEMSTRUCT *)l);
+    case WM_SETCURSOR:
+        if (s_store_version && (HWND)w == s_store_version) {
+            SetCursor(LoadCursorW(NULL, IDC_HAND));
+            return TRUE;
+        }
+        break;
+    case WM_TIMER: {
+        if (w != STORE_UPDATE_TIMER) break;
+        show_store_update(h, store_update_poll(h));
+        return 0;
+    }
     case WM_ERASEBKGND: {
         RECT client;
         GetClientRect(h, &client);
@@ -1526,29 +1252,14 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         HDC dc = BeginPaint(h, &ps);
         RECT client;
         GetClientRect(h, &client);
-        RECT sidebar = { 0, px(62), px(SIDEBAR_WIDTH), client.bottom };
-        RECT header = { 0, 0, client.right, px(62) };
-        RECT footer = { px(SIDEBAR_WIDTH), px(FOOTER_TOP), client.right, px(FOOTER_TOP + 1) };
-        fill_color(dc, &sidebar, s_high_contrast ? GetSysColor(COLOR_WINDOW) : RGB(24, 36, 52));
-        fill_color(dc, &header, s_high_contrast ? GetSysColor(COLOR_WINDOW) : RGB(20, 30, 44));
-        fill_color(dc, &footer, s_high_contrast ? GetSysColor(COLOR_WINDOWTEXT) : RGB(220, 228, 238));
-        if (s_app_icon)
-            DrawIconEx(dc, px(23), px(15), s_app_icon, px(31), px(31), 0, NULL, DI_NORMAL);
-        int saved = SaveDC(dc);
-        RECT title = { px(65), px(14), px(166), px(48) };
-        RECT version = { px(167), px(15), px(270), px(49) };
-        draw_label(dc, s_fonts[FONT_HEADING], title, L"AsciiWall",
-                   s_high_contrast ? foreground() : RGB(250, 244, 235), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        draw_label(dc, s_fonts[FONT_BODY], version, s_subtitle,
-                   s_high_contrast ? foreground() : RGB(205, 216, 228), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RestoreDC(dc, saved);
+        settings_draw_chrome(appearance(), dc, client, s_app_icon, s_store_version ? NULL : s_subtitle);
         EndPaint(h, &ps);
         return 0;
     }
     case WM_CTLCOLORSTATIC:
         SetBkMode((HDC)w, OPAQUE);
         SetBkColor((HDC)w, s_high_contrast ? GetSysColor(COLOR_WINDOW) : s_background_color);
-        SetTextColor((HDC)w, IsWindowEnabled((HWND)l) ? foreground() : GetSysColor(COLOR_GRAYTEXT));
+        SetTextColor((HDC)w, IsWindowEnabled((HWND)l) ? settings_foreground(s_high_contrast) : GetSysColor(COLOR_GRAYTEXT));
         return (LRESULT)background_brush();
     case WM_CTLCOLOREDIT:
         SetBkMode((HDC)w, OPAQUE);
@@ -1559,13 +1270,14 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetBkMode((HDC)w, TRANSPARENT);
         return (LRESULT)background_brush();
     case WM_HSCROLL:
-        for (int i = 0; i < ARRAYSIZE(s_controls); i++) {
+        for (int i = 0; i < SETTING_COUNT; i++) {
             SettingControl *control = &s_controls[i];
             if (l && (HWND)l == control->track) {
                 int position = (int)SendMessageW(control->track, TBM_GETPOS, 0, 0);
-                set_control_value(control, control->min + position * control->step);
-                if (control->page == PAGE_TREES) update_tree_dependencies();
-                if (control->page != PAGE_SCREEN) clear_preset_selection();
+                const SettingDefinition *definition = &settings_definitions[i];
+                set_control_value(i, definition->min + position * definition->step);
+                if (definition->page == PAGE_TREES) update_tree_dependencies();
+                if (definition->page != PAGE_SCREEN) clear_preset_selection();
                 update_draft_status(NULL);
                 break;
             }
@@ -1574,6 +1286,11 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_COMMAND: {
         int id = LOWORD(w), notification = HIWORD(w);
         if (!s_window) return 0;
+        if (id == ID_STORE_CHECK && notification == BN_CLICKED && (HWND)l == s_store_version) {
+            s_manual_update = TRUE;
+            show_store_update(h, store_update_begin(h, TRUE));
+            return 0;
+        }
         if (id == ID_SEARCH_EDIT && notification == EN_CHANGE) {
             if (s_clear_search) return 0;
             if (GetWindowTextLengthW(s_search_edit)) show_search();
@@ -1633,15 +1350,17 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 open_search_target(s_search_matches[match]);
             return 0;
         }
-        if (id >= ID_VALUE_BASE && id < ID_VALUE_BASE + ARRAYSIZE(s_controls)) {
-            SettingControl *control = &s_controls[id - ID_VALUE_BASE];
+        if (id >= ID_VALUE_BASE && id < ID_VALUE_BASE + SETTING_COUNT) {
+            int index = id - ID_VALUE_BASE;
+            SettingControl *control = &s_controls[index];
+            const SettingDefinition *definition = &settings_definitions[index];
             if (!control->track && notification == CBN_SELCHANGE) {
                 int selected = (int)SendMessageW(control->value_hwnd, CB_GETCURSEL, 0, 0);
-                if (selected >= 0) set_control_value(control, control->min + selected * control->step);
+                if (selected >= 0) set_control_value(index, definition->min + selected * definition->step);
                 clear_preset_selection();
                 update_draft_status(NULL);
             }
-            if (control->track && notification == EN_KILLFOCUS) commit_value_edit(id - ID_VALUE_BASE);
+            if (control->track && notification == EN_KILLFOCUS) commit_value_edit(index);
             if (control->track && notification == EN_CHANGE && !s_sync_value_text && GetFocus() == (HWND)l) {
                 EnableWindow(s_save, TRUE);
                 SetWindowTextW(s_status, L"Unsaved changes");
@@ -1695,6 +1414,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             update_interaction_dependencies();
             break;
         case ID_WALLPAPER_ENABLED:
+        case ID_AUTO_UPDATE:
         case ID_RUN_AT_STARTUP:
         case ID_SCREENSAVER_ENABLED:
             break;
@@ -1710,15 +1430,19 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         DestroyWindow(h);
         return 0;
     case WM_DESTROY:
+        store_update_cancel(h);
+        if (s_store_tooltip) DestroyWindow(s_store_tooltip);
         s_window = NULL;
         return 0;
     case WM_NCDESTROY:
         s_window = NULL;
         s_status = NULL;
+        s_store_version = s_store_tooltip = s_auto_update = NULL;
+        s_manual_update = FALSE;
         s_child_count = 0;
         s_current_category = -1;
         s_selected_preset = -1;
-        for (int i = 0; i < ARRAYSIZE(s_controls); i++)
+        for (int i = 0; i < SETTING_COUNT; i++)
             s_controls[i].label_hwnd = s_controls[i].track = s_controls[i].value_hwnd = NULL;
         for (int i = 0; i < FONT_COUNT; i++) {
             if (s_fonts[i]) DeleteObject(s_fonts[i]);
@@ -1782,6 +1506,7 @@ HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(h, SW_SHOWNORMAL);
     UpdateWindow(h);
+    if (s_draft.saved_choices.automatic_updates) store_update_begin(h, FALSE);
     return h;
 }
 
@@ -1793,6 +1518,10 @@ BOOL settings_ui_translate(MSG *message) {
     if (!s_window || (message->hwnd != s_window && !IsChild(s_window, message->hwnd)))
         return FALSE;
     if (message->message == WM_KEYDOWN) {
+        if (message->wParam == VK_RETURN && s_store_version && message->hwnd == s_store_version) {
+            SendMessageW(message->hwnd, BM_CLICK, 0, 0);
+            return TRUE;
+        }
         if (message->wParam == VK_RETURN && GetFocus() == s_search_edit &&
             s_current_category == CATEGORY_SEARCH && s_search_match_count) {
             open_search_target(s_search_matches[s_search_page * SEARCH_PAGE_SIZE]);

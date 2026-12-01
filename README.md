@@ -2,13 +2,19 @@
 
 AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. Its interactive ASCII campfire has falling snow, glowing trees, and a customizable sky. The native app runs offline and pauses the wallpaper when another window covers the desktop.
 
-[**Download for Windows**](https://github.com/Vovanosa/ASCII-wall/releases/latest)
+<a href="https://get.microsoft.com/installer/download/9NH80RSL0XN7?referrer=appbadge">
+  <img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Download AsciiWall from the Microsoft Store">
+</a>
+
+[**Download from GitHub Releases**](https://github.com/Vovanosa/ASCII-wall/releases/latest)
 
 ![AsciiWall's campfire, snowfall, tree shake, and Quiet Night preset](docs/media/campfire-demo.gif)
 
 The images and settings below show the current development build.
 
 ## Install
+
+Use the Microsoft Store badge above for installation and Store-managed updates. GitHub Releases offers two download options.
 
 - Choose **Setup** for Start menu shortcuts and uninstall support.
 - Choose **ZIP** for a portable copy. Extract the whole archive, keep the files together, and open `asciiwall.exe`.

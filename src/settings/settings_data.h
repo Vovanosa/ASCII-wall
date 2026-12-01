@@ -1,0 +1,46 @@
+#ifndef ASCIIWALL_SETTINGS_DATA_H
+#define ASCIIWALL_SETTINGS_DATA_H
+
+#include <windows.h>
+
+enum {
+    PAGE_PRESETS, PAGE_SCREEN, PAGE_SCREENSAVER, PAGE_SIZE, PAGE_SKY, PAGE_STARS, PAGE_WEATHER, PAGE_FIRE,
+    PAGE_TREES, PAGE_GROUND, PAGE_INTERACTION, PAGE_COUNT
+};
+
+enum { SETTING_COUNT = 34 };
+
+typedef struct {
+    const WCHAR *key, *label, *section;
+    int page, decimals;
+    double min, max, step, def;
+} SettingDefinition;
+
+extern const SettingDefinition settings_definitions[];
+extern const WCHAR settings_automatic_updates_key[];
+
+typedef struct {
+    double draft, saved, saved_raw;
+    BOOL reset_requested;
+} SettingValue;
+
+typedef struct {
+    int size;
+    BOOL lights, wallpaper, automatic_updates, mouse, permanent_trails;
+} SettingsChoices;
+
+typedef struct {
+    SettingValue values[SETTING_COUNT];
+    SettingsChoices saved_choices;
+} SettingsDraft;
+
+int setting_index(const WCHAR *key);
+double setting_snap(const SettingDefinition *definition, double value);
+void setting_format(const SettingDefinition *definition, double value, WCHAR *out, size_t count);
+SettingsChoices settings_read_draft(const WCHAR *ini, SettingsDraft *draft);
+void settings_remember_draft(SettingsDraft *draft, SettingsChoices choices);
+BOOL settings_draft_changed(const SettingsDraft *draft, SettingsChoices choices);
+BOOL settings_save_draft(const WCHAR *ini, const SettingsDraft *draft, SettingsChoices choices);
+BOOL settings_file_directory(const WCHAR *file, WCHAR *directory);
+
+#endif

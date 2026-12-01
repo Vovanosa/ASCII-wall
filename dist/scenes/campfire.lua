@@ -257,12 +257,10 @@ local function drawTree(tree, top, t)
   end
 end
 
-function init()
-  W, H = COLS, VIS_ROWS
-  GY = H - max(4, floor(H * 0.12))
+local function read_settings()
   local fireSpeed = clamp(cfg("fire_speed", 1), 0, 5) / 4
   local firePower = clamp(cfg("fire_power", 1), 0, 3)
-  settings = {
+  return {
     starsDensity = clamp(cfg("stars_density", 1), 0, 5),
     starsSpeed = clamp(cfg("stars_speed", 1), 0, 10),
     starsVariety = clamp(cfg("stars_variety", 1), 0, 1),
@@ -300,14 +298,17 @@ function init()
     coalRate = max(0, cfg("coal_rate", 0.35)),
     glowPower = clamp(cfg("glow_power", 1), 0, 3)
   }
-  init_sky()
+end
 
+local function init_fire()
   FW = max(14, min(max(14, W - 2), floor(W * 0.11 * settings.fireWidth)))
   FH = max(10, min(24, floor(H * 0.28 * (0.7 + settings.firePower * 0.30))))
   FX, FY = floor((W - FW) / 2), GY - 1 - FH
   DECAY = max(2, floor(2 * MAXH / (0.9 * FH) + 0.5))
   for i = 0, FW * FH - 1 do heat[i] = 0 end
+end
 
+local function init_stars()
   stars = {}
   local starCount = floor(W * GY / 90 * settings.starsDensity)
   for i = 1, starCount do
@@ -324,12 +325,28 @@ function init()
       twinkle = rand() < 0.55
     }
   end
+end
 
+local function init_snow()
   flakes = {}
   local flakeCount = floor(W * GY / 60 * settings.snowDensity)
   for i = 1, flakeCount do flakes[i] = resetFlake({}, true) end
   baseFlakeCount = #flakes
+end
 
+local function fill_tree_segment(first, last, count)
+  if count <= 0 or last <= first then return end
+  local spacing = count > 1 and (last - first) / (count - 1) or 0
+  for i = 1, count do
+    local center = count == 1 and (first + last) * 0.5 or first + (i - 1) * spacing
+    center = center + (rand() * 2 - 1) * spacing * settings.treeJitter
+    center = floor(clamp(center, first, last))
+    local scale = settings.treeMin + rand() * (settings.treeMax - settings.treeMin)
+    trees[#trees + 1] = makeTree(center, scale)
+  end
+end
+
+local function init_trees()
   trees = {}
   if settings.treeCount > 0 then
     local maxTreeH = floor(6 + settings.treeMax * 5)
@@ -346,19 +363,8 @@ function init()
     if leftLength < 4 then leftCount, rightCount = 0, settings.treeCount end
     if rightLength < 4 then rightCount, leftCount = 0, settings.treeCount end
 
-    local function fillSegment(first, last, count)
-      if count <= 0 or last <= first then return end
-      local spacing = count > 1 and (last - first) / (count - 1) or 0
-      for i = 1, count do
-        local center = count == 1 and (first + last) * 0.5 or first + (i - 1) * spacing
-        center = center + (rand() * 2 - 1) * spacing * settings.treeJitter
-        center = floor(clamp(center, first, last))
-        local scale = settings.treeMin + rand() * (settings.treeMax - settings.treeMin)
-        trees[#trees + 1] = makeTree(center, scale)
-      end
-    end
-    fillSegment(leftFirst, leftLast, leftCount)
-    fillSegment(rightFirst, rightLast, rightCount)
+    fill_tree_segment(leftFirst, leftLast, leftCount)
+    fill_tree_segment(rightFirst, rightLast, rightCount)
   end
   if settings.treeLightsEnabled then
     local lightCount = min(settings.treeLightCount, #trees)
@@ -367,7 +373,9 @@ function init()
       addTreeLights(trees[index])
     end
   end
+end
 
+local function init_ground()
   local cx = FX + FW / 2
   groundCh, groundD = {}, {}
   for y = GY, ROWS - 1 do
@@ -377,6 +385,19 @@ function init()
       groundD[i] = sqrt((x - cx) ^ 2 + (2 * (y - GY + 1)) ^ 2) / (FW * 1.8)
     end
   end
+end
+
+function init()
+  W, H = COLS, VIS_ROWS
+  GY = H - max(4, floor(H * 0.12))
+  settings = read_settings()
+  init_sky()
+  init_fire()
+  init_stars()
+  init_snow()
+  init_trees()
+  init_ground()
+
   sparks, coals = {}, {}
   groundTraces = {}
   previousMouseX, previousMouseY = nil, nil
@@ -583,29 +604,16 @@ local function update_mouse_flakes(input, dt, t)
   end
 end
 
-function update(t, dt, input)
-  input = input or {
-    inside = false, down = false, pressed = false, moved = false,
-    x = 0, y = 0, vx = 0, vy = 0
-  }
-  clear(background)
-
+local function draw_background(t)
   for _, s in ipairs(stars) do
     local b = s.twinkle and sin(t * s.speed * settings.starsSpeed + s.ph) or -1
     local bright = b > 0.72
     put(s.x, s.y, bright and "+" or ".", bright and s.bright or s.color)
   end
   if settings.moonPhase > 0 or settings.cloudCoverage > 0 or settings.shootingStars > 0 then draw_sky(t) end
+end
 
-  update_ground_trace(input, t)
-  update_fire_gust(input, dt)
-  update_tree_snow(dt)
-  for _, tree in ipairs(trees) do
-    local top = GY - tree.h - 2
-    drawTree(tree, top, t)
-  end
-  update_mouse_flakes(input, dt, t)
-
+local function draw_ground(t, dt)
   if settings.fireEnabled then
     glowTimer = glowTimer - dt
     if glowTimer <= 0 then
@@ -633,100 +641,132 @@ function update(t, dt, input)
       end
     end
   end
+end
 
-  if settings.fireEnabled then
-    -- Crossed support logs and a broad base, with the ground kept on row GY.
-    local logY = GY - 1
-    local cx = FX + floor(FW / 2)
-    local rise = max(2, floor(FH * 0.22))
-    local span = max(3, floor(FW * 0.42))
-    for i = 0, span do
-      local y = logY - floor(i * rise / span)
-      local leftX, rightX = cx - span + i, cx + span - i
-      local bark = i % 4 == 0 and "#" or "="
-      put(leftX, y, i % 4 == 0 and "/" or bark, 0x70401f)
-      put(leftX, y - 1, bark, 0x5c3317)
-      put(rightX, y, i % 4 == 0 and "\\" or bark, 0x70401f)
-      put(rightX, y - 1, bark, 0x5c3317)
-    end
-    local baseLeft, baseRight = cx - span - 1, cx + span + 1
-    for x = baseLeft, baseRight do
-      local i = x - baseLeft
-      put(x, logY, i % 5 == 0 and "#" or "=", i % 5 == 0 and 0x80502d or 0x5c3317)
-      if i % 6 == 2 then put(x, logY - 1, ".", 0x9a5428) end
-    end
+local function draw_fire_logs()
+  -- Crossed support logs and a broad base, with the ground kept on row GY.
+  local logY = GY - 1
+  local cx = FX + floor(FW / 2)
+  local rise = max(2, floor(FH * 0.22))
+  local span = max(3, floor(FW * 0.42))
+  for i = 0, span do
+    local y = logY - floor(i * rise / span)
+    local leftX, rightX = cx - span + i, cx + span - i
+    local bark = i % 4 == 0 and "#" or "="
+    put(leftX, y, i % 4 == 0 and "/" or bark, 0x70401f)
+    put(leftX, y - 1, bark, 0x5c3317)
+    put(rightX, y, i % 4 == 0 and "\\" or bark, 0x70401f)
+    put(rightX, y - 1, bark, 0x5c3317)
+  end
+  local baseLeft, baseRight = cx - span - 1, cx + span + 1
+  for x = baseLeft, baseRight do
+    local i = x - baseLeft
+    put(x, logY, i % 5 == 0 and "#" or "=", i % 5 == 0 and 0x80502d or 0x5c3317)
+    if i % 6 == 2 then put(x, logY - 1, ".", 0x9a5428) end
+  end
+end
 
-    fireClock = fireClock + dt * settings.fireSpeed
-    while fireClock >= 1 / 30 do
-      stepFire()
-      fireClock = fireClock - 1 / 30
-    end
-    for y = 0, FH - 1 do
-      local windShift = floor(settings.wind * 0.035 * (FH - 1 - y) + 0.5)
-      local vertical = y / max(1, FH - 1)
-      local halfWidth = FW * 0.5 * (0.15 + 0.85 * vertical ^ 0.78)
-      local center = (FW - 1) * 0.5
-      for x = 0, FW - 1 do
-        local screenX, screenY = FX + x, FY + y
-        local dx, dy = (screenX - fireGust.x) / 5, (screenY - fireGust.y) / 3
-        local influence = exp(-(dx * dx + dy * dy)) * fireGust.strength
-        local warp = 4 * influence
-        local sourceX = clamp(x - floor(fireGust.dx * warp + 0.5), 0, FW - 1)
-        local sourceY = clamp(y - floor(fireGust.dy * warp + 0.5), 0, FH - 1)
-        local h = clamp(floor(heat[sourceY * FW + sourceX] or 0) - floor(influence * 10), 0, MAXH)
-        if h > 3 and abs(x - center) <= halfWidth then
-          local ch = fireCh[h] or " "
-          put(FX + x + windShift, FY + y, ch, fireCol[h] or 0xff8420)
-        end
+local function draw_flames(dt)
+  fireClock = fireClock + dt * settings.fireSpeed
+  while fireClock >= 1 / 30 do
+    stepFire()
+    fireClock = fireClock - 1 / 30
+  end
+  for y = 0, FH - 1 do
+    local windShift = floor(settings.wind * 0.035 * (FH - 1 - y) + 0.5)
+    local vertical = y / max(1, FH - 1)
+    local halfWidth = FW * 0.5 * (0.15 + 0.85 * vertical ^ 0.78)
+    local center = (FW - 1) * 0.5
+    for x = 0, FW - 1 do
+      local screenX, screenY = FX + x, FY + y
+      local dx, dy = (screenX - fireGust.x) / 5, (screenY - fireGust.y) / 3
+      local influence = exp(-(dx * dx + dy * dy)) * fireGust.strength
+      local warp = 4 * influence
+      local sourceX = clamp(x - floor(fireGust.dx * warp + 0.5), 0, FW - 1)
+      local sourceY = clamp(y - floor(fireGust.dy * warp + 0.5), 0, FH - 1)
+      local h = clamp(floor(heat[sourceY * FW + sourceX] or 0) - floor(influence * 10), 0, MAXH)
+      if h > 3 and abs(x - center) <= halfWidth then
+        local ch = fireCh[h] or " "
+        put(FX + x + windShift, FY + y, ch, fireCol[h] or 0xff8420)
       end
     end
+  end
+end
 
-    if rand() < dt * 5 then
-      sparks[#sparks + 1] = {
-        x = FX + FW / 2 + (rand() - 0.5) * FW * 0.4,
-        y = FY + FH * 0.50,
-        vy = -(4 + rand() * 6),
-        life = 1 + rand() * 1.5,
-        ph = rand() * 6.28
+local function update_sparks(t, dt)
+  if rand() < dt * 5 then
+    sparks[#sparks + 1] = {
+      x = FX + FW / 2 + (rand() - 0.5) * FW * 0.4,
+      y = FY + FH * 0.50,
+      vy = -(4 + rand() * 6),
+      life = 1 + rand() * 1.5,
+      ph = rand() * 6.28
+    }
+  end
+  for i = #sparks, 1, -1 do
+    local s = sparks[i]
+    s.life = s.life - dt
+    if s.life <= 0 then
+      sparks[i] = sparks[#sparks]; sparks[#sparks] = nil
+    else
+      s.x = s.x + (sin(t * 4 + s.ph) * 2 + settings.wind * 0.35) * dt
+      s.y = s.y + s.vy * dt
+      put(s.x, s.y, s.life > 0.8 and "'" or ".", s.life > 0.8 and 0xffc04d or 0xa8481a)
+    end
+  end
+end
+
+local function update_coals(dt)
+  coalTimer = coalTimer - dt
+  if coalTimer <= 0 then
+    coalTimer = 1.2 + rand() * 3.8
+    if rand() < clamp(settings.coalRate, 0, 1) then
+      local side = rand() < 0.5 and -1 or 1
+      coals[#coals + 1] = {
+        x = side < 0 and FX + FW * 0.18 or FX + FW * 0.82,
+        y = FY + FH * (0.55 + rand() * 0.25),
+        vx = side * (1.2 + rand() * 2.2) + settings.wind * 0.25,
+        vy = -(0.3 + rand() * 1.0),
+        life = 1.1 + rand() * 1.2
       }
     end
-    for i = #sparks, 1, -1 do
-      local s = sparks[i]
-      s.life = s.life - dt
-      if s.life <= 0 then
-        sparks[i] = sparks[#sparks]; sparks[#sparks] = nil
-      else
-        s.x = s.x + (sin(t * 4 + s.ph) * 2 + settings.wind * 0.35) * dt
-        s.y = s.y + s.vy * dt
-        put(s.x, s.y, s.life > 0.8 and "'" or ".", s.life > 0.8 and 0xffc04d or 0xa8481a)
-      end
+  end
+  for i = #coals, 1, -1 do
+    local c = coals[i]
+    c.life = c.life - dt
+    c.vy = c.vy + dt * 3
+    c.x = c.x + c.vx * dt
+    c.y = c.y + c.vy * dt
+    if c.life <= 0 or c.y >= GY - 1 or c.x < 0 or c.x >= W then
+      coals[i] = coals[#coals]; coals[#coals] = nil
+    else
+      put(c.x, c.y, c.life > 0.8 and "*" or ".", c.life > 0.8 and 0xff7335 or 0x5a1d12)
     end
+  end
+end
 
-    coalTimer = coalTimer - dt
-    if coalTimer <= 0 then
-      coalTimer = 1.2 + rand() * 3.8
-      if rand() < clamp(settings.coalRate, 0, 1) then
-        local side = rand() < 0.5 and -1 or 1
-        coals[#coals + 1] = {
-          x = side < 0 and FX + FW * 0.18 or FX + FW * 0.82,
-          y = FY + FH * (0.55 + rand() * 0.25),
-          vx = side * (1.2 + rand() * 2.2) + settings.wind * 0.25,
-          vy = -(0.3 + rand() * 1.0),
-          life = 1.1 + rand() * 1.2
-        }
-      end
-    end
-    for i = #coals, 1, -1 do
-      local c = coals[i]
-      c.life = c.life - dt
-      c.vy = c.vy + dt * 3
-      c.x = c.x + c.vx * dt
-      c.y = c.y + c.vy * dt
-      if c.life <= 0 or c.y >= GY - 1 or c.x < 0 or c.x >= W then
-        coals[i] = coals[#coals]; coals[#coals] = nil
-      else
-        put(c.x, c.y, c.life > 0.8 and "*" or ".", c.life > 0.8 and 0xff7335 or 0x5a1d12)
-      end
-    end
+function update(t, dt, input)
+  input = input or {
+    inside = false, down = false, pressed = false, moved = false,
+    x = 0, y = 0, vx = 0, vy = 0
+  }
+  clear(background)
+  draw_background(t)
+
+  update_ground_trace(input, t)
+  update_fire_gust(input, dt)
+  update_tree_snow(dt)
+  for _, tree in ipairs(trees) do
+    local top = GY - tree.h - 2
+    drawTree(tree, top, t)
+  end
+  update_mouse_flakes(input, dt, t)
+
+  draw_ground(t, dt)
+  if settings.fireEnabled then
+    draw_fire_logs()
+    draw_flames(dt)
+    update_sparks(t, dt)
+    update_coals(dt)
   end
 end
