@@ -47,12 +47,14 @@ BOOL settings_draw_button(SettingsAppearance theme, const DRAWITEMSTRUCT *item,
     BOOL pressed = (item->itemState & ODS_SELECTED) != 0;
     BOOL disabled = (item->itemState & ODS_DISABLED) != 0;
     if (button.kind == SETTINGS_NAVIGATION) {
-        BOOL active = button.active || pressed;
+        BOOL active = !disabled && (button.active || pressed);
         COLORREF bg = active ? RGB(46, 63, 83) : RGB(24, 36, 52);
         COLORREF fg = active ? RGB(255, 248, 238) : RGB(226, 234, 246);
+        if (disabled) fg = RGB(137, 152, 174);
         if (theme.high_contrast) {
             bg = GetSysColor(active ? COLOR_HIGHLIGHT : COLOR_WINDOW);
             fg = GetSysColor(active ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT);
+            if (disabled) fg = GetSysColor(COLOR_GRAYTEXT);
         }
         fill_color(dc, &bounds, bg);
         if (active) {

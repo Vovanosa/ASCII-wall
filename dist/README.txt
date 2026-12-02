@@ -38,16 +38,43 @@ Save applies your draft. Cancel discards it. Press Ctrl+F to find a setting by n
 Use System > Screen to enable or disable the wallpaper and control Windows startup.
 
 MULTIPLE MONITORS
-Open Monitors to configure your displays. Use Symbol size to choose how large the
+Open Monitors when Windows has multiple active displays. Use Symbol size to choose how large the
 ASCII characters are on each display. Smaller symbols fit more character cells.
 Scene default uses the size set by the scene. The choice applies to the wallpaper
 and is saved separately for each display, even when displays share a scene.
+On a single display, Symbol size is available under System > Screen.
 Use Show wallpaper to enable AsciiWall on each display. Only the primary display
 is enabled by default. Keep Use the same scene on enabled monitors selected for a
 shared look, or turn it off and use Current scene to choose which display the Scene
 and Presets pages edit. Save applies changes across the displays together.
 Windows Duplicate mode shows the same wallpaper on the mirrored screens.
 The screensaver uses the shared scene on the primary display.
+
+DISCOVER
+Open a thumbnail card in the Discover gallery to see its settings. Back returns
+to the gallery. Previous and Next appear when the gallery spans multiple pages.
+Choose Set wallpaper in Tower of Hanoi. It starts immediately and loops by
+solving the puzzle, celebrating, and reversing the moves.
+Rings restarts the puzzle with 3 to 10 rings. The Speed slider adjusts ring
+movement from 50% to 500% in 25% steps and defaults to 100%.
+Fireworks fill the background for ten seconds at every speed.
+Left-drag anywhere on the desktop to orbit or tilt the view. Scroll to rotate
+sideways. You can tilt from directly above the board to directly underneath it.
+Rotation ramps up while you drag or scroll and eases to a stop when you let go.
+Each display has its own view.
+
+Fractal Drawing plots the Sierpinski Triangle, Barnsley Fern, Sierpinski Carpet,
+Heighway Dragon, Koch Snowflake, Fractal Tree, and Vicsek Fractal one dot at a
+time. The default Fractal option, All, cycles through all seven patterns.
+Choose a single pattern to repeat it.
+Speed adjusts the dot rate from 1% to 200% in 1% steps. At 100%, each drawing
+takes about a minute. Changing Speed keeps the dots already drawn.
+Each finished pattern stays on screen for eight seconds before the next drawing.
+
+Set wallpaper uses the saved sharing mode and the current display selected in
+Monitors. Choose Restore regular wallpaper in Discover to switch back immediately.
+Changes to an experience's options apply to every display using that experience.
+Each experience saves its own options in %APPDATA%\AsciiWall\Discover.
 
 SCREENSAVER
 System > Screensaver can select AsciiWall for this Windows account or start it now.

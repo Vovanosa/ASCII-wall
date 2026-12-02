@@ -85,14 +85,16 @@ static void reload_saved_ini(void) {
 }
 
 int wmain(void) {
-    WCHAR name[64], temporary[MAX_PATH];
+    WCHAR name[64], temporary[MAX_PATH], config[MAX_PATH];
     swprintf(name, ARRAYSIZE(name), L"AsciiWallMonitorCheck-%lu", GetCurrentProcessId());
     HDESK original = GetThreadDesktop(GetCurrentThreadId());
     HDESK desktop = CreateDesktopW(name, NULL, NULL, 0, GENERIC_ALL, NULL);
     assert(desktop && SetThreadDesktop(desktop));
     assert(GetTempPathW(ARRAYSIZE(temporary), temporary));
-    assert(GetTempFileNameW(temporary, L"awi", 0, g.ini));
-    assert(GetTempFileNameW(temporary, L"awl", 0, g.scene));
+    assert(GetTempFileNameW(temporary, L"awt", 0, config));
+    assert(DeleteFileW(config) && CreateDirectoryW(config, NULL));
+    assert(join_path(g.ini, ARRAYSIZE(g.ini), config, L"settings.ini"));
+    assert(GetTempFileNameW(config, L"awl", 0, g.scene));
     FILE *source = _wfopen(g.scene, L"wb");
     assert(source);
     fputs("function init() marker = scene_value('marker', 0) end\n"
@@ -147,12 +149,25 @@ int wmain(void) {
     tick();
     assert(primary->renderer.back && portrait->renderer.back);
     assert(portrait->renderer.cell_height > primary->renderer.cell_height);
-    route_mouse_input((POINT){-630, -190}, TRUE, WM_LBUTTONDOWN);
+    route_mouse_input((POINT){-630, -190}, TRUE, WM_LBUTTONDOWN, 0);
     assert(portrait->mouse.frame.inside && portrait->mouse.frame.left_down);
     assert(!primary->mouse.frame.inside);
-    route_mouse_input((POINT){0, 0}, TRUE, WM_MOUSEMOVE);
+    route_mouse_input((POINT){-600, -160}, TRUE, WM_LBUTTONUP, 0);
+    assert(portrait->mouse.frame.released && !portrait->mouse.frame.left_down);
+    assert(portrait->mouse.frame.drag_x > portrait->mouse.frame.press_x);
+    route_mouse_input((POINT){-590, -150}, TRUE, WM_MOUSEMOVE, 0);
+    assert(portrait->mouse.frame.drag_x < portrait->mouse.frame.x);
+    route_mouse_input((POINT){-590, -150}, TRUE, WM_MOUSEWHEEL, WHEEL_DELTA / 2);
+    route_mouse_input((POINT){-590, -150}, TRUE, WM_MOUSEWHEEL, WHEEL_DELTA);
+    route_mouse_input((POINT){-590, -150}, FALSE, WM_MOUSEWHEEL, WHEEL_DELTA);
+    route_mouse_input((POINT){0, 0}, TRUE, WM_MOUSEMOVE, 0);
     assert(!portrait->mouse.frame.inside && !portrait->mouse.frame.left_down);
     assert(primary->mouse.frame.inside && !primary->mouse.frame.left_down && !primary->mouse.frame.moved);
+    assert(portrait->mouse.frame.wheel == 1.5 && primary->mouse.frame.wheel == 0);
+    route_mouse_input((POINT){0, 0}, TRUE, WM_MOUSEWHEEL, -WHEEL_DELTA);
+    assert(primary->mouse.frame.wheel == -1 && portrait->mouse.frame.wheel == 1.5);
+    tick();
+    assert(primary->mouse.frame.wheel == 0 && portrait->mouse.frame.wheel == 0);
     cover = make_window(L"AsciiWallFixture", NULL, fixture[0].work);
     update_coverage();
     assert(primary->covered && !primary->running && !portrait->covered && portrait->running);
@@ -221,7 +236,7 @@ int wmain(void) {
     // Replace the layered shell fixture with a classic WorkerW behind the icon host.
     DestroyWindow(icons);
     HWND worker = make_window(L"WorkerW", NULL, desktop_bounds);
-    HWND icon_host = make_window(L"AsciiWallFixture", NULL, desktop_bounds);
+    HWND icon_host = make_window(L"WorkerW", NULL, desktop_bounds);
     make_window(L"SHELLDLL_DefView", icon_host, (RECT){0, 0, 1, 1});
     close_wall(primary);
     sync_wallpaper();
@@ -236,6 +251,58 @@ int wmain(void) {
     check_reload();
     assert(primary->runtime.lua != primary_lua && primary->next->runtime.lua != portrait_lua);
 
+    portrait = primary->next;
+    primary_lua = primary->runtime.lua;
+    HWND portrait_window = portrait->window;
+    profile.wallpaper_scene = discover_wallpaper_id(0);
+    assert(profile.wallpaper_scene && monitor_profile_write(g.ini, &profile));
+    reload_saved_ini();
+    assert(portrait->wallpaper_scene == profile.wallpaper_scene && portrait->runtime.running && portrait->running);
+    assert(portrait->window == portrait_window && primary->runtime.lua == primary_lua);
+    POINT edge = {portrait->display.work.left, portrait->display.work.bottom - 1};
+    route_mouse_input(edge, TRUE, WM_LBUTTONDOWN, 0);
+    assert(portrait->mouse.frame.inside && portrait->mouse.frame.pressed);
+    edge.x += 8;
+    route_mouse_input(edge, TRUE, WM_LBUTTONUP, 0);
+    assert(portrait->mouse.frame.released && portrait->mouse.frame.drag_x > portrait->mouse.frame.press_x);
+    assert(!primary->mouse.frame.pressed);
+    const SceneInput input = {0};
+    scene_frame(&portrait->runtime, 0.9, 0.9, &input, FALSE);
+    portrait_lua = portrait->runtime.lua;
+    WCHAR discover_dir[MAX_PATH], hanoi_ini[MAX_PATH];
+    assert(join_path(discover_dir, ARRAYSIZE(discover_dir), config, L"Discover"));
+    assert(CreateDirectoryW(discover_dir, NULL));
+    assert(join_path(hanoi_ini, ARRAYSIZE(hanoi_ini), discover_dir, L"hanoi.ini"));
+    assert(WritePrivateProfileStringW(L"options", L"speed", L"500", hanoi_ini));
+    check_reload();
+    double speed;
+    assert(discover_read_value(&portrait->discover_preferences, L"speed", &speed) && speed == 500);
+    assert(portrait->runtime.lua == portrait_lua && portrait->window == portrait_window);
+    assert(primary->runtime.lua == primary_lua);
+
+    profile.wallpaper_scene = discover_wallpaper_id(1);
+    assert(profile.wallpaper_scene && monitor_profile_write(g.ini, &profile));
+    reload_saved_ini();
+    assert(portrait->wallpaper_scene == profile.wallpaper_scene && portrait->runtime.running);
+    assert(portrait->window == portrait_window && primary->runtime.lua == primary_lua);
+    portrait_lua = portrait->runtime.lua;
+    scene_frame(&portrait->runtime, 1, 1, &input, FALSE);
+    assert(discover_save_option(g.ini, 1, 1, 200));
+    check_reload();
+    scene_frame(&portrait->runtime, 2, 1, &input, FALSE);
+    assert(discover_read_value(&portrait->discover_preferences, L"speed", &speed) && speed == 200);
+    assert(portrait->runtime.running && portrait->runtime.lua == portrait_lua && portrait->window == portrait_window);
+    assert(primary->runtime.lua == primary_lua);
+    WCHAR fractals_ini[MAX_PATH];
+    assert(join_path(fractals_ini, ARRAYSIZE(fractals_ini), discover_dir, L"fractals.ini"));
+
+    profile.wallpaper_scene = 0;
+    assert(monitor_profile_write(g.ini, &profile));
+    reload_saved_ini();
+    assert(!portrait->wallpaper_scene && scene_marker(portrait) == 30);
+    assert(primary->runtime.lua == primary_lua);
+    assert(DeleteFileW(hanoi_ini) && DeleteFileW(fractals_ini) && RemoveDirectoryW(discover_dir));
+
     g.enabled = FALSE;
     sync_wallpaper();
     assert(!g.views && !g.running);
@@ -244,8 +311,8 @@ int wmain(void) {
     DestroyWindow(shell_manager);
     DestroyWindow(icon_host);
     DestroyWindow(worker);
-    assert(DeleteFileW(g.ini) && DeleteFileW(g.scene));
+    assert(DeleteFileW(g.ini) && DeleteFileW(g.scene) && RemoveDirectoryW(config));
     assert(SetThreadDesktop(original) && CloseDesktop(desktop));
-    puts("Wallpaper checks passed for selective reloads, both shell layouts, display coverage, and reconnect");
+    puts("Wallpaper checks passed for selective reloads, Discover playback and live speed, display coverage, and reconnect");
     return 0;
 }

@@ -1,11 +1,33 @@
 #define COBJMACROS
 #include <assert.h>
+#include <stdio.h>
 #include <windows.h>
 #include <commctrl.h>
 #include "../src/host/monitors.h"
+#include "../src/discover/discover.h"
 
 static RECT test_work_area;
 static size_t test_display_count;
+static size_t test_discover_count;
+
+static size_t fixture_discover_count(void) {
+    return test_discover_count ? test_discover_count : discover_count();
+}
+
+static const WCHAR *fixture_discover_name(size_t entry) {
+    if (entry < discover_count()) return discover_name(entry);
+    static WCHAR label[48];
+    swprintf(label, ARRAYSIZE(label), L"Experiment %zu", entry + 1);
+    return label;
+}
+
+static const WCHAR *fixture_discover_description(size_t entry) {
+    return entry < discover_count() ? discover_description(entry) : L"Gallery pagination fixture";
+}
+
+static HBITMAP fixture_discover_thumbnail(size_t entry) {
+    return discover_thumbnail(entry % discover_count());
+}
 
 static BOOL test_displays(DesktopDisplays *displays) {
     if (!test_display_count) return desktop_displays_read(displays);
@@ -35,7 +57,15 @@ static HRESULT WINAPI test_store_dialog(const TASKDIALOGCONFIG *dialog, int *cho
 #define TaskDialogIndirect test_store_dialog
 #define GetMonitorInfoW monitor_info
 #define desktop_displays_read test_displays
+#define discover_count fixture_discover_count
+#define discover_name fixture_discover_name
+#define discover_description fixture_discover_description
+#define discover_thumbnail fixture_discover_thumbnail
 #include "../src/settings/settings_ui.c"
+#undef discover_thumbnail
+#undef discover_description
+#undef discover_name
+#undef discover_count
 #undef desktop_displays_read
 #undef GetMonitorInfoW
 #undef TaskDialogIndirect
@@ -688,13 +718,20 @@ int wmain(void) {
     test_display_count = 1;
     write_bytes(ini, "[scene]\nseason=0\nfire_power=1.037\ncustom_scene_value=42\n");
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
-    assert(IsWindowVisible(s_nav[CATEGORY_MONITORS]) && s_monitors.count == 1);
-    SendMessageW(s_nav[CATEGORY_MONITORS], BM_CLICK, 0, 0);
-    assert(IsWindowVisible(s_monitors.symbol_size[0]) && IsWindowEnabled(s_monitors.symbol_size[0]));
+    assert(IsWindowVisible(s_nav[CATEGORY_MONITORS]) && s_monitors.active_count == 1);
+    assert(!IsWindowEnabled(s_nav[CATEGORY_MONITORS]));
+    WCHAR tooltip_text[128];
+    TOOLINFOW monitor_tool = { .cbSize = sizeof monitor_tool, .hwnd = s_window,
+        .uId = ID_NAV_BASE + CATEGORY_MONITORS, .lpszText = tooltip_text };
+    assert(SendMessageW(s_monitors.tooltip, TTM_GETTOOLINFOW, 0, (LPARAM)&monitor_tool));
+    assert(wcsstr(tooltip_text, L"multiple active displays"));
+    show_page(PAGE_SCREEN);
+    assert(IsWindowVisible(s_monitors.single_size) && !IsWindowVisible(s_monitors.symbol_size[0]));
     settings_ui_close();
     test_display_count = 3;
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
-    assert(IsWindowVisible(s_nav[CATEGORY_MONITORS]) && s_monitors.count == 3);
+    assert(IsWindowVisible(s_nav[CATEGORY_MONITORS]) && IsWindowEnabled(s_nav[CATEGORY_MONITORS]));
+    assert(s_monitors.count == 3);
     SendMessageW(s_nav[CATEGORY_MONITORS], BM_CLICK, 0, 0);
     assert(s_current_page == PAGE_MONITORS);
     check_accessible_name(s_monitors.enable[1], L"Show wallpaper on Left display");
@@ -775,7 +812,7 @@ int wmain(void) {
     SettingsDraft shared;
     SettingsChoices choices = settings_read_draft(ini, &shared);
     settings_remember_draft(&shared, choices);
-    assert(settings_save_monitor_drafts(ini, &shared, choices, &new_display, 1, -1));
+    assert(settings_save_monitor_drafts(ini, &shared, choices, &new_display, 1, -1, -1));
     assert(monitor_profiles_read(ini, &monitors));
     assert(!monitor_profile_find(&monitors, L"fixture:left"));
     const MonitorProfile *replacement = monitor_profile_find(&monitors, L"fixture:replacement");
@@ -783,7 +820,181 @@ int wmain(void) {
            replacement->number == new_display.reassign);
     assert(GetPrivateProfileIntW(section, L"season", -1, ini) == SEASON_SUMMER);
     monitor_profiles_free(&monitors);
+    test_display_count = 1;
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
+    assert(!IsWindowEnabled(s_nav[CATEGORY_MONITORS]));
+    show_page(PAGE_SCREEN);
+    int power_fps = setting_index(L"fps");
+    int previous_fps = GetPrivateProfileIntW(L"engine", L"fps", 15, ini);
+    set_control_value(power_fps, previous_fps == 13 ? 14 : 13);
+    update_draft_status(NULL);
+    assert(IsWindowEnabled(s_save));
+    SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_DISCOVER && IsWindowVisible(s_discover.cards[0]));
+    assert(!IsWindowVisible(s_discover.wallpaper) && !IsWindowVisible(s_discover.next));
+    check_accessible_name(s_discover.cards[0], L"Tower of Hanoi");
+    BITMAP preview;
+    assert(GetObjectW(s_discover.thumbnails[0], sizeof preview, &preview) == sizeof preview);
+    assert(preview.bmWidth == DISCOVER_BITMAP_WIDTH && preview.bmHeight == DISCOVER_BITMAP_HEIGHT);
+    MSG discover_enter = { .hwnd = s_discover.cards[0], .message = WM_KEYDOWN, .wParam = VK_RETURN };
+    assert(settings_ui_translate(&discover_enter));
+    assert(s_discover.detail && IsWindowVisible(s_discover.wallpaper) && IsWindowVisible(s_discover.back));
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    assert(!s_discover.detail && IsWindowVisible(s_discover.cards[0]) && !IsWindowVisible(s_discover.wallpaper));
+    SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
+
+    HWND rings = s_discover.sliders[0], speed = s_discover.sliders[1];
+    check_accessible_name(rings, L"Rings");
+    check_accessible_name(speed, L"Speed");
+    assert(IsWindowVisible(speed) && !IsWindowVisible(s_discover.choices[1]));
+    assert(SendMessageW(rings, TBM_GETPOS, 0, 0) == 2);
+    assert(SendMessageW(rings, TBM_GETRANGEMIN, 0, 0) == 0);
+    assert(SendMessageW(rings, TBM_GETRANGEMAX, 0, 0) == 7);
+    assert(SendMessageW(speed, TBM_GETPOS, 0, 0) == 2);
+    assert(SendMessageW(speed, TBM_GETRANGEMIN, 0, 0) == 0);
+    assert(SendMessageW(speed, TBM_GETRANGEMAX, 0, 0) == 18);
+    assert(SendMessageW(speed, TBM_GETLINESIZE, 0, 0) == 1);
+    assert(SendMessageW(speed, TBM_GETPAGESIZE, 0, 0) == 1);
+    WCHAR percent[16];
+    GetWindowTextW(s_discover.values[1], percent, ARRAYSIZE(percent));
+    assert(!wcscmp(percent, L"100%"));
+    SendMessageW(rings, TBM_SETPOS, TRUE, 7);
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)rings);
+    WCHAR discover_dir[MAX_PATH], hanoi_ini[MAX_PATH];
+    assert(swprintf(discover_dir, ARRAYSIZE(discover_dir), L"%ls\\Discover", directory) > 0);
+    assert(swprintf(hanoi_ini, ARRAYSIZE(hanoi_ini), L"%ls\\hanoi.ini", discover_dir) > 0);
+    assert(GetPrivateProfileIntW(L"options", L"rings", 0, hanoi_ini) == 10);
+    SetFocus(speed);
+    SendMessageW(speed, WM_KEYDOWN, VK_RIGHT, 0);
+    SendMessageW(speed, WM_KEYUP, VK_RIGHT, 0);
+    assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 125);
+    SendMessageW(speed, WM_KEYDOWN, VK_HOME, 0);
+    SendMessageW(speed, WM_KEYUP, VK_HOME, 0);
+    assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 50);
+    SendMessageW(speed, TBM_SETPOS, TRUE, 18);
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_THUMBTRACK, 0), (LPARAM)speed);
+    GetWindowTextW(s_discover.values[1], percent, ARRAYSIZE(percent));
+    assert(!wcscmp(percent, L"500%"));
+    assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 50);
+    int reload_before_speed = reloads;
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)speed);
+    assert(reloads == reload_before_speed + 1);
+    assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 500);
+    assert(GetPrivateProfileIntW(L"options", L"rings", 0, ini) == 0);
+
+    int previous_reloads = reloads;
+    SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_DISCOVER && reloads == previous_reloads + 1);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(0));
+    assert(GetPrivateProfileIntW(L"engine", L"fps", 15, ini) == previous_fps && IsWindowEnabled(s_save));
+    assert(IsWindowVisible(s_discover.restore) && !FindWindowW(L"AsciiWall.Discover", NULL));
+    SendMessageW(s_cancel, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(0));
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
+    show_page(PAGE_DISCOVER);
+    SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
+    assert(SendMessageW(s_discover.sliders[0], TBM_GETPOS, 0, 0) == 7);
+    assert(SendMessageW(s_discover.sliders[1], TBM_GETPOS, 0, 0) == 18);
+    SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == 0);
+    assert(!IsWindowVisible(s_discover.restore));
+
+    SetWindowTextW(s_search_edit, L"discover fern");
+    assert(s_current_category == CATEGORY_SEARCH && s_search_match_count == 1);
+    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_DISCOVER && s_discover.detail && s_discover.entry == 1);
+    HWND fractal = s_discover.choices[0];
+    HWND fractal_speed = s_discover.sliders[1];
+    assert(IsWindowVisible(fractal) && !IsWindowVisible(s_discover.sliders[0]));
+    check_accessible_name(fractal, L"Fractal");
+    assert(SendMessageW(fractal, CB_GETCOUNT, 0, 0) == 8);
+    assert(SendMessageW(fractal, CB_GETCURSEL, 0, 0) == 0);
+    assert(SendMessageW(fractal_speed, TBM_GETPOS, 0, 0) == 99);
+    assert(SendMessageW(fractal_speed, TBM_GETRANGEMAX, 0, 0) == 199);
+    WCHAR fractal_name[32], fractals_ini[MAX_PATH];
+    assert(SendMessageW(fractal, CB_GETLBTEXT, 0, (LPARAM)fractal_name) > 0 && !wcscmp(fractal_name, L"All"));
+    assert(SendMessageW(fractal, CB_GETLBTEXT, 2, (LPARAM)fractal_name) > 0 && !wcscmp(fractal_name, L"Barnsley Fern"));
+    const WCHAR *new_patterns[] = {L"Koch Snowflake", L"Fractal Tree", L"Vicsek Fractal"};
+    for (size_t i = 0; i < ARRAYSIZE(new_patterns); i++) {
+        assert(SendMessageW(fractal, CB_GETLBTEXT, 5 + i, (LPARAM)fractal_name) > 0);
+        assert(!wcscmp(fractal_name, new_patterns[i]));
+    }
+    SendMessageW(fractal, CB_SETCURSEL, 2, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
+    assert(swprintf(fractals_ini, ARRAYSIZE(fractals_ini), L"%ls\\fractals.ini", discover_dir) > 0);
+    assert(GetPrivateProfileIntW(L"options", L"fractal", 0, fractals_ini) == 2);
+    assert(s_discover.variant && GetObjectW(s_discover.variant, sizeof preview, &preview) == sizeof preview);
+    SetFocus(fractal_speed);
+    SendMessageW(fractal_speed, WM_KEYDOWN, VK_HOME, 0);
+    SendMessageW(fractal_speed, WM_KEYUP, VK_HOME, 0);
+    assert(GetPrivateProfileIntW(L"options", L"speed", 0, fractals_ini) == 1);
+    SendMessageW(fractal_speed, WM_KEYDOWN, VK_RIGHT, 0);
+    SendMessageW(fractal_speed, WM_KEYUP, VK_RIGHT, 0);
+    assert(GetPrivateProfileIntW(L"options", L"speed", 0, fractals_ini) == 2);
+    SendMessageW(fractal_speed, WM_KEYDOWN, VK_END, 0);
+    SendMessageW(fractal_speed, WM_KEYUP, VK_END, 0);
+    assert(GetPrivateProfileIntW(L"options", L"speed", 0, fractals_ini) == 200);
+    SendMessageW(fractal_speed, TBM_SETPOS, TRUE, 124);
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)fractal_speed);
+    assert(GetPrivateProfileIntW(L"options", L"speed", 0, fractals_ini) == 125);
+    assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 500);
+    SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(1));
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    check_accessible_name(s_discover.cards[1], L"Fractal Drawing");
+    SendMessageW(s_discover.cards[1], BM_CLICK, 0, 0);
+    assert(s_discover.variant && SendMessageW(fractal, CB_GETCURSEL, 0, 0) == 2);
+    assert(SendMessageW(fractal_speed, TBM_GETPOS, 0, 0) == 124);
+    SendMessageW(fractal, CB_SETCURSEL, 7, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
+    assert(GetPrivateProfileIntW(L"options", L"fractal", 0, fractals_ini) == 7 && s_discover.variant);
+    SendMessageW(fractal, CB_SETCURSEL, 0, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
+    assert(GetPrivateProfileIntW(L"options", L"fractal", -1, fractals_ini) == 0 && !s_discover.variant);
+    SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == 0);
+    assert(WritePrivateProfileStringW(L"options", L"speed", L"500", fractals_ini));
+    DiscoverPreferences old_fractal_preferences;
+    discover_read_preferences(&old_fractal_preferences, 1, ini);
+    assert(old_fractal_preferences.values[0] == 0 && old_fractal_preferences.values[1] == 100);
+
+    test_display_count = 3;
+    SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
+    assert(IsWindowEnabled(s_nav[CATEGORY_MONITORS]));
+    show_page(PAGE_MONITORS);
+    SendMessageW(s_monitors.share_button, BM_CLICK, 0, 0);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    SendMessageW(s_monitors.current[1], BM_CLICK, 0, 0);
+    show_page(PAGE_DISCOVER);
+    SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
+    SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
+    assert(monitor_profiles_read(ini, &monitors) && !monitors.shared && !monitors.wallpaper_scene);
+    left = monitor_profile_find(&monitors, L"fixture:left");
+    laptop = monitor_profile_find(&monitors, L"fixture:laptop");
+    assert(left && left->wallpaper_scene == discover_wallpaper_id(0) && left->enabled == 1);
+    assert(laptop && !laptop->wallpaper_scene);
+    monitor_profiles_free(&monitors);
+    settings_ui_close();
+    test_discover_count = 8;
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
+    show_page(PAGE_DISCOVER);
+    assert(IsWindowVisible(s_discover.next) && IsWindowEnabled(s_discover.next));
+    assert(!IsWindowEnabled(s_discover.previous));
+    SendMessageW(s_discover.next, BM_CLICK, 0, 0);
+    check_accessible_name(s_discover.cards[0], L"Experiment 4");
+    SendMessageW(s_discover.next, BM_CLICK, 0, 0);
+    assert(s_discover.page == 2 && !IsWindowEnabled(s_discover.next) && !IsWindowVisible(s_discover.cards[2]));
+    check_accessible_name(s_discover.cards[1], L"Experiment 8");
+    SendMessageW(s_discover.cards[1], BM_CLICK, 0, 0);
+    assert(s_discover.detail && s_discover.entry == 7 && !IsWindowVisible(s_discover.next));
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    assert(!s_discover.detail && s_discover.page == 2 && IsWindowVisible(s_discover.cards[1]));
+    SendMessageW(s_discover.previous, BM_CLICK, 0, 0);
+    assert(s_discover.page == 1 && IsWindowVisible(s_discover.cards[2]));
+    settings_ui_close();
+    test_discover_count = 0;
     test_display_count = 0;
+    assert(DeleteFileW(hanoi_ini) && DeleteFileW(fractals_ini) && RemoveDirectoryW(discover_dir));
     WCHAR weather_cache[MAX_PATH];
     assert(swprintf(weather_cache, ARRAYSIZE(weather_cache), L"%ls\\weather.cache", directory) > 0);
     assert(DeleteFileW(weather_cache));
@@ -791,6 +1002,6 @@ int wmain(void) {
     assert(DeleteFileW(profile));
     assert(DeleteFileW(invalid));
     assert(RemoveDirectoryW(directory));
-    puts("Native settings, monitor selection and reconnect, presets, search, atomic save, and cancel passed");
+    puts("Native settings, monitor selection, presets, Discover gallery and wallpaper, search, save, and cancel passed");
     return 0;
 }

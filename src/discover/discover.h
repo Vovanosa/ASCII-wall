@@ -1,0 +1,34 @@
+#ifndef ASCIIWALL_DISCOVER_H
+#define ASCIIWALL_DISCOVER_H
+
+#include "../host/scene_runtime.h"
+
+enum { DISCOVER_THUMB_WIDTH = 320, DISCOVER_THUMB_HEIGHT = 184, DISCOVER_MAX_OPTIONS = 8 };
+enum { DISCOVER_BITMAP_WIDTH = 3 * DISCOVER_THUMB_WIDTH, DISCOVER_BITMAP_HEIGHT = 3 * DISCOVER_THUMB_HEIGHT };
+
+typedef struct {
+    size_t entry;
+    int values[DISCOVER_MAX_OPTIONS];
+} DiscoverPreferences;
+
+typedef struct {
+    const WCHAR *key, *label;
+    int min, max, step, default_value;
+    BOOL percent, slider;
+    const WCHAR *const *choices;
+} DiscoverOption;
+
+size_t discover_count(void);
+const WCHAR *discover_name(size_t entry);
+const WCHAR *discover_description(size_t entry);
+unsigned discover_wallpaper_id(size_t entry);
+size_t discover_wallpaper_entry(unsigned id);
+const DiscoverOption *discover_options(size_t entry, size_t *count);
+void discover_read_preferences(DiscoverPreferences *preferences, size_t entry, const WCHAR *settings_ini);
+BOOL discover_save_option(const WCHAR *settings_ini, size_t entry, size_t option, int value);
+BOOL discover_read_value(void *context, const WCHAR *key, double *value);
+BOOL discover_load(SceneRuntime *scene, size_t entry, RenderTarget target);
+HBITMAP discover_thumbnail(size_t entry);
+HBITMAP discover_variant_thumbnail(const DiscoverPreferences *preferences);
+
+#endif

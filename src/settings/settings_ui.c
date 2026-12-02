@@ -28,6 +28,7 @@
 #include "settings_search.h"
 #include "store_update.h"
 #include "live_weather_page.h"
+#include "../discover/discover.h"
 
 #ifndef ASCIIWALL_VERSION
 #define ASCIIWALL_VERSION "dev"
@@ -48,6 +49,16 @@
 #define ID_MONITOR_ENABLE 510
 #define ID_MONITOR_CURRENT 520
 #define ID_MONITOR_SYMBOL_SIZE 530
+#define ID_MONITOR_WALLPAPER 540
+#define ID_SINGLE_SYMBOL_SIZE 541
+#define ID_DISCOVER_IMAGE 551
+#define ID_DISCOVER_BACK 552
+#define ID_DISCOVER_WALLPAPER 553
+#define ID_DISCOVER_RESTORE 554
+#define ID_DISCOVER_PREVIOUS 555
+#define ID_DISCOVER_NEXT 556
+#define ID_DISCOVER_OPTION 560
+#define ID_DISCOVER_CARD 570
 #define MONITOR_ROWS 4
 #define MONITOR_REFRESH_TIMER 3
 #define MONITOR_IDENTIFY_TIMER 4
@@ -90,8 +101,9 @@
 #define SETTINGS_WIDTH 780
 #define SETTINGS_HEIGHT 462
 #define SEARCH_PAGE_SIZE 7
+#define DISCOVER_PAGE_SIZE 3
 
-enum { CATEGORY_PRESETS, CATEGORY_SCENE, CATEGORY_INTERACTION, CATEGORY_GENERAL, CATEGORY_MONITORS,
+enum { CATEGORY_PRESETS, CATEGORY_SCENE, CATEGORY_INTERACTION, CATEGORY_GENERAL, CATEGORY_MONITORS, CATEGORY_DISCOVER,
        CATEGORY_COUNT, CATEGORY_SEARCH = CATEGORY_COUNT };
 
 typedef struct {
@@ -104,10 +116,10 @@ static SettingsDraft s_draft;
 
 static const WCHAR *s_pages[PAGE_COUNT] = {
     L"Presets", L"Screen", L"Screensaver", L"Season and Weather", L"Live Conditions", L"Size", L"Sky", L"Stars", L"Precipitation", L"Fire",
-    L"Trees and Lights", L"Ground and Effects", L"Interaction", L"Monitors"
+    L"Trees and Lights", L"Ground and Effects", L"Interaction", L"Monitors", L"Discover"
 };
 static const WCHAR *s_categories[CATEGORY_COUNT] = {
-    L"Presets", L"Scene", L"Interaction", L"System", L"Monitors"
+    L"Presets", L"Scene", L"Interaction", L"System", L"Monitors", L"Discover"
 };
 static const WCHAR *s_page_hints[PAGE_COUNT] = {
     L"Choose a look, then save to change your wallpaper.",
@@ -123,7 +135,8 @@ static const WCHAR *s_page_hints[PAGE_COUNT] = {
     L"Set tree spacing, size, and snow coverage. Turn on lights to edit their settings.",
     L"Control embers and ground glow. Type values or drag sliders; values are clamped.",
     L"Hold left mouse to gather snow; click snowy trees to shake them. Tune effects below.",
-    L"Choose a scene and symbol size for each display. Smaller symbols fit more detail."
+    L"Choose a scene and symbol size for each display. Smaller symbols fit more detail.",
+    L"Explore animated puzzles and experiments."
 };
 enum { PRESET_CLASSIC, PRESET_QUIET_NIGHT, PRESET_SNOWSTORM, PRESET_WINTER_SUNSET,
        PRESET_SPRING_SHOWER, PRESET_SPRING_AFTERNOON, PRESET_SUMMER_DAY, PRESET_SUMMER_RAIN,
@@ -142,15 +155,19 @@ typedef struct {
     MonitorSettingsDraft edit;
     BOOL connected, initialized, saved_enabled;
     int saved_symbol_size;
+    unsigned saved_wallpaper;
 } MonitorRow;
 
 static struct {
     MonitorRow *rows;
-    size_t count, selected, editing, page;
+    size_t count, active_count, selected, editing, page;
     SettingsDraft shared;
     SettingsChoices shared_choices;
     BOOL share, saved_share, available, choosing_assignment;
     HWND share_button, previous, next, page_label, reassign, identify;
+    HWND wallpaper_label, wallpaper;
+    HWND tooltip, single_size_label, single_size;
+    unsigned shared_wallpaper, saved_shared_wallpaper;
     HWND *identifiers;
     size_t identifier_count;
     HWND label[MONITOR_ROWS], enable[MONITOR_ROWS], current[MONITOR_ROWS];
@@ -158,6 +175,17 @@ static struct {
     IAccPropServices *accessibility;
     BOOL initialized_com;
 } s_monitors;
+
+static struct {
+    HWND cards[DISCOVER_PAGE_SIZE], previous, next, page_number;
+    HWND image, title, description, back, wallpaper, restore, target;
+    HWND labels[DISCOVER_MAX_OPTIONS], sliders[DISCOVER_MAX_OPTIONS];
+    HWND choices[DISCOVER_MAX_OPTIONS], values[DISCOVER_MAX_OPTIONS];
+    HBITMAP thumbnails[DISCOVER_PAGE_SIZE], variant;
+    size_t entry, page, cached_page;
+    DiscoverPreferences preferences;
+    BOOL detail, page_cached;
+} s_discover;
 
 static HWND s_custom_presets, s_custom_load, s_custom_open, s_custom_save;
 static HWND s_nav[CATEGORY_COUNT], s_preset_buttons[PRESET_COUNT];
@@ -187,7 +215,7 @@ static const COLORREF s_background_color = RGB(247, 249, 252);
 static const WCHAR s_subtitle[] = L"v" WIDEN_LITERAL(ASCIIWALL_VERSION);
 static const WCHAR s_check_prompt[] = L"Click to check for updates";
 static const WCHAR s_auto_update_label[] = L"Automatically check for updates";
-enum { SEARCH_EXTRA_COUNT = 11 };
+enum { SEARCH_EXTRA_COUNT = 13 };
 static SearchTarget s_search_targets[SETTING_COUNT + SEARCH_EXTRA_COUNT];
 static int s_search_target_count;
 static int s_search_matches[SETTING_COUNT + SEARCH_EXTRA_COUNT];
@@ -417,12 +445,14 @@ static LRESULT CALLBACK value_edit_proc(HWND edit, UINT message, WPARAM w, LPARA
 static int category_for_page(int page) {
     if (page == PAGE_PRESETS) return CATEGORY_PRESETS;
     if (page == PAGE_MONITORS) return CATEGORY_MONITORS;
+    if (page == PAGE_DISCOVER) return CATEGORY_DISCOVER;
     if (page == PAGE_SCREEN || page == PAGE_SCREENSAVER) return CATEGORY_GENERAL;
     if (page >= PAGE_LOOK && page <= PAGE_GROUND) return CATEGORY_SCENE;
     return CATEGORY_INTERACTION;
 }
 
 static BOOL page_available(int page) {
+    if (page == PAGE_MONITORS) return s_monitors.available;
     return page != PAGE_STARS || draft_value(L"time_of_day") == TIME_NIGHT;
 }
 
@@ -530,6 +560,179 @@ static void poll_live_page(void) {
     if (s_current_page == PAGE_LIVE && s_current_category != CATEGORY_SEARCH) update_live_page();
 }
 
+static void show_discover_slider_value(size_t index, const DiscoverOption *option, int value) {
+    WCHAR text[16];
+    swprintf(text, ARRAYSIZE(text), option->percent ? L"%d%%" : L"%d", value);
+    SetWindowTextW(s_discover.values[index], text);
+}
+
+static void show_discover_option_value(size_t index, const DiscoverOption *option, int value) {
+    int position = (value - option->min) / option->step;
+    if (option->slider) {
+        SendMessageW(s_discover.sliders[index], TBM_SETPOS, TRUE, position);
+        show_discover_slider_value(index, option, value);
+    } else {
+        SendMessageW(s_discover.choices[index], CB_SETCURSEL, position, 0);
+    }
+}
+
+static void configure_discover_options(void) {
+    discover_read_preferences(&s_discover.preferences, s_discover.entry, s_ini);
+    size_t count;
+    const DiscoverOption *options = discover_options(s_discover.entry, &count);
+    for (size_t i = 0; i < count; i++) {
+        const DiscoverOption *option = &options[i];
+        SetWindowTextW(s_discover.labels[i], option->label);
+        if (option->slider) {
+            HWND slider = s_discover.sliders[i];
+            SetWindowTextW(slider, option->label);
+            int steps = (option->max - option->min) / option->step;
+            SendMessageW(slider, TBM_SETRANGE, TRUE, MAKELONG(0, steps));
+            SendMessageW(slider, TBM_SETTICFREQ, max(1, steps / 10), 0);
+            SendMessageW(slider, TBM_SETLINESIZE, 0, 1);
+            SendMessageW(slider, TBM_SETPAGESIZE, 0, 1);
+        } else {
+            HWND choice = s_discover.choices[i];
+            SetWindowTextW(choice, option->label);
+            SendMessageW(choice, CB_RESETCONTENT, 0, 0);
+            for (int value = option->min; value <= option->max; value += option->step) {
+                if (option->choices) {
+                    size_t position = (value - option->min) / option->step;
+                    SendMessageW(choice, CB_ADDSTRING, 0, (LPARAM)option->choices[position]);
+                    continue;
+                }
+                WCHAR text[16];
+                swprintf(text, ARRAYSIZE(text), option->percent ? L"%d%%" : L"%d", value);
+                SendMessageW(choice, CB_ADDSTRING, 0, (LPARAM)text);
+            }
+        }
+        show_discover_option_value(i, option, s_discover.preferences.values[i]);
+    }
+}
+
+static size_t discover_page_count(void) {
+    return (discover_count() + DISCOVER_PAGE_SIZE - 1) / DISCOVER_PAGE_SIZE;
+}
+
+static void release_discover_variant(void) {
+    if (s_discover.variant) DeleteObject(s_discover.variant);
+    s_discover.variant = NULL;
+}
+
+static void refresh_discover_variant(void) {
+    release_discover_variant();
+    size_t count;
+    const DiscoverOption *options = discover_options(s_discover.entry, &count);
+    for (size_t i = 0; i < count; i++) {
+        if (options[i].choices && s_discover.preferences.values[i] != options[i].default_value) {
+            s_discover.variant = discover_variant_thumbnail(&s_discover.preferences);
+            break;
+        }
+    }
+    InvalidateRect(s_discover.image, NULL, FALSE);
+}
+
+static void release_discover_thumbnails(void) {
+    for (size_t i = 0; i < DISCOVER_PAGE_SIZE; i++) {
+        if (s_discover.thumbnails[i]) DeleteObject(s_discover.thumbnails[i]);
+        s_discover.thumbnails[i] = NULL;
+    }
+    s_discover.page_cached = FALSE;
+}
+
+static void cache_discover_page(void) {
+    if (s_discover.page_cached && s_discover.cached_page == s_discover.page) return;
+    release_discover_thumbnails();
+    size_t first = s_discover.page * DISCOVER_PAGE_SIZE;
+    for (size_t i = 0; i < DISCOVER_PAGE_SIZE; i++) {
+        size_t entry = first + i;
+        if (entry >= discover_count()) break;
+        s_discover.thumbnails[i] = discover_thumbnail(entry);
+    }
+    s_discover.cached_page = s_discover.page;
+    s_discover.page_cached = TRUE;
+}
+
+static void show_discover_controls(BOOL visible) {
+    BOOL gallery = visible && !s_discover.detail;
+    BOOL detail = visible && s_discover.detail;
+    if (visible) cache_discover_page();
+    size_t first = s_discover.page * DISCOVER_PAGE_SIZE;
+    for (size_t i = 0; i < DISCOVER_PAGE_SIZE; i++) {
+        HWND card = s_discover.cards[i];
+        size_t entry = first + i;
+        BOOL present = gallery && entry < discover_count();
+        if (present) {
+            SetWindowTextW(card, discover_name(entry));
+            InvalidateRect(card, NULL, FALSE);
+        }
+        ShowWindow(card, present ? SW_SHOW : SW_HIDE);
+    }
+    size_t pages = discover_page_count();
+    int pagination = gallery && pages > 1 ? SW_SHOW : SW_HIDE;
+    ShowWindow(s_discover.previous, pagination);
+    ShowWindow(s_discover.next, pagination);
+    ShowWindow(s_discover.page_number, pagination);
+    EnableWindow(s_discover.previous, s_discover.page > 0);
+    EnableWindow(s_discover.next, s_discover.page + 1 < pages);
+    if (pagination == SW_SHOW) {
+        WCHAR label[56];
+        swprintf(label, ARRAYSIZE(label), L"Page %zu of %zu", s_discover.page + 1, pages);
+        SetWindowTextW(s_discover.page_number, label);
+    }
+    int show = detail ? SW_SHOW : SW_HIDE;
+    ShowWindow(s_discover.image, show);
+    ShowWindow(s_discover.title, show);
+    ShowWindow(s_discover.description, show);
+    ShowWindow(s_discover.back, show);
+    size_t count;
+    const DiscoverOption *options = discover_options(s_discover.entry, &count);
+    for (size_t i = 0; i < DISCOVER_MAX_OPTIONS; i++) {
+        BOOL option_visible = detail && i < count;
+        BOOL slider = option_visible && options[i].slider;
+        ShowWindow(s_discover.labels[i], option_visible ? SW_SHOW : SW_HIDE);
+        ShowWindow(s_discover.sliders[i], slider ? SW_SHOW : SW_HIDE);
+        ShowWindow(s_discover.values[i], slider ? SW_SHOW : SW_HIDE);
+        ShowWindow(s_discover.choices[i], option_visible && !slider ? SW_SHOW : SW_HIDE);
+    }
+    BOOL has_target = s_monitors.selected < s_monitors.active_count;
+    BOOL can_set = detail && has_target && discover_wallpaper_id(s_discover.entry);
+    ShowWindow(s_discover.wallpaper, can_set ? SW_SHOW : SW_HIDE);
+    ShowWindow(s_discover.target, can_set ? SW_SHOW : SW_HIDE);
+    if (can_set) {
+        const MonitorRow *row = &s_monitors.rows[s_monitors.selected];
+        WCHAR label[180];
+        if (s_monitors.saved_share && s_monitors.active_count > 1)
+            wcscpy(label, L"Wallpaper on all enabled displays");
+        else swprintf(label, ARRAYSIZE(label), L"Wallpaper on %ls", row->display.name);
+        SetWindowTextW(s_discover.target, label);
+        BOOL assigned = s_monitors.saved_share ? s_monitors.saved_shared_wallpaper != 0 : row->saved_wallpaper != 0;
+        ShowWindow(s_discover.restore, assigned ? SW_SHOW : SW_HIDE);
+    } else {
+        ShowWindow(s_discover.restore, SW_HIDE);
+    }
+}
+
+static void open_discover_entry(size_t entry) {
+    if (entry >= discover_count()) return;
+    s_discover.entry = entry;
+    s_discover.page = entry / DISCOVER_PAGE_SIZE;
+    s_discover.detail = TRUE;
+    SetWindowTextW(s_discover.title, discover_name(entry));
+    SetWindowTextW(s_discover.description, discover_description(entry));
+    configure_discover_options();
+    show_discover_controls(TRUE);
+    refresh_discover_variant();
+    SetFocus(s_discover.back);
+}
+
+static void back_to_discover_gallery(void) {
+    s_discover.detail = FALSE;
+    release_discover_variant();
+    show_discover_controls(TRUE);
+    SetFocus(s_discover.cards[s_discover.entry % DISCOVER_PAGE_SIZE]);
+}
+
 static void show_page_controls(int page) {
     if (page >= 0) layout_page_controls(page);
     for (int i = 0; i < SETTING_COUNT; i++) {
@@ -544,6 +747,13 @@ static void show_page_controls(int page) {
     ShowWindow(s_wallpaper_enabled, page == PAGE_SCREEN ? SW_SHOW : SW_HIDE);
     ShowWindow(s_run_at_startup, page == PAGE_SCREEN ? SW_SHOW : SW_HIDE);
     if (s_auto_update) ShowWindow(s_auto_update, page == PAGE_SCREEN ? SW_SHOW : SW_HIDE);
+    int single = page == PAGE_SCREEN && s_monitors.active_count == 1 ? SW_SHOW : SW_HIDE;
+    ShowWindow(s_monitors.single_size_label, single);
+    ShowWindow(s_monitors.single_size, single);
+    if (single == SW_SHOW) {
+        int size = s_monitors.rows[0].edit.profile.symbol_size;
+        SendMessageW(s_monitors.single_size, CB_SETCURSEL, size ? size - MIN_SYMBOL_SIZE + 1 : 0, 0);
+    }
     ShowWindow(s_screensaver_enabled, page == PAGE_SCREENSAVER ? SW_SHOW : SW_HIDE);
     ShowWindow(s_start_screensaver, page == PAGE_SCREENSAVER ? SW_SHOW : SW_HIDE);
     ShowWindow(s_screensaver_hint, page == PAGE_SCREENSAVER ? SW_SHOW : SW_HIDE);
@@ -552,6 +762,7 @@ static void show_page_controls(int page) {
     ShowWindow(s_size_label, page == PAGE_SIZE ? SW_SHOW : SW_HIDE);
     show_live_page(page == PAGE_LIVE);
     show_monitor_controls(page == PAGE_MONITORS);
+    show_discover_controls(page == PAGE_DISCOVER);
     ShowWindow(s_size_combo, page == PAGE_SIZE ? SW_SHOW : SW_HIDE);
     ShowWindow(s_legacy_defaults, page == PAGE_SIZE ? SW_SHOW : SW_HIDE);
     for (int i = 0; i < ARRAYSIZE(s_preset_buttons); i++)
@@ -561,7 +772,7 @@ static void show_page_controls(int page) {
     ShowWindow(s_custom_open, page == PAGE_PRESETS ? SW_SHOW : SW_HIDE);
     ShowWindow(s_custom_save, page == PAGE_PRESETS ? SW_SHOW : SW_HIDE);
     ShowWindow(s_randomize, page == PAGE_PRESETS ? SW_SHOW : SW_HIDE);
-    BOOL can_reset = page > PAGE_SCREENSAVER && page != PAGE_LIVE && page != PAGE_MONITORS;
+    BOOL can_reset = page > PAGE_SCREENSAVER && page <= PAGE_INTERACTION && page != PAGE_LIVE;
     if (page == PAGE_WEATHER && s_draft.values[SETTING_WEATHER].draft == WEATHER_CLEAR) can_reset = FALSE;
     ShowWindow(s_reset, can_reset ? SW_SHOW : SW_HIDE);
     configure_section_presets(page);
@@ -576,11 +787,13 @@ static void configure_page_list(int category, int page) {
 }
 
 static void show_page(int page) {
-    if (!page_available(page)) page = PAGE_SKY;
+    if (page < 0 || page >= PAGE_COUNT) return;
+    if (!page_available(page)) page = page == PAGE_MONITORS ? PAGE_SCREEN : PAGE_SKY;
     if (!create_value_controls(s_window, page)) {
         show_page_hint(L"Could not open this settings page.");
         return;
     }
+    if (page == PAGE_DISCOVER) s_discover.detail = FALSE;
     int category = category_for_page(page);
     s_current_page = page;
     if (s_current_category != category) configure_page_list(category, page);
@@ -647,6 +860,13 @@ static void initialize_search_targets(void) {
     if (s_monitors.available) {
         add_search_target(L"monitors current scene", L"Monitors and shared scenes", PAGE_MONITORS, -1, ID_MONITOR_SHARED);
         add_search_target(L"symbol_size font size", L"Symbol size", PAGE_MONITORS, -1, ID_MONITOR_SYMBOL_SIZE);
+    }
+    if (s_monitors.active_count == 1)
+        add_search_target(L"symbol_size font size", L"Symbol size", PAGE_SCREEN, -1, ID_SINGLE_SYMBOL_SIZE);
+    for (size_t i = 0; i < discover_count(); i++) {
+        unsigned wallpaper = discover_wallpaper_id(i);
+        if (wallpaper)
+            add_search_target(discover_description(i), discover_name(i), PAGE_DISCOVER, -1, (int)wallpaper);
     }
     if (s_auto_update) add_search_target(settings_automatic_updates_key, s_auto_update_label, PAGE_SCREEN, -1, ID_AUTO_UPDATE);
 }
@@ -718,6 +938,12 @@ static void open_search_target(int target_index) {
     if (target_index < 0 || target_index >= s_search_target_count) return;
     SearchTarget *target = &s_search_targets[target_index];
     show_page(target->page);
+    if (target->page == PAGE_DISCOVER) {
+        open_discover_entry(discover_wallpaper_entry((unsigned)target->command_id));
+        if (IsWindowVisible(s_discover.wallpaper) && IsWindowEnabled(s_discover.wallpaper))
+            SetFocus(s_discover.wallpaper);
+        return;
+    }
     HWND focus = target->control_index >= 0
         ? s_controls[target->control_index].value_hwnd
         : GetDlgItem(s_window, target->command_id);
@@ -892,6 +1118,8 @@ static void refresh_monitor_rows(BOOL preserve) {
             row->saved_enabled = monitor_display_enabled(&profiles, display);
         if (!row->edit.symbol_size_changed && !row->edit.reassign)
             row->saved_symbol_size = row->edit.profile.symbol_size = profile ? profile->symbol_size : 0;
+        if (!row->edit.wallpaper_changed && !row->edit.reassign)
+            row->saved_wallpaper = row->edit.profile.wallpaper_scene = profile ? profile->wallpaper_scene : 0;
         row->display = *display;
         row->connected = TRUE;
         wcscpy(row->edit.profile.name, display->name);
@@ -910,12 +1138,14 @@ static void refresh_monitor_rows(BOOL preserve) {
         if (!row->edit.enabled_changed) row->saved_enabled = profile->enabled == 1;
         if (!row->edit.symbol_size_changed)
             row->saved_symbol_size = row->edit.profile.symbol_size = profile->symbol_size;
+        if (!row->edit.wallpaper_changed)
+            row->saved_wallpaper = row->edit.profile.wallpaper_scene = profile->wallpaper_scene;
     }
     if (preserve) {
         for (size_t i = 0; i < s_monitors.count; i++) {
             MonitorRow *row = &s_monitors.rows[i];
             if (!row->edit.profile.identity[0] ||
-                (!row->edit.enabled_changed && !row->edit.symbol_size_changed &&
+                (!row->edit.enabled_changed && !row->edit.symbol_size_changed && !row->edit.wallpaper_changed &&
                  !row->edit.reassign && !individual_changed(row))) continue;
             if (monitor_row_index(rows, count, row->edit.profile.identity, L"") < count) continue;
             rows[count] = *row;
@@ -925,22 +1155,27 @@ static void refresh_monitor_rows(BOOL preserve) {
     free(s_monitors.rows);
     s_monitors.rows = rows;
     s_monitors.count = count;
+    s_monitors.active_count = displays.count;
     s_monitors.selected = selected;
     s_monitors.page = min(s_monitors.page, (count - 1) / MONITOR_ROWS);
-    s_monitors.available = count != 0;
+    s_monitors.available = displays.count > 1;
     if (!preserve) s_monitors.share = s_monitors.saved_share = profiles.shared;
+    if (!preserve || s_monitors.shared_wallpaper == s_monitors.saved_shared_wallpaper)
+        s_monitors.shared_wallpaper = s_monitors.saved_shared_wallpaper = profiles.wallpaper_scene;
     desktop_displays_free(&displays);
     monitor_profiles_free(&profiles);
-    ShowWindow(s_nav[CATEGORY_MONITORS], s_monitors.available ? SW_SHOW : SW_HIDE);
+    EnableWindow(s_nav[CATEGORY_MONITORS], s_monitors.available);
+    if (s_monitors.tooltip) SendMessageW(s_monitors.tooltip, TTM_ACTIVATE, !s_monitors.available, 0);
     activate_scene_draft();
 }
 
 static BOOL monitor_drafts_changed(void) {
     if (s_monitors.share != s_monitors.saved_share ||
+        s_monitors.shared_wallpaper != s_monitors.saved_shared_wallpaper ||
         settings_draft_changed(&s_monitors.shared, s_monitors.shared_choices)) return TRUE;
     for (size_t i = 0; i < s_monitors.count; i++) {
         const MonitorRow *row = &s_monitors.rows[i];
-        if (row->edit.enabled_changed || row->edit.symbol_size_changed ||
+        if (row->edit.enabled_changed || row->edit.symbol_size_changed || row->edit.wallpaper_changed ||
             row->edit.reassign || individual_changed(row)) return TRUE;
     }
     return FALSE;
@@ -977,14 +1212,16 @@ static void save_settings(void) {
     for (size_t i = 0; edits && i < s_monitors.count; i++) {
         MonitorRow *row = &s_monitors.rows[i];
         BOOL changed = individual_changed(row);
-        if (!row->edit.enabled_changed && !row->edit.symbol_size_changed && !row->edit.reassign && !changed)
+        if (!row->edit.enabled_changed && !row->edit.symbol_size_changed && !row->edit.wallpaper_changed &&
+            !row->edit.reassign && !changed)
             continue;
         edits[count] = row->edit;
         edits[count++].scene_changed = changed;
     }
     BOOL saved = (!s_monitors.count || edits) &&
         settings_save_monitor_drafts(s_ini, &s_monitors.shared, s_monitors.shared_choices, edits, count,
-            s_monitors.share == s_monitors.saved_share ? -1 : s_monitors.share);
+            s_monitors.share == s_monitors.saved_share ? -1 : s_monitors.share,
+            s_monitors.shared_wallpaper == s_monitors.saved_shared_wallpaper ? -1 : (int)s_monitors.shared_wallpaper);
     free(edits);
     if (!saved) {
         MessageBoxW(s_window, L"Could not save settings.ini. Your latest changes are still open in Settings.",
@@ -1455,7 +1692,8 @@ typedef struct {
     int x, y, width, height, font;
 } ChildLayout;
 
-static ChildLayout s_children[4 * SETTING_COUNT + 110 + 2 * MONITOR_ROWS];
+static ChildLayout s_children[4 * SETTING_COUNT + 126 + 2 * MONITOR_ROWS +
+                             4 * DISCOVER_MAX_OPTIONS + DISCOVER_PAGE_SIZE + 3];
 static int s_child_count;
 
 static BOOL create_child(HWND parent, HWND *out, DWORD exstyle, const WCHAR *klass,
@@ -1720,6 +1958,22 @@ static void show_monitor_controls(BOOL visible) {
     ShowWindow(s_monitors.page_label, pagination);
     ShowWindow(s_monitors.reassign, show);
     ShowWindow(s_monitors.identify, show);
+    ShowWindow(s_monitors.wallpaper_label, show);
+    ShowWindow(s_monitors.wallpaper, show);
+    BOOL has_target = s_monitors.selected < s_monitors.count &&
+                      s_monitors.rows[s_monitors.selected].connected &&
+                      s_monitors.rows[s_monitors.selected].display.identity[0];
+    EnableWindow(s_monitors.wallpaper, s_monitors.share || has_target);
+    unsigned wallpaper = s_monitors.share ? s_monitors.shared_wallpaper :
+        has_target ? s_monitors.rows[s_monitors.selected].edit.profile.wallpaper_scene : 0;
+    LRESULT choices = SendMessageW(s_monitors.wallpaper, CB_GETCOUNT, 0, 0);
+    LRESULT selected = 0;
+    for (LRESULT i = 0; i < choices; i++)
+        if ((unsigned)SendMessageW(s_monitors.wallpaper, CB_GETITEMDATA, i, 0) == wallpaper) {
+            selected = i;
+            break;
+        }
+    SendMessageW(s_monitors.wallpaper, CB_SETCURSEL, selected, 0);
     SendMessageW(s_monitors.share_button, BM_SETCHECK, s_monitors.share ? BST_CHECKED : BST_UNCHECKED, 0);
     size_t start = s_monitors.page * MONITOR_ROWS;
     EnableWindow(s_monitors.previous, s_monitors.page > 0);
@@ -1776,6 +2030,94 @@ static void select_monitor(size_t index) {
     update_draft_status(NULL);
 }
 
+static void set_wallpaper_draft(unsigned wallpaper) {
+    if (s_monitors.share) {
+        s_monitors.shared_wallpaper = wallpaper;
+    } else if (s_monitors.selected < s_monitors.count) {
+        MonitorRow *row = &s_monitors.rows[s_monitors.selected];
+        if (!row->connected || !row->display.identity[0]) return;
+        row->edit.profile.wallpaper_scene = wallpaper;
+        row->edit.wallpaper_changed = wallpaper != row->saved_wallpaper;
+    }
+    update_draft_status(NULL);
+}
+
+static void apply_discover_wallpaper(unsigned wallpaper) {
+    if (s_monitors.selected >= s_monitors.active_count) return;
+    MonitorProfiles stored;
+    if (!monitor_profiles_read(s_ini, &stored)) return;
+    MonitorRow *row = &s_monitors.rows[s_monitors.selected];
+    const MonitorProfile *profile = monitor_profile_find(&stored, row->display.identity);
+    BOOL any_enabled = FALSE;
+    for (size_t i = 0; i < s_monitors.active_count; i++)
+        any_enabled |= monitor_display_enabled(&stored, &s_monitors.rows[i].display);
+    MonitorSettingsDraft edit = {0};
+    edit.profile.enabled = -1;
+    edit.profile.wallpaper_scene = wallpaper;
+    edit.enabled_changed = wallpaper && (stored.shared ? !any_enabled :
+        !monitor_display_enabled(&stored, &row->display));
+    if (edit.enabled_changed) edit.profile.enabled = 1;
+    edit.wallpaper_changed = !stored.shared && wallpaper != (profile ? profile->wallpaper_scene : 0);
+    if (edit.enabled_changed || edit.wallpaper_changed) {
+        wcscpy(edit.profile.identity, row->display.identity);
+        wcscpy(edit.profile.name, row->display.name);
+    }
+
+    SettingsDraft persisted;
+    SettingsChoices choices = settings_read_draft(s_ini, &persisted);
+    settings_remember_draft(&persisted, choices);
+    BOOL was_enabled = choices.wallpaper;
+    if (wallpaper) choices.wallpaper = TRUE;
+    BOOL shared_mode = stored.shared;
+    int shared = shared_mode && wallpaper != stored.wallpaper_scene ? (int)wallpaper : -1;
+    BOOL saved = settings_save_monitor_drafts(s_ini, &persisted, choices, &edit,
+        edit.enabled_changed || edit.wallpaper_changed ? 1 : 0, -1, shared);
+    monitor_profiles_free(&stored);
+    if (!saved) {
+        MessageBoxW(s_window, L"Could not set the wallpaper.", L"AsciiWall", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    // Merge the immediate action into the saved baseline without committing the Settings draft.
+    if (shared_mode) s_monitors.shared_wallpaper = s_monitors.saved_shared_wallpaper = wallpaper;
+    if (!shared_mode && !row->edit.reassign) row->edit.wallpaper_changed = FALSE;
+    if (edit.enabled_changed && !row->edit.reassign) row->edit.enabled_changed = FALSE;
+    if (was_enabled != choices.wallpaper) {
+        if (checked(s_wallpaper_enabled) == s_monitors.shared.saved_choices.wallpaper)
+            SendMessageW(s_wallpaper_enabled, BM_SETCHECK, BST_CHECKED, 0);
+        s_monitors.shared.saved_choices.wallpaper = choices.wallpaper;
+        s_draft.saved_choices.wallpaper = choices.wallpaper;
+    }
+    if (s_reload) s_reload();
+    refresh_monitor_rows(TRUE);
+    show_discover_controls(TRUE);
+    update_draft_status(NULL);
+}
+
+static void change_discover_option(size_t index, int value) {
+    size_t count;
+    const DiscoverOption *options = discover_options(s_discover.entry, &count);
+    if (index >= count || value == s_discover.preferences.values[index]) return;
+    if (discover_save_option(s_ini, s_discover.entry, index, value)) {
+        s_discover.preferences.values[index] = value;
+        if (s_reload) s_reload();
+        if (options[index].choices) refresh_discover_variant();
+    } else {
+        MessageBoxW(s_window, L"Could not save this Discover setting.", L"AsciiWall", MB_OK | MB_ICONERROR);
+    }
+    show_discover_option_value(index, &options[index], s_discover.preferences.values[index]);
+}
+
+static void set_symbol_size_draft(size_t index, HWND control) {
+    if (index >= s_monitors.active_count) return;
+    LRESULT selection = SendMessageW(control, CB_GETCURSEL, 0, 0);
+    if (selection < 0 || selection > MAX_SYMBOL_SIZE - MIN_SYMBOL_SIZE + 1) return;
+    MonitorRow *row = &s_monitors.rows[index];
+    row->edit.profile.symbol_size = selection ? (int)selection + MIN_SYMBOL_SIZE - 1 : 0;
+    row->edit.symbol_size_changed = row->edit.profile.symbol_size != row->saved_symbol_size;
+    update_draft_status(NULL);
+}
+
 static BOOL already_reassigned(unsigned number) {
     for (size_t i = 0; i < s_monitors.count; i++)
         if (s_monitors.rows[i].edit.reassign == number) return TRUE;
@@ -1827,7 +2169,7 @@ static void reassign_monitor(void) {
     if (destination < s_monitors.count) {
         MonitorRow *from = &s_monitors.rows[source], *to = &s_monitors.rows[destination];
         BOOL replacing = to->edit.profile.number || to->edit.enabled_changed ||
-            to->edit.symbol_size_changed || individual_changed(to);
+            to->edit.symbol_size_changed || to->edit.wallpaper_changed || individual_changed(to);
         if (!replacing ||
             MessageBoxW(s_window, L"Replace the destination display's wallpaper settings when you save?",
                         L"Reassign monitor settings", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES) {
@@ -1840,10 +2182,13 @@ static void reassign_monitor(void) {
             to->initialized = from->initialized;
             to->saved_enabled = monitor_profile_enabled(&to->edit.profile, &to->display);
             to->saved_symbol_size = from->saved_symbol_size;
+            to->saved_wallpaper = from->saved_wallpaper;
             from->initialized = FALSE;
             from->edit.enabled_changed = FALSE;
             from->edit.symbol_size_changed = FALSE;
             from->edit.profile.symbol_size = from->saved_symbol_size;
+            from->edit.wallpaper_changed = FALSE;
+            from->edit.profile.wallpaper_scene = from->saved_wallpaper;
             // The replacement draft already holds any edits from both relevant controls.
             s_monitors.editing = SIZE_MAX;
             s_monitors.selected = destination;
@@ -1880,20 +2225,50 @@ static LRESULT CALLBACK monitor_radio_proc(HWND h, UINT m, WPARAM w, LPARAM l,
     return DefSubclassProc(h, m, w, l);
 }
 
+static BOOL add_symbol_sizes(HWND choice) {
+    if (SendMessageW(choice, CB_ADDSTRING, 0, (LPARAM)L"Scene default") < 0) return FALSE;
+    for (int size = MIN_SYMBOL_SIZE; size <= MAX_SYMBOL_SIZE; size++) {
+        WCHAR text[16];
+        swprintf(text, ARRAYSIZE(text), L"%d px", size);
+        if (SendMessageW(choice, CB_ADDSTRING, 0, (LPARAM)text) < 0) return FALSE;
+    }
+    return TRUE;
+}
+
+static void update_monitor_tooltip(void) {
+    if (!s_monitors.tooltip) return;
+    TOOLINFOW tool = { .cbSize = sizeof tool, .hwnd = s_window, .uId = ID_NAV_BASE + CATEGORY_MONITORS };
+    GetWindowRect(s_nav[CATEGORY_MONITORS], &tool.rect);
+    MapWindowPoints(NULL, s_window, (POINT *)&tool.rect, 2);
+    SendMessageW(s_monitors.tooltip, TTM_NEWTOOLRECTW, 0, (LPARAM)&tool);
+}
+
 static BOOL build_monitor_controls(HWND h) {
     const DWORD tab = WS_CHILD | WS_TABSTOP;
     if (!create_child(h, &s_monitors.share_button, 0, L"BUTTON", L"Use the same scene on enabled monitors",
-            tab | BS_AUTOCHECKBOX, 190, 149, 420, 25, ID_MONITOR_SHARED) ||
+            tab | BS_AUTOCHECKBOX, 190, 149, 268, 25, ID_MONITOR_SHARED) ||
+        !create_child(h, &s_monitors.wallpaper_label, 0, L"STATIC", L"Wallpaper scene",
+            WS_CHILD | SS_CENTERIMAGE, 467, 149, 102, 25, -1) ||
+        !create_child(h, &s_monitors.wallpaper, 0, WC_COMBOBOXW, L"",
+            tab | WS_VSCROLL | CBS_DROPDOWNLIST, 574, 149, 180, 130, ID_MONITOR_WALLPAPER) ||
         !create_child(h, &s_monitors.identify, 0, L"BUTTON", L"Identify",
-            tab, 660, 149, 94, 25, ID_MONITOR_IDENTIFY) ||
+            tab, 660, 383, 94, 25, ID_MONITOR_IDENTIFY) ||
         !create_child(h, &s_monitors.previous, 0, L"BUTTON", L"Previous",
             tab, 190, 383, 80, 26, ID_MONITOR_PREVIOUS) ||
         !create_child(h, &s_monitors.next, 0, L"BUTTON", L"Next",
             tab, 277, 383, 75, 26, ID_MONITOR_NEXT) ||
         !create_child(h, &s_monitors.page_label, 0, L"STATIC", L"",
             WS_CHILD | SS_CENTERIMAGE, 362, 383, 114, 26, -1) ||
-        !create_child(h, &s_monitors.reassign, 0, L"BUTTON", L"Reassign remembered settings…",
-            tab, 477, 383, 277, 26, ID_MONITOR_REASSIGN)) return FALSE;
+        !create_child(h, &s_monitors.reassign, 0, L"BUTTON", L"Reassign settings…",
+            tab, 477, 383, 174, 26, ID_MONITOR_REASSIGN)) return FALSE;
+    LRESULT regular = SendMessageW(s_monitors.wallpaper, CB_ADDSTRING, 0, (LPARAM)L"Regular scene");
+    if (regular < 0 || SendMessageW(s_monitors.wallpaper, CB_SETITEMDATA, regular, 0) == CB_ERR) return FALSE;
+    for (size_t i = 0; i < discover_count(); i++) {
+        unsigned wallpaper = discover_wallpaper_id(i);
+        if (!wallpaper) continue;
+        LRESULT item = SendMessageW(s_monitors.wallpaper, CB_ADDSTRING, 0, (LPARAM)discover_name(i));
+        if (item < 0 || SendMessageW(s_monitors.wallpaper, CB_SETITEMDATA, item, wallpaper) == CB_ERR) return FALSE;
+    }
     for (int i = 0; i < MONITOR_ROWS; i++) {
         int y = 178 + i * 50;
         if (!create_child(h, &s_monitors.label[i], 0, L"STATIC", L"",
@@ -1907,15 +2282,73 @@ static BOOL build_monitor_controls(HWND h) {
             !create_child(h, &s_monitors.symbol_size[i], 0, WC_COMBOBOXW, L"",
                 tab | WS_VSCROLL | CBS_DROPDOWNLIST | WS_GROUP, 619, y + 22, 135, 192, ID_MONITOR_SYMBOL_SIZE + i) ||
             !SetWindowSubclass(s_monitors.current[i], monitor_radio_proc, 1, (DWORD_PTR)i)) return FALSE;
-        HWND choice = s_monitors.symbol_size[i];
-        if (SendMessageW(choice, CB_ADDSTRING, 0, (LPARAM)L"Scene default") < 0) return FALSE;
-        for (int size = MIN_SYMBOL_SIZE; size <= MAX_SYMBOL_SIZE; size++) {
-            WCHAR text[16];
-            swprintf(text, ARRAYSIZE(text), L"%d px", size);
-            if (SendMessageW(choice, CB_ADDSTRING, 0, (LPARAM)text) < 0) return FALSE;
-        }
+        if (!add_symbol_sizes(s_monitors.symbol_size[i])) return FALSE;
     }
+    if (!create_child(h, &s_monitors.single_size_label, 0, L"STATIC", L"Symbol size",
+            WS_CHILD | SS_CENTERIMAGE, 431, 300, 103, 26, -1) ||
+        !create_child(h, &s_monitors.single_size, 0, WC_COMBOBOXW, L"",
+            tab | WS_VSCROLL | CBS_DROPDOWNLIST, 545, 300, 209, 157, ID_SINGLE_SYMBOL_SIZE) ||
+        !add_symbol_sizes(s_monitors.single_size)) return FALSE;
+    s_monitors.tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+        CW_USEDEFAULT, CW_USEDEFAULT, h, NULL, s_instance, NULL);
+    if (!s_monitors.tooltip) return FALSE;
+    TOOLINFOW tool = { .cbSize = sizeof tool, .uFlags = TTF_SUBCLASS, .hwnd = h,
+        .uId = ID_NAV_BASE + CATEGORY_MONITORS, .lpszText = L"Monitors settings require multiple active displays." };
+    if (!SendMessageW(s_monitors.tooltip, TTM_ADDTOOLW, 0, (LPARAM)&tool)) return FALSE;
+    update_monitor_tooltip();
     return TRUE;
+}
+
+static BOOL build_discover_controls(HWND h) {
+    const DWORD tab = WS_CHILD | WS_TABSTOP;
+    const DWORD combo = tab | WS_VSCROLL | CBS_DROPDOWNLIST;
+    for (int i = 0; i < DISCOVER_PAGE_SIZE; i++) {
+        if (!create_child(h, &s_discover.cards[i], 0, L"BUTTON", L"", tab | BS_OWNERDRAW,
+                190, 151 + i * 76, 564, 69, ID_DISCOVER_CARD + i)) return FALSE;
+    }
+    if (!create_child(h, &s_discover.previous, 0, L"BUTTON", L"Previous",
+            tab, 190, 383, 93, 26, ID_DISCOVER_PREVIOUS) ||
+        !create_child(h, &s_discover.next, 0, L"BUTTON", L"Next",
+            tab, 661, 383, 93, 26, ID_DISCOVER_NEXT) ||
+        !create_child(h, &s_discover.page_number, 0, L"STATIC", L"",
+            WS_CHILD | SS_CENTER | SS_CENTERIMAGE, 311, 383, 322, 26, -1) ||
+        !create_child(h, &s_discover.back, 0, L"BUTTON", L"Back",
+            tab, 190, 347, 116, 28, ID_DISCOVER_BACK) ||
+        !create_child(h, &s_discover.image, 0, L"STATIC", L"",
+            WS_CHILD | SS_OWNERDRAW, 190, 151, DISCOVER_THUMB_WIDTH, DISCOVER_THUMB_HEIGHT, ID_DISCOVER_IMAGE) ||
+        !create_child(h, &s_discover.description, 0, L"STATIC", L"", WS_CHILD | SS_LEFT,
+            532, 196, 220, 57, -1) ||
+        !create_child(h, &s_discover.title, 0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_CENTERIMAGE,
+            532, 151, 221, 39, -1)) return FALSE;
+    s_children[s_child_count - 1].font = FONT_HEADING;
+    SendMessageW(s_discover.title, WM_SETFONT, (WPARAM)s_fonts[FONT_HEADING], FALSE);
+
+    size_t max_options = 0;
+    for (size_t i = 0; i < discover_count(); i++) {
+        size_t count;
+        discover_options(i, &count);
+        max_options = max(max_options, count);
+    }
+    if (max_options > DISCOVER_MAX_OPTIONS) return FALSE;
+    for (size_t i = 0; i < max_options; i++) {
+        int y = 257 + (int)i * 36;
+        int id = ID_DISCOVER_OPTION + (int)i;
+        if (!create_child(h, &s_discover.labels[i], 0, L"STATIC", L"", WS_CHILD | SS_CENTERIMAGE,
+                532, y, 65, 26, -1) ||
+            !create_child(h, &s_discover.choices[i], 0, WC_COMBOBOXW, L"",
+                combo, 601, y, 153, 154, id) ||
+            !create_child(h, &s_discover.sliders[i], 0, TRACKBAR_CLASSW, L"",
+                tab | TBS_AUTOTICKS, 595, y, 118, 26, id) ||
+            !create_child(h, &s_discover.values[i], 0, L"STATIC", L"", WS_CHILD | SS_CENTERIMAGE,
+                718, y, 36, 26, -1)) return FALSE;
+    }
+    return create_child(h, &s_discover.wallpaper, 0, L"BUTTON", L"Set wallpaper",
+            tab, 532, 336, 156, 30, ID_DISCOVER_WALLPAPER) &&
+        create_child(h, &s_discover.restore, 0, L"BUTTON", L"Restore regular wallpaper",
+            tab, 190, 380, 216, 28, ID_DISCOVER_RESTORE) &&
+        create_child(h, &s_discover.target, 0, L"STATIC", L"", WS_CHILD | SS_LEFT,
+            532, 377, 222, 38, -1);
 }
 
 static BOOL build_controls(HWND h) {
@@ -1938,6 +2371,7 @@ static BOOL build_controls(HWND h) {
             return FALSE;
 
     if (!build_monitor_controls(h)) return FALSE;
+    if (!build_discover_controls(h)) return FALSE;
 
     if (!create_child(h, &s_heading, 0, L"STATIC", L"Presets",
             visible | SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, 190, 77, 345, 32, 0))
@@ -2063,7 +2497,7 @@ static BOOL build_controls(HWND h) {
     s_monitors.editing = SIZE_MAX;
     s_monitors.shared = s_draft;
     s_monitors.shared_choices = draft_choices();
-    ShowWindow(s_nav[CATEGORY_MONITORS], SW_HIDE);
+    EnableWindow(s_nav[CATEGORY_MONITORS], FALSE);
     refresh_monitor_rows(FALSE);
     initialize_search_targets();
     show_page(PAGE_PRESETS);
@@ -2110,6 +2544,68 @@ static BOOL draw_button(const DRAWITEMSTRUCT *item) {
     return settings_draw_button(appearance(), item, button);
 }
 
+static void draw_discover_thumbnail(HDC dc, const RECT *bounds, HBITMAP thumbnail) {
+    if (!thumbnail) {
+        FillRect(dc, bounds, GetSysColorBrush(COLOR_WINDOW));
+        return;
+    }
+    HDC image = CreateCompatibleDC(dc);
+    if (!image) return;
+    HGDIOBJ original = SelectObject(image, thumbnail);
+    if (original && original != HGDI_ERROR) {
+        int saved = SaveDC(dc);
+        if (saved) {
+            SetStretchBltMode(dc, HALFTONE);
+            SetBrushOrgEx(dc, 0, 0, NULL);
+        }
+        StretchBlt(dc, bounds->left, bounds->top, bounds->right - bounds->left,
+                   bounds->bottom - bounds->top, image, 0, 0,
+                   DISCOVER_BITMAP_WIDTH, DISCOVER_BITMAP_HEIGHT, SRCCOPY);
+        if (saved) RestoreDC(dc, saved);
+        SelectObject(image, original);
+    }
+    DeleteDC(image);
+}
+
+static void draw_discover_card(const DRAWITEMSTRUCT *item, size_t slot) {
+    size_t entry = s_discover.page * DISCOVER_PAGE_SIZE + slot;
+    if (entry >= discover_count()) return;
+    HDC dc = item->hDC;
+    int saved = SaveDC(dc);
+    if (!saved) return;
+    RECT bounds = item->rcItem;
+    BOOL pressed = (item->itemState & ODS_SELECTED) != 0;
+    COLORREF background = s_high_contrast ? GetSysColor(pressed ? COLOR_HIGHLIGHT : COLOR_WINDOW) :
+        pressed ? RGB(255, 247, 235) : RGB(255, 255, 255);
+    COLORREF foreground = s_high_contrast && pressed ? GetSysColor(COLOR_HIGHLIGHTTEXT) :
+        settings_foreground(s_high_contrast);
+    HBRUSH panel = CreateSolidBrush(background);
+    HBRUSH border = CreateSolidBrush(s_high_contrast ? foreground : RGB(211, 221, 234));
+    if (panel) {
+        FillRect(dc, &bounds, panel);
+        DeleteObject(panel);
+    }
+    if (border) {
+        FrameRect(dc, &bounds, border);
+        DeleteObject(border);
+    }
+    RECT thumbnail = { bounds.left + px(8), bounds.top + px(6),
+        bounds.left + px(107), bounds.bottom - px(6) };
+    draw_discover_thumbnail(dc, &thumbnail, s_discover.thumbnails[slot]);
+    RECT title = bounds;
+    title.left = thumbnail.right + px(17);
+    title.right -= px(12);
+    SelectObject(dc, s_fonts[FONT_BODY]);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, foreground);
+    DrawTextW(dc, discover_name(entry), -1, &title, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    if (item->itemState & ODS_FOCUS) {
+        InflateRect(&bounds, -px(3), -px(3));
+        DrawFocusRect(dc, &bounds);
+    }
+    RestoreDC(dc, saved);
+}
+
 static BOOL replace_fonts(void) {
     HFONT fonts[FONT_COUNT];
     if (!settings_create_fonts(s_layout_dpi, fonts)) return FALSE;
@@ -2153,6 +2649,7 @@ static void reflow(HWND window, HMONITOR monitor, UINT dpi, const RECT *suggeste
         ChildLayout *child = &s_children[i];
         MoveWindow(child->window, px(child->x), px(child->y), px(child->width), px(child->height), TRUE);
     }
+    update_monitor_tooltip();
     SetWindowPos(window, NULL, bounds.left, bounds.top, bounds.right - bounds.left,
                  bounds.bottom - bounds.top, SWP_NOZORDER | SWP_NOACTIVATE);
     RedrawWindow(window, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
@@ -2190,6 +2687,17 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         RedrawWindow(h, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
         return 0;
     case WM_DRAWITEM:
+        if (w == ID_DISCOVER_IMAGE) {
+            const DRAWITEMSTRUCT *item = (const DRAWITEMSTRUCT *)l;
+            HBITMAP image = s_discover.variant ? s_discover.variant
+                : s_discover.thumbnails[s_discover.entry % DISCOVER_PAGE_SIZE];
+            draw_discover_thumbnail(item->hDC, &item->rcItem, image);
+            return TRUE;
+        }
+        if (w >= ID_DISCOVER_CARD && w < ID_DISCOVER_CARD + DISCOVER_PAGE_SIZE) {
+            draw_discover_card((const DRAWITEMSTRUCT *)l, w - ID_DISCOVER_CARD);
+            return TRUE;
+        }
         return draw_button((DRAWITEMSTRUCT *)l);
     case WM_SETCURSOR:
         if (s_store_version && (HWND)w == s_store_version) {
@@ -2204,7 +2712,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             KillTimer(h, MONITOR_REFRESH_TIMER);
             refresh_monitor_rows(TRUE);
             if (s_current_category == CATEGORY_SEARCH) update_search_results();
-            else if (s_current_page == PAGE_MONITORS && !s_monitors.available) show_page(PAGE_PRESETS);
+            else if (s_current_page == PAGE_MONITORS && !s_monitors.available) show_page(PAGE_SCREEN);
             else { set_page_heading(s_current_page); show_page_controls(s_current_page); }
             update_draft_status(NULL);
             return 0;
@@ -2242,7 +2750,17 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CTLCOLORBTN:
         SetBkMode((HDC)w, TRANSPARENT);
         return (LRESULT)background_brush();
-    case WM_HSCROLL:
+    case WM_HSCROLL: {
+        size_t count;
+        const DiscoverOption *options = discover_options(s_discover.entry, &count);
+        for (size_t i = 0; l && i < count; i++) {
+            if ((HWND)l != s_discover.sliders[i] || !options[i].slider) continue;
+            int position = (int)SendMessageW((HWND)l, TBM_GETPOS, 0, 0);
+            int value = options[i].min + position * options[i].step;
+            show_discover_slider_value(i, &options[i], value);
+            if (LOWORD(w) != TB_THUMBTRACK) change_discover_option(i, value);
+            return 0;
+        }
         for (int i = 0; i < SETTING_COUNT; i++) {
             SettingControl *control = &s_controls[i];
             if (l && (HWND)l == control->track) {
@@ -2258,9 +2776,48 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
         }
         return 0;
+    }
     case WM_COMMAND: {
         int id = LOWORD(w), notification = HIWORD(w);
         if (!s_window) return 0;
+        if (s_current_category == CATEGORY_DISCOVER && notification == BN_CLICKED &&
+            id >= ID_DISCOVER_CARD && id < ID_DISCOVER_CARD + DISCOVER_PAGE_SIZE) {
+            open_discover_entry(s_discover.page * DISCOVER_PAGE_SIZE + id - ID_DISCOVER_CARD);
+            return 0;
+        }
+        if (s_current_category == CATEGORY_DISCOVER && notification == BN_CLICKED && id == ID_DISCOVER_BACK) {
+            back_to_discover_gallery();
+            return 0;
+        }
+        if (s_current_category == CATEGORY_DISCOVER && notification == BN_CLICKED &&
+            (id == ID_DISCOVER_PREVIOUS || id == ID_DISCOVER_NEXT)) {
+            if (id == ID_DISCOVER_PREVIOUS && s_discover.page) s_discover.page--;
+            else if (id == ID_DISCOVER_NEXT && s_discover.page + 1 < discover_page_count()) s_discover.page++;
+            show_discover_controls(TRUE);
+            SetFocus(s_discover.cards[0]);
+            return 0;
+        }
+        if (notification == BN_CLICKED && (id == ID_DISCOVER_WALLPAPER || id == ID_DISCOVER_RESTORE)) {
+            unsigned wallpaper = discover_wallpaper_id(s_discover.entry);
+            if (wallpaper || id == ID_DISCOVER_RESTORE)
+                apply_discover_wallpaper(id == ID_DISCOVER_RESTORE ? 0 : wallpaper);
+            return 0;
+        }
+        if (notification == CBN_SELCHANGE && id >= ID_DISCOVER_OPTION &&
+            id < ID_DISCOVER_OPTION + DISCOVER_MAX_OPTIONS) {
+            size_t index = id - ID_DISCOVER_OPTION, count;
+            const DiscoverOption *options = discover_options(s_discover.entry, &count);
+            LRESULT selection = SendMessageW((HWND)l, CB_GETCURSEL, 0, 0);
+            if (index < count && (HWND)l == s_discover.choices[index] && !options[index].slider && selection >= 0)
+                change_discover_option(index, options[index].min + (int)selection * options[index].step);
+            return 0;
+        }
+        if (id == ID_MONITOR_WALLPAPER && notification == CBN_SELCHANGE) {
+            LRESULT selected = SendMessageW(s_monitors.wallpaper, CB_GETCURSEL, 0, 0);
+            LRESULT wallpaper = SendMessageW(s_monitors.wallpaper, CB_GETITEMDATA, selected, 0);
+            if (selected >= 0 && wallpaper >= 0) set_wallpaper_draft((unsigned)wallpaper);
+            return 0;
+        }
         if (notification == BN_CLICKED && id == ID_MONITOR_SHARED) {
             keep_current_draft();
             s_monitors.share = checked(s_monitors.share_button);
@@ -2298,16 +2855,13 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             select_monitor(s_monitors.page * MONITOR_ROWS + id - ID_MONITOR_CURRENT);
             return 0;
         }
+        if (notification == CBN_SELCHANGE && id == ID_SINGLE_SYMBOL_SIZE && s_monitors.active_count == 1) {
+            set_symbol_size_draft(0, (HWND)l);
+            return 0;
+        }
         if (notification == CBN_SELCHANGE && id >= ID_MONITOR_SYMBOL_SIZE && id < ID_MONITOR_SYMBOL_SIZE + MONITOR_ROWS) {
             size_t index = s_monitors.page * MONITOR_ROWS + id - ID_MONITOR_SYMBOL_SIZE;
-            LRESULT selection = SendMessageW((HWND)l, CB_GETCURSEL, 0, 0);
-            if (index < s_monitors.count && s_monitors.rows[index].connected &&
-                selection >= 0 && selection <= MAX_SYMBOL_SIZE - MIN_SYMBOL_SIZE + 1) {
-                MonitorRow *row = &s_monitors.rows[index];
-                row->edit.profile.symbol_size = selection ? (int)selection + MIN_SYMBOL_SIZE - 1 : 0;
-                row->edit.symbol_size_changed = row->edit.profile.symbol_size != row->saved_symbol_size;
-                update_draft_status(NULL);
-            }
+            set_symbol_size_draft(index, (HWND)l);
             return 0;
         }
         if (id == ID_LIVE_MASTER && notification == BN_CLICKED) {
@@ -2509,6 +3063,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         live_city_search_cancel(&s_live_page.worker);
         store_update_cancel(h);
         if (s_store_tooltip) DestroyWindow(s_store_tooltip);
+        if (s_monitors.tooltip) DestroyWindow(s_monitors.tooltip);
         s_window = NULL;
         return 0;
     case WM_NCDESTROY:
@@ -2518,6 +3073,9 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         s_manual_update = FALSE;
         free(s_monitors.rows);
         memset(&s_monitors, 0, sizeof s_monitors);
+        release_discover_variant();
+        release_discover_thumbnails();
+        memset(&s_discover, 0, sizeof s_discover);
         memset(&s_live_page, 0, sizeof s_live_page);
         s_child_count = 0;
         s_current_category = -1;
@@ -2598,6 +3156,14 @@ BOOL settings_ui_translate(MSG *message) {
     if (!s_window || (message->hwnd != s_window && !IsChild(s_window, message->hwnd)))
         return FALSE;
     if (message->message == WM_KEYDOWN) {
+        if (message->wParam == VK_RETURN && s_current_category == CATEGORY_DISCOVER) {
+            int id = GetDlgCtrlID(message->hwnd);
+            if (id == ID_DISCOVER_BACK || id == ID_DISCOVER_PREVIOUS || id == ID_DISCOVER_NEXT ||
+                (id >= ID_DISCOVER_CARD && id < ID_DISCOVER_CARD + DISCOVER_PAGE_SIZE)) {
+                SendMessageW(message->hwnd, BM_CLICK, 0, 0);
+                return TRUE;
+            }
+        }
         if (message->wParam == VK_RETURN && message->hwnd == s_live_page.query) {
             start_live_search();
             return TRUE;
@@ -2617,6 +3183,10 @@ BOOL settings_ui_translate(MSG *message) {
             if (focus && GetClassNameW(focus, name, ARRAYSIZE(name)) && !wcscmp(name, WC_COMBOBOXW)
                 && SendMessageW(focus, CB_GETDROPPEDSTATE, 0, 0))
                 return FALSE;
+            if (s_current_category == CATEGORY_DISCOVER && s_discover.detail) {
+                back_to_discover_gallery();
+                return TRUE;
+            }
             DestroyWindow(s_window);
             return TRUE;
         }

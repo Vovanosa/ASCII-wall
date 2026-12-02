@@ -143,7 +143,8 @@ void monitor_profile_section(unsigned number, WCHAR section[MONITOR_SECTION_LENG
 }
 
 BOOL monitor_profiles_read(const WCHAR *ini, MonitorProfiles *profiles) {
-    *profiles = (MonitorProfiles){ .shared = GetPrivateProfileIntW(L"monitors", L"shared", 1, ini) != 0 };
+    *profiles = (MonitorProfiles){ .shared = GetPrivateProfileIntW(L"monitors", L"shared", 1, ini) != 0,
+        .wallpaper_scene = GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) };
     DWORD capacity = 512;
     WCHAR *sections = NULL;
     for (;;) {
@@ -163,6 +164,7 @@ BOOL monitor_profiles_read(const WCHAR *ini, MonitorProfiles *profiles) {
         if (!GetPrivateProfileStringW(section, L"identity", L"", item.identity,
                                       ARRAYSIZE(item.identity), ini)) continue;
         item.enabled = (int)GetPrivateProfileIntW(section, L"enabled", -1, ini);
+        item.wallpaper_scene = GetPrivateProfileIntW(section, L"wallpaper_scene", 0, ini);
         UINT size = GetPrivateProfileIntW(section, L"symbol_size", 0, ini);
         if (size >= MIN_SYMBOL_SIZE && size <= MAX_SYMBOL_SIZE) item.symbol_size = (int)size;
         GetPrivateProfileStringW(section, L"name", L"", item.name, ARRAYSIZE(item.name), ini);
@@ -223,13 +225,15 @@ BOOL monitor_display_enabled(const MonitorProfiles *profiles, const DesktopDispl
 }
 
 BOOL monitor_profile_write(const WCHAR *ini, const MonitorProfile *profile) {
-    WCHAR section[MONITOR_SECTION_LENGTH], enabled[8], symbol_size[8];
+    WCHAR section[MONITOR_SECTION_LENGTH], enabled[8], symbol_size[8], scene[16];
     monitor_profile_section(profile->number, section, FALSE);
     swprintf(enabled, ARRAYSIZE(enabled), L"%d", profile->enabled);
     BOOL custom_size = profile->symbol_size >= MIN_SYMBOL_SIZE && profile->symbol_size <= MAX_SYMBOL_SIZE;
     if (custom_size) swprintf(symbol_size, ARRAYSIZE(symbol_size), L"%d", profile->symbol_size);
+    if (profile->wallpaper_scene) swprintf(scene, ARRAYSIZE(scene), L"%u", profile->wallpaper_scene);
     return WritePrivateProfileStringW(section, L"identity", profile->identity, ini)
         && WritePrivateProfileStringW(section, L"name", profile->name, ini)
         && WritePrivateProfileStringW(section, L"enabled", enabled, ini)
-        && WritePrivateProfileStringW(section, L"symbol_size", custom_size ? symbol_size : NULL, ini);
+        && WritePrivateProfileStringW(section, L"symbol_size", custom_size ? symbol_size : NULL, ini)
+        && WritePrivateProfileStringW(section, L"wallpaper_scene", profile->wallpaper_scene ? scene : NULL, ini);
 }

@@ -26,6 +26,7 @@ typedef struct {
     unsigned number;
     int enabled; /* -1 inherits the primary display default. */
     int symbol_size; /* 0 uses the scene font size. */
+    unsigned wallpaper_scene; /* 0 uses the regular scene. */
     WCHAR name[128];
     WCHAR identity[DISPLAY_ID_LENGTH];
 } MonitorProfile;
@@ -34,6 +35,7 @@ typedef struct {
     MonitorProfile *items;
     size_t count;
     BOOL shared;
+    unsigned wallpaper_scene;
 } MonitorProfiles;
 
 BOOL desktop_displays_read(DesktopDisplays *displays);

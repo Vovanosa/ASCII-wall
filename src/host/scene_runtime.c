@@ -102,6 +102,8 @@ static BOOL profile_metadata(const WCHAR *key) {
 }
 
 static BOOL read_scene_setting(const SceneRuntime *scene, const WCHAR *key, double *result) {
+    if (scene->read_value && scene->read_value(scene->value_context, key, result)) return TRUE;
+    if (!scene->ini) return FALSE;
     WCHAR value[64], *end;
     if (!scene->profile_section || !*scene->profile_section ||
         !GetPrivateProfileStringW(scene->profile_section, key, L"", value, ARRAYSIZE(value), scene->ini))
@@ -219,11 +221,21 @@ static int l_scene_value(lua_State *L) {
     return 1;
 }
 
-static BOOL call_init(SceneRuntime *scene, lua_State *L) {
+static void set_grid(SceneRuntime *scene, lua_State *L) {
     const CellRenderer *renderer = scene->renderer;
     lua_pushinteger(L, renderer->cols);     lua_setglobal(L, "COLS");
     lua_pushinteger(L, renderer->rows);     lua_setglobal(L, "ROWS");
     lua_pushinteger(L, renderer->visible_rows); lua_setglobal(L, "VIS_ROWS");
+    lua_pushinteger(L, renderer->cell_width);   lua_setglobal(L, "CELL_WIDTH");
+    lua_pushinteger(L, renderer->cell_height);  lua_setglobal(L, "CELL_HEIGHT");
+}
+
+void scene_refresh_grid(SceneRuntime *scene) {
+    if (scene->lua) set_grid(scene, scene->lua);
+}
+
+static BOOL call_init(SceneRuntime *scene, lua_State *L) {
+    set_grid(scene, L);
     if (lua_getglobal(L, "init") != LUA_TFUNCTION) { lua_pop(L, 1); return TRUE; }
     if (lua_pcall(L, 0, 0, 0) == LUA_OK) return TRUE;
     scene_set_error(scene, lua_tostring(L, -1)); lua_pop(L, 1);
@@ -239,17 +251,21 @@ BOOL scene_resize_renderer(SceneRuntime *scene, RenderTarget target) {
 
 // Set up a new Lua state before replacing the current scene.
 BOOL scene_load(SceneRuntime *scene, const WCHAR *path, RenderTarget target) {
-    CellRenderer *renderer = scene->renderer;
     size_t len;
     char *src = read_file(path, &len);
     if (!src) {
         scene_set_error(scene, "cannot read scene file (check asciiwall.ini)");
         return FALSE;
     }
+    BOOL loaded = scene_load_source(scene, src, len, target);
+    free(src);
+    return loaded;
+}
 
+BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, RenderTarget target) {
+    CellRenderer *renderer = scene->renderer;
     lua_State *L = luaL_newstate();
     if (!L) {
-        free(src);
         scene_set_error(scene, "could not allocate the Lua scene");
         return FALSE;
     }
@@ -264,11 +280,9 @@ BOOL scene_load(SceneRuntime *scene, const WCHAR *path, RenderTarget target) {
     luaL_setfuncs(L, api, 0);
     lua_pop(L, 1);
 
-    const char *code = src;
     if (len >= 3 && !memcmp(code, "\xEF\xBB\xBF", 3)) { code += 3; len -= 3; }  /* UTF-8 BOM */
     int rc = luaL_loadbufferx(L, code, len, "=scene", "t");
     if (rc == LUA_OK) rc = lua_pcall(L, 0, 0, 0);
-    free(src);
     if (rc != LUA_OK) { scene_set_error(scene, lua_tostring(L, -1)); lua_close(L); return FALSE; }
 
     /* Налаштування сцени: font = { name, size }, background = 0xRRGGBB */
@@ -332,7 +346,7 @@ BOOL scene_update_conditions(SceneRuntime *scene) {
 }
 
 static void push_mouse_input(lua_State *L, const SceneInput *input, BOOL enabled) {
-    lua_createtable(L, 0, 10);
+    lua_createtable(L, 0, 16);
     lua_pushboolean(L, enabled && input->inside);
     lua_setfield(L, -2, "inside");
     lua_pushboolean(L, enabled && input->left_down);
@@ -353,6 +367,18 @@ static void push_mouse_input(lua_State *L, const SceneInput *input, BOOL enabled
     lua_setfield(L, -2, "vx");
     lua_pushnumber(L, input->vy);
     lua_setfield(L, -2, "vy");
+    lua_pushnumber(L, input->press_x);
+    lua_setfield(L, -2, "press_x");
+    lua_pushnumber(L, input->press_y);
+    lua_setfield(L, -2, "press_y");
+    lua_pushnumber(L, input->drag_x);
+    lua_setfield(L, -2, "drag_x");
+    lua_pushnumber(L, input->drag_y);
+    lua_setfield(L, -2, "drag_y");
+    lua_pushnumber(L, enabled ? input->wheel : 0);
+    lua_setfield(L, -2, "wheel");
+    lua_pushboolean(L, enabled && input->released);
+    lua_setfield(L, -2, "released");
 }
 
 void scene_frame(SceneRuntime *scene, double t, double dt, const SceneInput *input, BOOL mouse_enabled) {

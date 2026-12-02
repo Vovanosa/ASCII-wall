@@ -21,6 +21,7 @@
 #include <wchar.h>
 #include <time.h>
 #include "scene_runtime.h"
+#include "../discover/discover.h"
 #include "monitors.h"
 #include "../settings/settings_ui.h"
 #include "windows_paths.h"
@@ -54,6 +55,8 @@ typedef struct WallpaperView {
     HWND window;
     UINT dpi;
     int symbol_size;
+    unsigned wallpaper_scene;
+    DiscoverPreferences discover_preferences;
     CellRenderer renderer;
     SceneRuntime runtime;
     WCHAR profile[MONITOR_SECTION_LENGTH];
@@ -176,15 +179,21 @@ static void prepare_first_frame(WallpaperView *view) {
     QueryPerformanceCounter(&now);
     double t = (double)(now.QuadPart - g.t0.QuadPart) / g.qpf.QuadPart;
     const SceneInput input = {0};
-    scene_frame(&view->runtime, t, 1.0 / target_fps(), &input, FALSE);
+    scene_frame(&view->runtime, t, view->wallpaper_scene ? 0 : 1.0 / target_fps(), &input, FALSE);
     InvalidateRect(view->window, NULL, FALSE);
 }
 
 static void load_scene(WallpaperView *view) {
     if (!view->window) return;
     view->loaded = TRUE;
-    if (scene_load(&view->runtime, g.scene, render_target(view))) {
-        if (!g.screen_saver && g.mouse_interactions && !g.mouse_hook)
+    view->runtime.ini = view->wallpaper_scene ? NULL : g.ini;
+    view->runtime.read_value = view->wallpaper_scene ? discover_read_value : NULL;
+    view->runtime.value_context = &view->discover_preferences;
+    BOOL loaded = view->wallpaper_scene
+        ? discover_load(&view->runtime, view->discover_preferences.entry, render_target(view))
+        : scene_load(&view->runtime, g.scene, render_target(view));
+    if (loaded) {
+        if (!view->wallpaper_scene && !g.screen_saver && g.mouse_interactions && !g.mouse_hook)
             scene_set_error(&view->runtime, "could not enable mouse interactions");
         prepare_first_frame(view);
     }
@@ -250,7 +259,7 @@ static void weather_tick(void) {
     }
     time_t timestamp = time(NULL);
     for (WallpaperView *view = g.views; view; view = view->next)
-        update_live_scene(view, timestamp);
+        if (!view->wallpaper_scene) update_live_scene(view, timestamp);
     if (live_weather_active(&g.weather_config) || g.weather_request.worker)
         SetTimer(g.ctl, TM_WEATHER, g.weather_request.worker ? 500 : 15000, NULL);
 }
@@ -271,6 +280,10 @@ static void configure_live_conditions(BOOL same_scene, BOOL scene_file_changed) 
     LiveWeatherConfig shared = bundled ? live_weather_read(g.ini) : (LiveWeatherConfig){0};
     LiveWeatherConfig aggregate = { .city = shared.city };
     for (WallpaperView *view = g.views; view; view = view->next) {
+        if (view->wallpaper_scene) {
+            view->weather = (LiveWeatherConfig){0};
+            continue;
+        }
         LiveWeatherConfig next = live_weather_scene_config(g.ini, view->profile, shared);
         BOOL active = live_weather_active(&next);
         BOOL was_active = live_weather_active(&view->weather);
@@ -298,11 +311,18 @@ static void configure_live_conditions(BOOL same_scene, BOOL scene_file_changed) 
     }
     g.weather_config = aggregate;
     for (WallpaperView *view = g.views; view; view = view->next) {
+        if (view->wallpaper_scene) {
+            discover_read_preferences(&view->discover_preferences, discover_wallpaper_entry(view->wallpaper_scene), g.ini);
+            view->pending_weather = FALSE;
+            view->runtime.live = (LiveSceneValues){0};
+            if (!view->loaded) load_scene(view);
+            continue;
+        }
         BOOL settings_changed = scene_settings_changed(&view->runtime, bundled);
         BOOL was_pending = view->pending_weather;
         LiveSceneValues ready = live_weather_resolve(&view->weather, &g.weather_snapshot, now);
         view->pending_weather = live_weather_active(&view->weather) && !ready.follow &&
-            same_scene && view->runtime.running && (new_source || was_pending);
+            same_scene && view->loaded && view->runtime.running && (new_source || was_pending);
         if (view->pending_weather) continue;
         if (scene_file_changed || settings_changed || was_pending || !view->loaded) {
             view->runtime.live = ready;
@@ -349,6 +369,11 @@ static void check_reload(void) {
     if (ini_changed || scene_file_changed) {
         g.scene_time = ts;
         configure_live_conditions(same_scene, scene_file_changed);
+    } else {
+        for (WallpaperView *view = g.views; view; view = view->next)
+            if (view->wallpaper_scene)
+                discover_read_preferences(&view->discover_preferences,
+                    discover_wallpaper_entry(view->wallpaper_scene), g.ini);
     }
 }
 
@@ -537,7 +562,8 @@ static void resize_wallpaper(WallpaperView *view, DesktopDisplay display, int sy
     if (dpi) view->dpi = dpi;
     reset_mouse_input(view);
     if (scene_resize_renderer(&view->runtime, render_target(view))) {
-        scene_reinitialize(&view->runtime);
+        if (view->wallpaper_scene) scene_refresh_grid(&view->runtime);
+        else scene_reinitialize(&view->runtime);
         prepare_first_frame(view);
     }
 }
@@ -582,6 +608,13 @@ static void sync_wallpaper(void) {
         WCHAR section[MONITOR_SECTION_LENGTH] = L"";
         if (!profiles.shared && profile) monitor_profile_section(profile->number, section, TRUE);
         wcscpy(view->profile, section);
+        unsigned wallpaper = profiles.shared ? profiles.wallpaper_scene : profile ? profile->wallpaper_scene : 0;
+        if (discover_wallpaper_entry(wallpaper) == SIZE_MAX) wallpaper = 0;
+        if (wallpaper != view->wallpaper_scene) {
+            view->wallpaper_scene = wallpaper;
+            view->loaded = FALSE;
+            reset_mouse_input(view);
+        }
         if (!view->window) {
             if (!attachment_attempted) {
                 parent = desktop_parent(&icons, parent_covers_display(existing_parent, display->bounds)
@@ -615,8 +648,9 @@ static void update_mouse_input(WallpaperView *view, POINT screen) {
     int px = screen.x - view->display.bounds.left, py = screen.y - view->display.bounds.top;
     double x = (double)px / max(1, view->renderer.cell_width);
     double y = (double)py / max(1, view->renderer.cell_height);
+    int rows = view->wallpaper_scene ? view->renderer.rows : view->renderer.visible_rows;
     BOOL inside = px >= 0 && py >= 0
-        && x < view->renderer.cols && y < view->renderer.visible_rows;
+        && x < view->renderer.cols && y < rows;
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
 
@@ -641,6 +675,10 @@ static void update_mouse_input(WallpaperView *view, POINT screen) {
     if (inside) {
         view->mouse.frame.x = x;
         view->mouse.frame.y = y;
+        if (view->mouse.frame.left_down) {
+            view->mouse.frame.drag_x = x;
+            view->mouse.frame.drag_y = y;
+        }
     }
     view->mouse.frame.inside = inside;
     view->mouse.last_move = now;
@@ -655,7 +693,7 @@ static BOOL cursor_over_desktop(POINT p) {
     return !wcscmp(class_name, L"Progman") || !wcscmp(class_name, L"WorkerW");
 }
 
-static void route_mouse_input(POINT point, BOOL over_desktop, WPARAM message) {
+static void route_mouse_input(POINT point, BOOL over_desktop, WPARAM message, int wheel_delta) {
     WallpaperView *view = NULL;
     if (over_desktop) {
         for (WallpaperView *candidate = g.views; candidate; candidate = candidate->next) {
@@ -665,21 +703,37 @@ static void route_mouse_input(POINT point, BOOL over_desktop, WPARAM message) {
             }
         }
     }
-    if (g.pointer_view && g.pointer_view != view) reset_mouse_input(g.pointer_view);
+    if (message == WM_MOUSEWHEEL) {
+        if (view) view->mouse.frame.wheel += (double)wheel_delta / WHEEL_DELTA;
+        return;
+    }
+    if (g.pointer_view && g.pointer_view != view) {
+        WallpaperView *previous = g.pointer_view;
+        double wheel = previous->mouse.frame.wheel;
+        reset_mouse_input(previous);
+        previous->mouse.frame.wheel = wheel;
+    }
     g.pointer_view = view;
     if (!view) return;
     update_mouse_input(view, point);
-    if (message == WM_LBUTTONDOWN && view->mouse.frame.inside)
-        view->mouse.frame.left_down = view->mouse.frame.pressed = TRUE;
-    else if (message == WM_LBUTTONUP)
-        view->mouse.frame.left_down = FALSE;
+    SceneInput *input = &view->mouse.frame;
+    if (message == WM_LBUTTONDOWN && input->inside) {
+        input->left_down = input->pressed = TRUE;
+        input->released = FALSE;
+        input->press_x = input->drag_x = input->x;
+        input->press_y = input->drag_y = input->y;
+    } else if (message == WM_LBUTTONUP && input->left_down) {
+        input->left_down = FALSE;
+        input->released = input->inside;
+    }
 }
 
 static LRESULT CALLBACK mouse_hook_proc(int code, WPARAM message, LPARAM data) {
     if (code >= 0 && g.mouse_interactions && !g.screen_saver &&
-        (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP)) {
+        (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
+         message == WM_MOUSEWHEEL)) {
         const MSLLHOOKSTRUCT *event = (const MSLLHOOKSTRUCT *)data;
-        route_mouse_input(event->pt, cursor_over_desktop(event->pt), message);
+        route_mouse_input(event->pt, cursor_over_desktop(event->pt), message, (SHORT)HIWORD(event->mouseData));
     }
     return CallNextHookEx(g.mouse_hook, code, message, data);
 }
@@ -690,7 +744,10 @@ static void update_mouse_hook(void) {
         g.mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, mouse_hook_proc, GetModuleHandleW(NULL), 0);
     else if (!needed && g.mouse_hook && UnhookWindowsHookEx(g.mouse_hook))
         g.mouse_hook = NULL;
-    if (!needed && g.pointer_view) reset_mouse_input(g.pointer_view);
+    if (!needed) {
+        for (WallpaperView *view = g.views; view; view = view->next) reset_mouse_input(view);
+        g.pointer_view = NULL;
+    }
 }
 
 static BOOL update_preview_bounds(WallpaperView *view) {
@@ -722,7 +779,8 @@ static void tick(void) {
         SceneInput *input = &view->mouse.frame;
         scene_frame(&view->runtime, t, min(dt, max_dt), input, g.mouse_interactions && !g.screen_saver);
         input->dx = input->dy = input->vx = input->vy = 0;
-        input->pressed = input->moved = FALSE;
+        input->wheel = 0;
+        input->pressed = input->released = input->moved = FALSE;
         HDC dc = GetDC(view->window);
         if (dc) {
             renderer_present(&view->renderer, dc);
@@ -1102,7 +1160,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
                             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
     g.dir_watch = FindFirstChangeNotificationW(g.dir, TRUE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
-    g.ini_watch = FindFirstChangeNotificationW(g.config_dir, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
+    g.ini_watch = FindFirstChangeNotificationW(g.config_dir, TRUE,
+        FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
     set_running(TRUE);
     if (open_settings && !screen_saver) PostMessageW(g.ctl, WM_APP_SETTINGS, 0, 0);
 
