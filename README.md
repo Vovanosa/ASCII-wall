@@ -1,6 +1,6 @@
 # AsciiWall
 
-AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. Its interactive ASCII campfire has four seasons, seasonal weather, and a customizable sky. The wallpaper and screensaver work offline. Wallpaper animation pauses when another window covers the desktop.
+AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. An animated ASCII campfire flickers behind your desktop icons on the primary display. Pick a season, set the weather and sky, or let the scene follow a city’s local conditions. The wallpaper and screensaver work offline with manual settings.
 
 <a href="https://get.microsoft.com/installer/download/9NH80RSL0XN7?referrer=appbadge">
   <img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Download AsciiWall from the Microsoft Store">
@@ -8,65 +8,63 @@ AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. Its i
 
 [**Download from GitHub Releases**](https://github.com/Vovanosa/ASCII-wall/releases/latest)
 
-![AsciiWall's campfire, snowfall, tree shake, and Quiet Night preset](docs/media/campfire-demo.gif)
+![Animated winter campfire with snowfall, a tree shedding snow, and the Quiet Night preset](docs/media/campfire-demo.gif)
 
-## Install
+## Install and get started
 
-Use the Microsoft Store badge above for installation and Store-managed updates. GitHub Releases offers two download options.
+- **Microsoft Store** provides installation and Store-managed updates.
+- **GitHub Setup** adds Start menu shortcuts and uninstall support. The installer is unsigned, so Microsoft Defender SmartScreen may show **Unknown publisher**. [Verify your download with the matching SHA-256 file](RELEASING.md#verify-a-download).
+- **GitHub ZIP** is portable. Extract the complete archive, keep its files together, and open `asciiwall.exe`.
 
-- Choose **Setup** for Start menu shortcuts and uninstall support.
-- Choose **ZIP** for a portable copy. Extract the whole archive, keep the files together, and open `asciiwall.exe`.
+Open **AsciiWall Settings** from the tray icon or the installed Start menu shortcut. Choose a look in **Presets**, then select **Save** to apply it.
 
-The current GitHub installer is unsigned. Microsoft Defender SmartScreen may show **Unknown publisher** when you open the download. Get AsciiWall from the release page above and use the matching SHA-256 file to verify the download. [Verify a release download](RELEASING.md#verify-a-download)
+## Four seasons, ten presets
 
-### Code signing policy
+| Winter · Snowstorm | Spring · Spring Shower |
+| --- | --- |
+| ![Heavy snow falls around a campfire under a full moon](docs/media/scene-snowstorm.png) | [![Animated Spring Shower preset with rain, ground splashes, and a flickering campfire](docs/media/scene-spring-shower.gif)](docs/media/scene-spring-shower.png) |
 
-AsciiWall is applying to the SignPath Foundation for GitHub release signing. If the application is approved, free code signing will be provided by [SignPath.io](https://signpath.io/), with a certificate from the [SignPath Foundation](https://signpath.org/).
+| Summer · Summer Day | Autumn · Autumn Glow |
+| --- | --- |
+| ![Sunlight over dense green trees and grass](docs/media/scene-summer-day.png) | [![Animated Autumn Glow preset with falling leaves and rising embers at sunset](docs/media/scene-autumn-glow.gif)](docs/media/scene-autumn-glow.png) |
 
-[Volodymyr Mykhailiuk (@Vovanosa)](https://github.com/Vovanosa) is the project author, reviewer, and signing approver. He reviews external contributions before merge and manually approves each release signing request. Project members must use multi-factor authentication on GitHub and SignPath. Signing requests cover AsciiWall binaries built from the public source by the [GitHub Actions release workflow](.github/workflows/release.yml).
+Select an animation to open its full-size screenshot.
 
-See the [AsciiWall privacy policy](PRIVACY.md) for how the app handles local settings and Store update checks.
+In **Scene → Season and Weather**, choose **Day**, **Sunset**, or **Night**. Clear skies are available year-round, with snow in winter and rain in spring, summer, and autumn. Fine-tune the fire, precipitation, clouds, and sky from Settings.
 
-## Preset scenes
+![AsciiWall Settings showing all ten built-in presets and the controls for saving and opening presets](docs/media/settings.png)
 
-| Classic Campfire | Quiet Night | Snowstorm |
-| --- | --- | --- |
-| ![An amber campfire between evergreen trees under a starry sky](docs/media/scene-classic.png) | ![A low fire and a crescent moon in a quiet forest](docs/media/scene-quiet-night.png) | ![A full moon over a brighter fire, heavy snowfall, and snow-covered trees](docs/media/scene-snowstorm.png) |
+Use **Save preset…** to keep a custom look as an `.awpreset` file you can share. **Open file…** previews what an imported preset changes before you apply it. Press **Ctrl+F** to find a setting, **Save** to apply your changes, or **Cancel** to discard them.
 
-## Make it yours
+## Live Conditions
 
-Open **AsciiWall Settings** from the tray or Start menu.
+In **Scene → Live Conditions**, turn on **Use Live Conditions**, search for a city or postal code, select a result, and choose **Save**. You can follow the city’s weather, season, time of day, cloud cover, and wind independently.
 
-![The native AsciiWall Settings window](docs/media/settings.png)
+![Live Conditions in AsciiWall Settings with Bucharest selected and all five options enabled](docs/media/settings-live-conditions.png)
 
-- **Presets** has ten built-in looks, from **Classic Campfire** and **Winter Sunset** to **Spring Shower**, **Summer Day**, and **Autumn Drizzle**.
-- Choose a season and time of day in **Scene → Season and Weather**. Clear is available in every season. Winter offers Snow, while Spring, Summer, and Autumn offer Rain. Switching seasons keeps Clear or changes the precipitation to match. Decorative tree lights are available only in Winter. A manual season change turns them off in the draft.
-- Use **Snow** or **Rain** to adjust precipitation or enable it with a section preset. In **Sky**, set cloud coverage and choose Mixed, Small, Medium, or Large clouds. **Sky** also controls the moon at sunset or night and shooting stars at night. **Stars** is active at night.
-- **Size** adjusts the composition. **Apply full size profile** also adjusts fire, weather tuning, and effects for your current season.
-- In **Scene → Live Conditions**, turn on **Use Live Conditions**, select a city, and choose which effects to follow. Click **Save** to apply. The current scene stays visible while the new city's data loads. AsciiWall checks about every 15 minutes and remembers the city and effect choices when you turn live conditions off. The screensaver can use the wallpaper's cached conditions. [Weather data by Open-Meteo](https://open-meteo.com/) · [City data by GeoNames](https://www.geonames.org/)
-- Save a named `.awpreset` to reuse or share scene values. Older presets keep your current season, weather, and time of day. Tuning for other conditions is saved for when those effects are active.
-- Press **Ctrl+F** to find a setting. Choose **Save** to apply your draft or **Cancel** to discard it.
-- Use **System** to enable the wallpaper, control its frame rate and startup, or select AsciiWall as your account's screensaver. Windows manages the idle timeout and sign-in options.
+The wallpaper keeps the current scene visible while it fetches data for the new city. It refreshes about every 15 minutes while Live Conditions is active. The screensaver can use the wallpaper’s cached conditions. Turning Live Conditions off returns the scene to manual settings and keeps your city and effect choices for next time.
 
-![Sky settings for moon phase, cloud coverage, and shooting stars](docs/media/settings-sky.png)
+[Weather data by Open-Meteo](https://open-meteo.com/) · [City data by GeoNames](https://www.geonames.org/) · [AsciiWall privacy policy](PRIVACY.md)
 
-In Snow weather, hold the left mouse button over the desktop to gather snow, then release it to let the flakes fall into the foreground. In Winter, click snowy trees in Clear or Snow to shake snow off their branches. It stays off until the scene reloads. In Autumn, click a tree to shake loose leaves that drift with the wind. Every click can release more leaves. Nearby pointer movement can disturb the fire or leave a trail on the ground. Desktop icons and their context menus remain usable. Setting Fire power or Fire speed to zero hides the campfire, including its logs, embers, and glow.
+## Wallpaper and screensaver
 
-Settings are stored in `%APPDATA%\AsciiWall\settings.ini`. [About the author](ABOUT.md)
+- **Wallpaper.** On the desktop, hold the left mouse button to gather falling snow, then release it to let the flakes fall. Click snowy winter trees to shake off snow or autumn trees to shake loose leaves. Moving the pointer near the fire can stir it or leave trails on the ground. Desktop icons remain clickable, and the animation pauses when another window covers the desktop work area.
+- **Screen settings.** Open **System → Screen** to enable the wallpaper, set frame rates for plugged-in and battery use, or turn on **Run at Windows startup**.
+- **Screensaver.** Open **System → Screensaver** and select **Start screensaver now** to try it. To use it when the PC is idle, enable **Use AsciiWall as this account’s screensaver** and save. Windows controls the idle timeout and sign-in options.
 
-## Microsoft Store updates
+Settings are stored in `%APPDATA%\AsciiWall\settings.ini`.
 
-With the Store edition of AsciiWall 0.2.2 or newer, select the version number in Settings to check for updates. If an update is available, choose **Open Microsoft Store** to install it. AsciiWall also checks when you open Settings, at most once every 24 hours. Turn off **Automatically check for updates** under **System → Screen** to disable checks initiated by AsciiWall.
+### Microsoft Store updates
 
-![Screen settings showing the clickable version and automatic update preference](docs/media/settings-system.png)
+In the Store edition of AsciiWall 0.2.2 or newer, select the version number in Settings to check for updates. If one is available, choose **Open Microsoft Store** to install it. AsciiWall also checks when you open Settings, at most once every 24 hours. You can turn off these app-initiated checks under **System → Screen → Automatically check for updates**.
 
 ## Feedback
 
-Share how installation, Settings, or the wallpaper worked on your PC. Include the AsciiWall version and the wording of any Windows prompt. [Send feedback on GitHub](https://github.com/Vovanosa/ASCII-wall/issues/new/choose)
+For installation, Settings, or wallpaper issues, include your AsciiWall version and the wording of any Windows prompt. [Send feedback on GitHub](https://github.com/Vovanosa/ASCII-wall/issues/new/choose) · [About the author](ABOUT.md)
 
 ## Build from source
 
-Building requires Windows x64 and [w64devkit](https://github.com/skeeto/w64devkit), which provides GCC and Make. From the project directory:
+Build on Windows x64 with GCC and Make from [w64devkit](https://github.com/skeeto/w64devkit). Run these commands from a w64devkit shell in the project directory.
 
 ```text
 make
@@ -75,17 +73,14 @@ make test-windows
 make package
 ```
 
-To build the Windows installer, also install [Inno Setup 6](https://jrsoftware.org/isinfo.php), then run:
+`make` builds the wallpaper executable and screensaver in `dist/`. `make package` writes the ZIP and checksum to `build/`. To build the Setup installer, install Inno Setup 6 and run `make installer`. [Inno Setup](https://jrsoftware.org/isinfo.php) · [Development and release guide](RELEASING.md)
 
-```text
-make installer
-```
+## Code signing policy
 
-Release files are created under `build\`. End users do not need w64devkit or Inno Setup.
-The root `VERSION` file is the single source for the version shown in Settings and used in release filenames.
+AsciiWall is applying to the SignPath Foundation for GitHub release signing. If the application is approved, SignPath.io will provide free code signing with a certificate from the SignPath Foundation. [SignPath.io](https://signpath.io/) · [SignPath Foundation](https://signpath.org/)
 
-For local development, release testing, and publishing new versions, see [RELEASING.md](RELEASING.md).
+Volodymyr Mykhailiuk (@Vovanosa) is the project author, reviewer, and signing approver. He reviews external contributions before merge and manually approves each release signing request. Project members must use multi-factor authentication on GitHub and SignPath. Signing requests cover AsciiWall binaries built from the public source by the GitHub Actions release workflow. [Maintainer](https://github.com/Vovanosa) · [Release workflow](.github/workflows/release.yml)
 
 ## License
 
-AsciiWall is licensed under the MIT License; see [LICENSE](LICENSE). Lua's license is included in `dist\THIRD_PARTY_NOTICES.txt`.
+AsciiWall is licensed under the MIT License. Lua’s license is included in the third-party notices. [MIT License](LICENSE) · [Third-party notices](dist/THIRD_PARTY_NOTICES.txt)
