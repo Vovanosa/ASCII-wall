@@ -76,32 +76,47 @@ void setting_format(const SettingDefinition *c, double value, WCHAR *out, size_t
              (c->decimals == 1 ? L"%.1f" : L"%.2f"), value);
 }
 
-static double read_setting(const WCHAR *ini, const SettingDefinition *c) {
+static BOOL scene_section(const WCHAR *section) {
+    return !wcscmp(section, L"scene");
+}
+
+static int read_scene_int(const WCHAR *ini, const WCHAR *profile, const WCHAR *key, int fallback) {
+    int shared = (int)GetPrivateProfileIntW(L"scene", key, fallback, ini);
+    return profile ? (int)GetPrivateProfileIntW(profile, key, shared, ini) : shared;
+}
+
+static double read_setting(const WCHAR *ini, const WCHAR *profile, const SettingDefinition *c) {
     WCHAR text[64], *end = NULL;
-    GetPrivateProfileStringW(c->section, c->key, L"", text, ARRAYSIZE(text), ini);
+    if (!profile || !scene_section(c->section) ||
+        !GetPrivateProfileStringW(profile, c->key, L"", text, ARRAYSIZE(text), ini))
+        GetPrivateProfileStringW(c->section, c->key, L"", text, ARRAYSIZE(text), ini);
     if (!text[0]) return c->def;
     double v = wcstod(text, &end);
     return end && *end == 0 && isfinite(v) ? v : c->def;
 }
 
 SettingsChoices settings_read_draft(const WCHAR *ini, SettingsDraft *draft) {
-    draft->live = live_weather_read(ini);
+    return settings_read_scene_draft(ini, NULL, draft);
+}
+
+SettingsChoices settings_read_scene_draft(const WCHAR *ini, const WCHAR *profile, SettingsDraft *draft) {
+    draft->live = live_weather_scene_config(ini, profile, live_weather_read(ini));
     for (int i = 0; i < SETTING_COUNT; i++) {
         const SettingDefinition *definition = &settings_definitions[i];
         SettingValue *value = &draft->values[i];
-        value->saved_raw = read_setting(ini, definition);
+        value->saved_raw = read_setting(ini, profile, definition);
         value->draft = setting_snap(definition, value->saved_raw);
     }
     SettingValue *weather = &draft->values[SETTING_WEATHER];
     weather->draft = settings_season_weather((int)draft->values[SETTING_SEASON].draft, (int)weather->draft);
-    int size = GetPrivateProfileIntW(L"scene", L"size", 1, ini);
+    int size = read_scene_int(ini, profile, L"size", 1);
     return (SettingsChoices){
         .size = size >= 1 && size <= 3 ? size : 1,
-        .lights = GetPrivateProfileIntW(L"scene", L"tree_lights", 1, ini) != 0,
+        .lights = read_scene_int(ini, profile, L"tree_lights", 1) != 0,
         .wallpaper = GetPrivateProfileIntW(L"engine", L"enabled", 1, ini) != 0,
         .automatic_updates = GetPrivateProfileIntW(L"engine", settings_automatic_updates_key, 1, ini) != 0,
         .mouse = GetPrivateProfileIntW(L"engine", L"mouse_interactions", 1, ini) != 0,
-        .permanent_trails = GetPrivateProfileIntW(L"scene", L"ground_trace_permanent", 0, ini) != 0,
+        .permanent_trails = read_scene_int(ini, profile, L"ground_trace_permanent", 0) != 0,
     };
 }
 
@@ -151,34 +166,130 @@ static BOOL write_ini_choice(const WCHAR *path, const WCHAR *section, const WCHA
     return WritePrivateProfileStringW(section, key, text, path);
 }
 
+static BOOL write_settings(const WCHAR *path, const WCHAR *profile,
+                           const SettingsDraft *draft, SettingsChoices choices, BOOL seed) {
+    const WCHAR *scene = profile ? profile : L"scene";
+    for (int i = 0; i < SETTING_COUNT; i++) {
+        const SettingDefinition *definition = &settings_definitions[i];
+        const SettingValue *value = &draft->values[i];
+        BOOL is_scene = scene_section(definition->section);
+        if (profile && !is_scene) continue;
+        BOOL changed = value_changed(definition, value);
+        if (!changed && !seed) continue;
+        WCHAR text[48];
+        if (changed) setting_format(definition, value->draft, text, ARRAYSIZE(text));
+        else swprintf(text, ARRAYSIZE(text), L"%.17g", value->saved_raw);
+        if (!WritePrivateProfileStringW(is_scene ? scene : definition->section, definition->key, text, path))
+            return FALSE;
+    }
+    const SettingsChoices *saved = &draft->saved_choices;
+    BOOL scene_written = write_ini_choice(path, scene, L"size", choices.size, seed ? -1 : saved->size)
+        && write_ini_choice(path, scene, L"tree_lights", choices.lights, seed ? -1 : saved->lights)
+        && write_ini_choice(path, scene, L"ground_trace_permanent", choices.permanent_trails,
+                            seed ? -1 : saved->permanent_trails);
+    if (!scene_written) return FALSE;
+    if (profile)
+        return write_ini_choice(path, scene, L"live_enabled", draft->live.enabled,
+                                seed ? -1 : draft->saved_live.enabled)
+            && write_ini_choice(path, scene, L"live_follow", draft->live.follow,
+                                seed ? -1 : (int)draft->saved_live.follow);
+    return write_ini_choice(path, L"engine", L"enabled", choices.wallpaper, saved->wallpaper)
+        && write_ini_choice(path, L"engine", settings_automatic_updates_key,
+                            choices.automatic_updates, saved->automatic_updates)
+        && write_ini_choice(path, L"engine", L"mouse_interactions", choices.mouse, saved->mouse)
+        && (live_weather_same(&draft->live, &draft->saved_live) || live_weather_write(path, &draft->live));
+}
+
+static BOOL seed_scene(const WCHAR *path, const WCHAR *section) {
+    DWORD capacity = 512;
+    WCHAR *values = NULL;
+    for (;;) {
+        WCHAR *next = realloc(values, capacity * sizeof *next);
+        if (!next) { free(values); return FALSE; }
+        values = next;
+        if (GetPrivateProfileSectionW(L"scene", values, capacity, path) < capacity - 2) break;
+        if (capacity >= 1024 * 1024) { free(values); return FALSE; }
+        capacity *= 2;
+    }
+    BOOL written = WritePrivateProfileSectionW(section, values, path);
+    free(values);
+    return written;
+}
+
+static BOOL write_monitor_settings(const WCHAR *path, const MonitorSettingsDraft *monitors, size_t count) {
+    MonitorProfiles stored;
+    if (!monitor_profiles_read(path, &stored)) return FALSE;
+    unsigned next = 1;
+    BOOL written = TRUE;
+    for (size_t i = 0; written && i < stored.count; i++) {
+        if (stored.items[i].number >= next) next = stored.items[i].number + 1;
+        if (monitor_profile_is_current(&stored.items[i])) continue;
+        WCHAR section[MONITOR_SECTION_LENGTH];
+        monitor_profile_section(stored.items[i].number, section, FALSE);
+        written = WritePrivateProfileStringW(section, NULL, NULL, path);
+        monitor_profile_section(stored.items[i].number, section, TRUE);
+        written = written && WritePrivateProfileStringW(section, NULL, NULL, path);
+    }
+    for (size_t i = 0; written && i < count; i++) {
+        const MonitorSettingsDraft *edit = &monitors[i];
+        if (!edit->enabled_changed && !edit->symbol_size_changed && !edit->scene_changed &&
+            !edit->reassign) continue;
+        const MonitorProfile *existing = monitor_profile_find(&stored, edit->profile.identity);
+        MonitorProfile profile = edit->profile;
+        if (edit->reassign) {
+            for (size_t j = 0; j < stored.count; j++)
+                if (stored.items[j].number == edit->reassign) existing = &stored.items[j];
+            if (!existing || existing->number != edit->reassign) { written = FALSE; break; }
+            const MonitorProfile *destination = monitor_profile_find(&stored, profile.identity);
+            if ((destination ? destination->number : 0) != edit->replace_profile) {
+                written = FALSE;
+                break;
+            }
+            if (destination && destination->number != existing->number) {
+                WCHAR destination_section[MONITOR_SECTION_LENGTH];
+                monitor_profile_section(destination->number, destination_section, FALSE);
+                written = WritePrivateProfileStringW(destination_section, NULL, NULL, path);
+                if (!written) break;
+                monitor_profile_section(destination->number, destination_section, TRUE);
+                written = WritePrivateProfileStringW(destination_section, NULL, NULL, path);
+                if (!written) break;
+            }
+        }
+        if (!existing && next == UINT_MAX) { written = FALSE; break; }
+        profile.number = existing ? existing->number : next++;
+        if (existing && !edit->enabled_changed) profile.enabled = existing->enabled;
+        if (existing && !edit->symbol_size_changed) profile.symbol_size = existing->symbol_size;
+        written = monitor_profile_write(path, &profile);
+        if (written && edit->scene_changed) {
+            WCHAR section[MONITOR_SECTION_LENGTH];
+            monitor_profile_section(profile.number, section, TRUE);
+            BOOL seed = !GetPrivateProfileIntW(section, L"profile_initialized", 0, path);
+            written = (!seed || seed_scene(path, section))
+                && write_settings(path, section, &edit->draft, edit->choices, seed)
+                && WritePrivateProfileStringW(section, L"profile_initialized", L"1", path);
+        }
+    }
+    monitor_profiles_free(&stored);
+    return written;
+}
+
 BOOL settings_save_draft(const WCHAR *ini, const SettingsDraft *draft, SettingsChoices choices) {
-    if (!settings_draft_changed(draft, choices)) return TRUE;
+    return settings_save_monitor_drafts(ini, draft, choices, NULL, 0, -1);
+}
+
+BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared, SettingsChoices choices,
+                                  const MonitorSettingsDraft *monitors, size_t count, int shared_mode) {
+    if (!settings_draft_changed(shared, choices) && !count && shared_mode < 0) return TRUE;
     WCHAR directory[MAX_PATH], temporary[MAX_PATH];
     if (!settings_file_directory(ini, directory) || !GetTempFileNameW(directory, L"awi", 0, temporary))
         return FALSE;
 
     // Start from the latest file so edits to untouched settings survive Save.
-    BOOL written = CopyFileW(ini, temporary, FALSE);
-    for (int i = 0; i < SETTING_COUNT && written; i++) {
-        const SettingDefinition *definition = &settings_definitions[i];
-        const SettingValue *value = &draft->values[i];
-        if (!value_changed(definition, value)) continue;
-        WCHAR text[32];
-        setting_format(definition, value->draft, text, ARRAYSIZE(text));
-        written = WritePrivateProfileStringW(definition->section, definition->key, text, temporary);
-    }
-    const SettingsChoices *saved = &draft->saved_choices;
-    if (written)
-        written = write_ini_choice(temporary, L"scene", L"size", choices.size, saved->size)
-            && write_ini_choice(temporary, L"scene", L"tree_lights", choices.lights, saved->lights)
-            && write_ini_choice(temporary, L"engine", L"enabled", choices.wallpaper, saved->wallpaper)
-            && write_ini_choice(temporary, L"engine", settings_automatic_updates_key,
-                                choices.automatic_updates, saved->automatic_updates)
-            && write_ini_choice(temporary, L"engine", L"mouse_interactions", choices.mouse, saved->mouse)
-            && write_ini_choice(temporary, L"scene", L"ground_trace_permanent",
-                                choices.permanent_trails, saved->permanent_trails);
-    if (written && !live_weather_same(&draft->live, &draft->saved_live))
-        written = live_weather_write(temporary, &draft->live);
+    BOOL written = CopyFileW(ini, temporary, FALSE)
+        && write_settings(temporary, NULL, shared, choices, FALSE)
+        && (shared_mode < 0 || WritePrivateProfileStringW(L"monitors", L"shared",
+                                                         shared_mode ? L"1" : L"0", temporary))
+        && (!count || write_monitor_settings(temporary, monitors, count));
     WritePrivateProfileStringW(NULL, NULL, NULL, temporary);
     if (written) written = MoveFileExW(temporary, ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     if (!written) DeleteFileW(temporary);

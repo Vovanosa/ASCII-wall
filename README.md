@@ -1,6 +1,6 @@
 # AsciiWall
 
-AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. An animated ASCII campfire flickers behind your desktop icons on the primary display. Pick a season, set the weather and sky, or let the scene follow a city’s local conditions. The wallpaper and screensaver work offline with manual settings.
+AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. By default, an animated ASCII campfire flickers behind the desktop icons on your primary display. Pick a season, set the weather and sky, or let the scene follow a city’s local conditions. The wallpaper and screensaver work offline with manual settings.
 
 <a href="https://get.microsoft.com/installer/download/9NH80RSL0XN7?referrer=appbadge">
   <img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Download AsciiWall from the Microsoft Store">

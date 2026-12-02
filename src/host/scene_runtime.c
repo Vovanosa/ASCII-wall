@@ -91,7 +91,96 @@ static int l_clear(lua_State *L) {
     renderer_clear(renderer, bg);
     return 0;
 }
-/* scene_value(name [, default]) — read a numeric value from the [scene] section */
+typedef struct SceneSetting {
+    WCHAR key[64];
+    double value;
+} SceneSetting;
+
+static BOOL profile_metadata(const WCHAR *key) {
+    return !_wcsicmp(key, L"profile_initialized") || !_wcsicmp(key, L"live_enabled") ||
+           !_wcsicmp(key, L"live_follow");
+}
+
+static BOOL read_scene_setting(const SceneRuntime *scene, const WCHAR *key, double *result) {
+    WCHAR value[64], *end;
+    if (!scene->profile_section || !*scene->profile_section ||
+        !GetPrivateProfileStringW(scene->profile_section, key, L"", value, ARRAYSIZE(value), scene->ini))
+        GetPrivateProfileStringW(L"scene", key, L"", value, ARRAYSIZE(value), scene->ini);
+    if (!value[0]) return FALSE;
+    *result = wcstod(value, &end);
+    return !*end;
+}
+
+static BOOL collect_scene_settings(const SceneRuntime *scene, const WCHAR *section,
+                                   BOOL ignore_metadata, SceneSetting **settings, size_t *count) {
+    DWORD capacity = 512;
+    WCHAR *keys = NULL;
+    for (;;) {
+        WCHAR *next = realloc(keys, capacity * sizeof *next);
+        if (!next) { free(keys); return FALSE; }
+        keys = next;
+        if (GetPrivateProfileStringW(section, NULL, L"", keys, capacity, scene->ini) < capacity - 2)
+            break;
+        if (capacity >= 1024 * 1024) { free(keys); return FALSE; }
+        capacity *= 2;
+    }
+
+    size_t available = 0;
+    for (const WCHAR *key = keys; *key; key += wcslen(key) + 1) available++;
+    if (!available) { free(keys); return TRUE; }
+    SceneSetting *next = realloc(*settings, (*count + available) * sizeof *next);
+    if (!next) { free(keys); return FALSE; }
+    *settings = next;
+    for (const WCHAR *key = keys; *key; key += wcslen(key) + 1) {
+        double value;
+        if (wcslen(key) >= ARRAYSIZE(next->key) || (ignore_metadata && profile_metadata(key)) ||
+            !read_scene_setting(scene, key, &value)) continue;
+        wcscpy(next[*count].key, key);
+        next[(*count)++].value = value;
+    }
+    free(keys);
+    return TRUE;
+}
+
+static int compare_scene_keys(const void *left, const void *right) {
+    const SceneSetting *a = left, *b = right;
+    return _wcsicmp(a->key, b->key);
+}
+
+BOOL scene_settings_changed(SceneRuntime *scene, BOOL ignore_profile_metadata) {
+    SceneSetting *settings = NULL;
+    size_t count = 0;
+    // Resolve shared keys through the same overrides used by Lua, including custom scene keys.
+    if (!collect_scene_settings(scene, L"scene", ignore_profile_metadata, &settings, &count) ||
+        (scene->profile_section && *scene->profile_section &&
+         !collect_scene_settings(scene, scene->profile_section, ignore_profile_metadata, &settings, &count))) {
+        free(settings);
+        return FALSE;
+    }
+    if (count) qsort(settings, count, sizeof *settings, compare_scene_keys);
+    size_t unique = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (unique && !compare_scene_keys(&settings[unique - 1], &settings[i])) continue;
+        if (unique != i) settings[unique] = settings[i];
+        unique++;
+    }
+    BOOL changed = unique != scene->setting_count;
+    for (size_t i = 0; !changed && i < unique; i++) {
+        const SceneSetting *old = &scene->settings[i];
+        changed = compare_scene_keys(old, &settings[i]) ||
+            memcmp(&old->value, &settings[i].value, sizeof old->value) != 0;
+    }
+    if (changed) {
+        free(scene->settings);
+        scene->settings = settings;
+        scene->setting_count = unique;
+    } else {
+        free(settings);
+    }
+    return changed;
+}
+
+/* scene_value(name [, default]) */
 static int l_scene_value(lua_State *L) {
     size_t n;
     const char *name = luaL_checklstring(L, 1, &n);
@@ -123,15 +212,10 @@ static int l_scene_value(lua_State *L) {
     a[n] = 0;
 
     WCHAR key[64];
-    WCHAR value[64];
-    MultiByteToWideChar(CP_UTF8, 0, a, -1, key, 64);
-    if (!GetPrivateProfileStringW(L"scene", key, L"", value, 64, scene_for_lua(L)->ini))
-        value[0] = 0;
-
-    WCHAR *end = NULL;
-    double v = value[0] ? wcstod(value, &end) : def;
-    if (!end || *end) v = def;
-    lua_pushnumber(L, v);
+    double value;
+    BOOL found = MultiByteToWideChar(CP_UTF8, 0, a, -1, key, ARRAYSIZE(key)) &&
+        read_scene_setting(scene_for_lua(L), key, &value);
+    lua_pushnumber(L, found ? value : def);
     return 1;
 }
 
@@ -289,6 +373,9 @@ void scene_frame(SceneRuntime *scene, double t, double dt, const SceneInput *inp
 
 void scene_close(SceneRuntime *scene) {
     if (scene->lua) lua_close(scene->lua);
+    free(scene->settings);
+    scene->settings = NULL;
+    scene->setting_count = 0;
     scene->lua = NULL;
     scene->running = FALSE;
 }

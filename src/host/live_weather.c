@@ -285,6 +285,15 @@ BOOL live_weather_same(const LiveWeatherConfig *a, const LiveWeatherConfig *b) {
         && !wcscmp(a->city.name, b->city.name) && !wcscmp(a->city.timezone, b->city.timezone);
 }
 
+LiveWeatherConfig live_weather_scene_config(const WCHAR *ini, const WCHAR *profile,
+                                           LiveWeatherConfig shared) {
+    if (profile && *profile) {
+        shared.enabled = GetPrivateProfileIntW(profile, L"live_enabled", shared.enabled, ini) != 0;
+        shared.follow = GetPrivateProfileIntW(profile, L"live_follow", shared.follow, ini) & LIVE_ALL;
+    }
+    return shared;
+}
+
 BOOL live_weather_write(const WCHAR *ini, const LiveWeatherConfig *config) {
     WCHAR follow[16], id[16], lat[40], lon[40];
     // settings.ini can be ANSI. Represent the display name losslessly in that file.

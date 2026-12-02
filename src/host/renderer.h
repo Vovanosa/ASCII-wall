@@ -13,6 +13,8 @@ typedef struct {
     HWND window;
     RECT bounds, work_area;
     BOOL preview;
+    UINT dpi;
+    int symbol_size;
 } RenderTarget;
 
 typedef struct {

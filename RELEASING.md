@@ -22,7 +22,7 @@ make test package installer
 make test-windows
 ```
 
-`make test-windows` opens a temporary Settings window to exercise search, presets, accessibility names, and save and cancel behavior. It checks that Save preserves untouched INI values, including hand-edited precision, and that Settings and the Save button remain visible when the work area shrinks at the same DPI. It also tests startup and screensaver registration through a private registry namespace. The tests use a temporary INI and leave the current profile's AsciiWall and Windows choices intact.
+`make test-windows` opens a temporary Settings window to exercise search, presets, accessibility names, and save and cancel behavior. It checks that Save preserves untouched INI values, including hand-edited precision, and that Settings and the Save button remain visible when the work area shrinks at the same DPI. It also tests startup and screensaver registration through a private registry namespace. The multi-monitor fixture exercises separate scene profiles, signed coordinates, mixed scaling, per-display pausing, and both Explorer attachment layouts on a private Windows desktop. A test with two Windows-recognized displays separately verifies the actual Explorer desktop. The automated tests use temporary INIs and leave the current profile's AsciiWall and Windows choices intact.
 
 Run `make run STORE_UPDATE_PREVIEW=1` to try the Store update controls in the local app. In Settings, hover over the version for the tooltip, then click it to see a simulated available update. **Open Microsoft Store** opens the AsciiWall listing. The **Automatically check for updates** checkbox is under **System → Screen** and uses your usual settings file. Run `make run` to return to the standard local build.
 

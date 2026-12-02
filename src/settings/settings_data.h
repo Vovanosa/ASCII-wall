@@ -3,10 +3,11 @@
 
 #include <windows.h>
 #include "../host/live_weather.h"
+#include "../host/monitors.h"
 
 enum {
     PAGE_PRESETS, PAGE_SCREEN, PAGE_SCREENSAVER, PAGE_LOOK, PAGE_LIVE, PAGE_SIZE, PAGE_SKY, PAGE_STARS, PAGE_WEATHER, PAGE_FIRE,
-    PAGE_TREES, PAGE_GROUND, PAGE_INTERACTION, PAGE_COUNT
+    PAGE_TREES, PAGE_GROUND, PAGE_INTERACTION, PAGE_MONITORS, PAGE_COUNT
 };
 
 enum { SETTING_COUNT = 39 };
@@ -40,14 +41,25 @@ typedef struct {
     LiveWeatherConfig live, saved_live;
 } SettingsDraft;
 
+typedef struct {
+    MonitorProfile profile;
+    SettingsDraft draft;
+    SettingsChoices choices;
+    BOOL enabled_changed, symbol_size_changed, scene_changed;
+    unsigned reassign, replace_profile;
+} MonitorSettingsDraft;
+
 int setting_index(const WCHAR *key);
 int settings_season_weather(int season, int weather);
 double setting_snap(const SettingDefinition *definition, double value);
 void setting_format(const SettingDefinition *definition, double value, WCHAR *out, size_t count);
 SettingsChoices settings_read_draft(const WCHAR *ini, SettingsDraft *draft);
+SettingsChoices settings_read_scene_draft(const WCHAR *ini, const WCHAR *profile, SettingsDraft *draft);
 void settings_remember_draft(SettingsDraft *draft, SettingsChoices choices);
 BOOL settings_draft_changed(const SettingsDraft *draft, SettingsChoices choices);
 BOOL settings_save_draft(const WCHAR *ini, const SettingsDraft *draft, SettingsChoices choices);
+BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared, SettingsChoices choices,
+                                  const MonitorSettingsDraft *monitors, size_t count, int shared_mode);
 BOOL settings_file_directory(const WCHAR *file, WCHAR *directory);
 
 #endif

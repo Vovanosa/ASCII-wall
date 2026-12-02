@@ -41,7 +41,8 @@ void renderer_present(CellRenderer *renderer, HDC dc) {
 
 /* Створює шрифт і (пере)розподіляє сітку під розмір монітора */
 const char *renderer_resize(CellRenderer *renderer, RenderTarget target) {
-    int height = MulDiv(renderer->style.font_size, GetDpiForSystem(), 96);
+    int symbol_size = target.symbol_size ? target.symbol_size : renderer->style.font_size;
+    int height = MulDiv(symbol_size, target.dpi ? target.dpi : GetDpiForSystem(), 96);
     if (target.preview)
         height = max(3, min(height, min(target.bounds.right / 36, target.bounds.bottom / 18)));
     HFONT f = CreateFontW(-height, 0, 0, 0, FW_NORMAL,
@@ -122,7 +123,8 @@ const char *renderer_resize(CellRenderer *renderer, RenderTarget target) {
         for (int i = 0; i < renderer->cols; i++) renderer->dx[i] = cw;
     }
     renderer->cell_width = cw; renderer->cell_height = chh;
-    renderer->visible_rows = min(renderer->rows, (target.work_area.bottom - target.bounds.top) / renderer->cell_height);
+    renderer->visible_rows = max(0, min(renderer->rows,
+        (target.work_area.bottom - target.bounds.top) / renderer->cell_height));
     if (target.preview) renderer->visible_rows = max(1, renderer->visible_rows);
     renderer->full_redraw = TRUE;
     return NULL;

@@ -2,8 +2,28 @@
 #include <assert.h>
 #include <windows.h>
 #include <commctrl.h>
+#include "../src/host/monitors.h"
 
 static RECT test_work_area;
+static size_t test_display_count;
+
+static BOOL test_displays(DesktopDisplays *displays) {
+    if (!test_display_count) return desktop_displays_read(displays);
+    static const DesktopDisplay fixtures[] = {
+        { .bounds = {0, 0, 1920, 1080}, .work = {0, 0, 1920, 1040},
+          .primary = TRUE, .name = L"Laptop display", .identity = L"fixture:laptop" },
+        { .bounds = {-1280, -180, 0, 844}, .work = {-1280, -180, 0, 804},
+          .name = L"Left display", .identity = L"fixture:left" },
+        { .bounds = {240, -1000, 1060, 0}, .work = {240, -1000, 1060, 0},
+          .name = L"Portrait display", .identity = L"fixture:portrait" }
+    };
+    assert(test_display_count <= ARRAYSIZE(fixtures));
+    displays->count = test_display_count;
+    displays->items = malloc(displays->count * sizeof *displays->items);
+    assert(displays->items);
+    memcpy(displays->items, fixtures, displays->count * sizeof *displays->items);
+    return TRUE;
+}
 
 static BOOL monitor_info(HMONITOR monitor, LPMONITORINFO info) {
     if (!GetMonitorInfoW(monitor, info)) return FALSE;
@@ -14,7 +34,9 @@ static BOOL monitor_info(HMONITOR monitor, LPMONITORINFO info) {
 static HRESULT WINAPI test_store_dialog(const TASKDIALOGCONFIG *dialog, int *choice, int *radio, BOOL *verified);
 #define TaskDialogIndirect test_store_dialog
 #define GetMonitorInfoW monitor_info
+#define desktop_displays_read test_displays
 #include "../src/settings/settings_ui.c"
+#undef desktop_displays_read
 #undef GetMonitorInfoW
 #undef TaskDialogIndirect
 #include <oleacc.h>
@@ -253,7 +275,7 @@ int wmain(void) {
     assert(GetPrivateProfileIntW(L"scene", L"cloud_size", 0, ini) == 2);
     assert(GetPrivateProfileIntW(L"scene", L"legacy_unknown", 0, ini) == 12);
     assert(GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 23);
-    WCHAR raw[32];
+    WCHAR raw[96];
     GetPrivateProfileStringW(L"scene", L"mouse_fire_power", L"", raw, ARRAYSIZE(raw), ini);
     assert(!wcscmp(raw, L"1.037"));
     assert(reloads == 1 && startup_writes == 0 && saver_writes == 0 && !IsWindowEnabled(s_save));
@@ -663,6 +685,105 @@ int wmain(void) {
     snapshot.utc_offset = 0;
     assert(live_weather_resolve(&live, &snapshot, before_utc_month_change).season == SEASON_AUTUMN);
     settings_ui_close();
+    test_display_count = 1;
+    write_bytes(ini, "[scene]\nseason=0\nfire_power=1.037\ncustom_scene_value=42\n");
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
+    assert(IsWindowVisible(s_nav[CATEGORY_MONITORS]) && s_monitors.count == 1);
+    SendMessageW(s_nav[CATEGORY_MONITORS], BM_CLICK, 0, 0);
+    assert(IsWindowVisible(s_monitors.symbol_size[0]) && IsWindowEnabled(s_monitors.symbol_size[0]));
+    settings_ui_close();
+    test_display_count = 3;
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
+    assert(IsWindowVisible(s_nav[CATEGORY_MONITORS]) && s_monitors.count == 3);
+    SendMessageW(s_nav[CATEGORY_MONITORS], BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_MONITORS);
+    check_accessible_name(s_monitors.enable[1], L"Show wallpaper on Left display");
+    check_accessible_name(s_monitors.current[1], L"Current scene for Left display");
+    check_accessible_name(s_monitors.symbol_size[1], L"Symbol size for Left display");
+    assert(checked(s_monitors.enable[0]) && !checked(s_monitors.enable[1]));
+    assert(checked(s_monitors.share_button) && !IsWindowEnabled(s_monitors.current[1]));
+    assert(IsWindowEnabled(s_monitors.symbol_size[1]));
+    HWND symbol_size = s_monitors.symbol_size[1];
+    assert(SendMessageW(symbol_size, CB_GETCURSEL, 0, 0) == 0);
+    SendMessageW(symbol_size, CB_SETCURSEL, 10 - MIN_SYMBOL_SIZE + 1, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_MONITOR_SYMBOL_SIZE + 1, CBN_SELCHANGE),
+                 (LPARAM)symbol_size);
+    assert(IsWindowEnabled(s_save));
+    SendMessageW(s_monitors.share_button, BM_CLICK, 0, 0);
+    assert(checked(s_monitors.current[0]) && IsWindowEnabled(s_monitors.current[1]));
+    SendMessageW(s_monitors.current[1], BM_CLICK, 0, 0);
+    assert(checked(s_monitors.current[1]) && !checked(s_monitors.enable[1]));
+    SendMessageW(s_monitors.enable[1], BM_CLICK, 0, 0);
+    assert(checked(s_monitors.current[1]) && checked(s_monitors.enable[1]));
+    show_page(PAGE_LOOK);
+    GetWindowTextW(s_heading, raw, ARRAYSIZE(raw));
+    assert(wcsstr(raw, L"Left display"));
+    show_page(PAGE_PRESETS);
+    SendMessageW(s_preset_buttons[PRESET_SUMMER_RAIN], BM_CLICK, 0, 0);
+    assert(draft(L"season") == SEASON_SUMMER && draft(L"weather") == WEATHER_RAIN);
+    show_page(PAGE_MONITORS);
+    SendMessageW(s_monitors.current[0], BM_CLICK, 0, 0);
+    assert(draft(L"season") == SEASON_WINTER);
+    show_page(PAGE_LOOK);
+    select_choice(L"season", SEASON_SPRING);
+    show_page(PAGE_MONITORS);
+    SendMessageW(s_monitors.share_button, BM_CLICK, 0, 0);
+    assert(!IsWindowEnabled(s_monitors.current[1]) && draft(L"season") == SEASON_WINTER);
+    SendMessageW(s_monitors.share_button, BM_CLICK, 0, 0);
+    assert(draft(L"season") == SEASON_SPRING);
+    SendMessageW(s_monitors.current[1], BM_CLICK, 0, 0);
+    assert(draft(L"season") == SEASON_SUMMER);
+    test_display_count = 1;
+    SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
+    assert(s_monitors.count == 2 && s_monitors.selected == 0 && !s_monitors.rows[1].connected);
+    test_display_count = 3;
+    SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
+    SendMessageW(s_monitors.current[1], BM_CLICK, 0, 0);
+    assert(draft(L"season") == SEASON_SUMMER && checked(s_monitors.enable[1]));
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    MonitorProfiles monitors;
+    assert(monitor_profiles_read(ini, &monitors) && !monitors.shared && monitors.count == 2);
+    const MonitorProfile *left = monitor_profile_find(&monitors, L"fixture:left");
+    assert(left && left->enabled == 1 && left->symbol_size == 10);
+    WCHAR section[MONITOR_SECTION_LENGTH];
+    monitor_profile_section(left->number, section, TRUE);
+    assert(GetPrivateProfileIntW(section, L"season", -1, ini) == SEASON_SUMMER);
+    assert(GetPrivateProfileIntW(section, L"custom_scene_value", -1, ini) == 42);
+    const MonitorProfile *laptop = monitor_profile_find(&monitors, L"fixture:laptop");
+    assert(laptop && laptop->symbol_size == 0);
+    WCHAR primary_section[MONITOR_SECTION_LENGTH];
+    monitor_profile_section(laptop->number, primary_section, TRUE);
+    assert(GetPrivateProfileIntW(primary_section, L"season", -1, ini) == SEASON_SPRING);
+    assert(GetPrivateProfileIntW(L"scene", L"season", -1, ini) == SEASON_WINTER);
+    monitor_profiles_free(&monitors);
+    show_page(PAGE_MONITORS);
+    SendMessageW(s_monitors.share_button, BM_CLICK, 0, 0);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"shared", 0, ini) == 1);
+    assert(GetPrivateProfileIntW(section, L"season", -1, ini) == SEASON_SUMMER);
+    SendMessageW(s_monitors.enable[1], BM_CLICK, 0, 0);
+    SendMessageW(symbol_size, CB_SETCURSEL, 0, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_MONITOR_SYMBOL_SIZE + 1, CBN_SELCHANGE),
+                 (LPARAM)symbol_size);
+    SendMessageW(s_cancel, BM_CLICK, 0, 0);
+    assert(monitor_profiles_read(ini, &monitors));
+    left = monitor_profile_find(&monitors, L"fixture:left");
+    assert(left && left->enabled == 1 && left->symbol_size == 10);
+    MonitorSettingsDraft new_display = { .profile = *left, .reassign = left->number };
+    wcscpy(new_display.profile.identity, L"fixture:replacement");
+    monitor_profiles_free(&monitors);
+    SettingsDraft shared;
+    SettingsChoices choices = settings_read_draft(ini, &shared);
+    settings_remember_draft(&shared, choices);
+    assert(settings_save_monitor_drafts(ini, &shared, choices, &new_display, 1, -1));
+    assert(monitor_profiles_read(ini, &monitors));
+    assert(!monitor_profile_find(&monitors, L"fixture:left"));
+    const MonitorProfile *replacement = monitor_profile_find(&monitors, L"fixture:replacement");
+    assert(replacement && replacement->enabled == 1 && replacement->symbol_size == 10 &&
+           replacement->number == new_display.reassign);
+    assert(GetPrivateProfileIntW(section, L"season", -1, ini) == SEASON_SUMMER);
+    monitor_profiles_free(&monitors);
+    test_display_count = 0;
     WCHAR weather_cache[MAX_PATH];
     assert(swprintf(weather_cache, ARRAYSIZE(weather_cache), L"%ls\\weather.cache", directory) > 0);
     assert(DeleteFileW(weather_cache));
@@ -670,6 +791,6 @@ int wmain(void) {
     assert(DeleteFileW(profile));
     assert(DeleteFileW(invalid));
     assert(RemoveDirectoryW(directory));
-    puts("Native settings, seasonal choices, Store dialogs, presets, search, atomic save, and cancel passed");
+    puts("Native settings, monitor selection and reconnect, presets, search, atomic save, and cancel passed");
     return 0;
 }

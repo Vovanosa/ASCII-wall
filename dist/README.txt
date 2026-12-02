@@ -36,6 +36,20 @@ Open a shared .awpreset file to preview it. Older presets keep your current seas
 weather, and time of day. Saved tuning takes effect when its scene effects are active.
 Save applies your draft. Cancel discards it. Press Ctrl+F to find a setting by name.
 Use System > Screen to enable or disable the wallpaper and control Windows startup.
+
+MULTIPLE MONITORS
+Open Monitors to configure your displays. Use Symbol size to choose how large the
+ASCII characters are on each display. Smaller symbols fit more character cells.
+Scene default uses the size set by the scene. The choice applies to the wallpaper
+and is saved separately for each display, even when displays share a scene.
+Use Show wallpaper to enable AsciiWall on each display. Only the primary display
+is enabled by default. Keep Use the same scene on enabled monitors selected for a
+shared look, or turn it off and use Current scene to choose which display the Scene
+and Presets pages edit. Save applies changes across the displays together.
+Windows Duplicate mode shows the same wallpaper on the mirrored screens.
+The screensaver uses the shared scene on the primary display.
+
+SCREENSAVER
 System > Screensaver can select AsciiWall for this Windows account or start it now.
 This per-user option is not a named entry in Windows' screensaver picker; Windows' idle
 timeout and sign-in options remain unchanged.

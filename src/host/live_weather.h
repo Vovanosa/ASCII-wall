@@ -43,6 +43,8 @@ typedef struct {
 int live_city_search(const WCHAR *query, LiveCity results[LIVE_CITY_LIMIT]);
 BOOL live_weather_fetch(const LiveCity *city, LiveWeatherSnapshot *snapshot);
 LiveWeatherConfig live_weather_read(const WCHAR *ini);
+LiveWeatherConfig live_weather_scene_config(const WCHAR *ini, const WCHAR *profile,
+                                           LiveWeatherConfig shared);
 BOOL live_weather_write(const WCHAR *ini, const LiveWeatherConfig *config);
 BOOL live_weather_same(const LiveWeatherConfig *a, const LiveWeatherConfig *b);
 BOOL live_weather_read_cache(const WCHAR *ini, int city_id, LiveWeatherSnapshot *snapshot);
