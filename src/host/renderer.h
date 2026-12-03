@@ -22,6 +22,7 @@ typedef struct {
     HFONT font;
     int cell_width, cell_height, cols, rows, visible_rows;
     struct RenderCell *back, *front;
+    struct RenderCell *overlays;
     struct TileSurface *tiles;
     WCHAR *run;
     INT *dx;
@@ -31,7 +32,8 @@ typedef struct {
 // Returns a message on failure. The previous font and buffers stay usable.
 const char *renderer_resize(CellRenderer *renderer, RenderTarget target);
 void renderer_put(CellRenderer *renderer, int x, int y, WCHAR ch, COLORREF fg, COLORREF bg);
-void renderer_overlay(CellRenderer *renderer, int x, int y, WCHAR ch, COLORREF fg);
+BOOL renderer_overlay(CellRenderer *renderer, int x, int y, WCHAR ch, COLORREF fg);
+void renderer_end_overlays(CellRenderer *renderer);
 void renderer_clear(CellRenderer *renderer, COLORREF bg);
 BOOL renderer_begin_tiles(CellRenderer *renderer, int span, DWORD groove);
 void renderer_put_tile(CellRenderer *renderer, int index, DWORD color);

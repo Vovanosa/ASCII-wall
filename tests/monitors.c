@@ -103,10 +103,11 @@ static void check_overlay_rendering(void) {
     renderer_clear(&renderer, water);
     renderer_put(&renderer, 0, 0, L'\u2592', leaf, water);
     renderer_present(&renderer, dc);
+    assert(!renderer.overlays);
     for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++) base_pixels[y * width + x] = GetPixel(dc, x, y);
 
-    renderer_overlay(&renderer, 0, 0, L'X', RGB(240, 200, 30));
+    assert(renderer_overlay(&renderer, 0, 0, L'X', RGB(240, 200, 30)));
     renderer_present(&renderer, dc);
     BOOL base_visible = FALSE, overlay_visible = FALSE;
     for (int y = 0; y < height; y++) {
@@ -162,8 +163,9 @@ static void check_tile_rendering(void) {
     assert(GetPixel(dc, 0, 0) == RGB(255, 0, 0));
 
     const char text_scene[] = "background=0x203040; function init() clear() end; function update() end";
+    assert(renderer_overlay(&renderer, 0, 0, L'X', RGB(255, 255, 255)));
     assert(scene_load_source(&scene, text_scene, sizeof text_scene - 1, target));
-    assert(!renderer.tiles && SelectObject(dc, renderer.font));
+    assert(!renderer.tiles && !renderer.overlays && SelectObject(dc, renderer.font));
     renderer_present(&renderer, dc);
     assert(GetPixel(dc, 0, 0) == RGB(0x20, 0x30, 0x40));
 

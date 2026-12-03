@@ -88,7 +88,8 @@ static int l_overlay_text(lua_State *L) {
     COLORREF fg = opt_color(L, 4, RGB(255, 255, 255));
     for (; s < e; x++) {
         WCHAR ch = (WCHAR)utf8_next(&s, e);
-        if (ch != L' ') renderer_overlay(renderer, x, y, ch, fg);
+        if (ch != L' ' && !renderer_overlay(renderer, x, y, ch, fg))
+            return luaL_error(L, "not enough memory for the scene overlay");
     }
     return 0;
 }
@@ -317,7 +318,9 @@ BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, Render
     }
     *(SceneRuntime **)lua_getextraspace(L) = scene;
     luaL_openlibs(L);
-    (void)luaL_dostring(L, "collectgarbage('generational')");
+    lua_gc(L, LUA_GCGEN);
+    // During a major cycle, start collecting before transient frame data can double the heap.
+    lua_gc(L, LUA_GCPARAM, LUA_GCPPAUSE, 130);
     static const luaL_Reg api[] = {
         {"put", l_put}, {"text", l_text}, {"overlay_text", l_overlay_text}, {"fill", l_fill},
         {"clear", l_clear}, {"scene_value", l_scene_value},
@@ -354,10 +357,12 @@ BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, Render
         return FALSE;
     }
     renderer_end_tiles(renderer);
+    renderer_end_overlays(renderer);
     if (!call_init(scene, L)) {
         char error[sizeof scene->error];
         memcpy(error, scene->error, sizeof error);
         lua_close(L);
+        renderer_end_overlays(renderer);
         renderer->style = previous_style;
         if (!scene_resize_renderer(scene, target) || (scene->lua && !call_init(scene, scene->lua))) {
             scene->running = FALSE;

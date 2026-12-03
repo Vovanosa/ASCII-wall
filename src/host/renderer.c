@@ -3,11 +3,23 @@
 #include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
+// COLORREF uses 24 bits for RGB. Keep the UTF-16 glyph in the two spare bytes.
 typedef struct RenderCell {
-    WCHAR ch, overlay;
-    COLORREF fg, bg, overlay_fg;
+    DWORD ink, paper;
 } Cell;
+
+enum { RGB_MASK = 0x00ffffff };
+
+static Cell make_cell(WCHAR ch, COLORREF fg, COLORREF bg) {
+    return (Cell){(fg & RGB_MASK) | ((DWORD)(ch & 0xff) << 24),
+                  (bg & RGB_MASK) | ((DWORD)(ch & 0xff00) << 16)};
+}
+
+static WCHAR cell_char(const Cell *cell) {
+    return (WCHAR)((cell->ink >> 24) | ((cell->paper >> 16) & 0xff00));
+}
 
 typedef struct TileSurface {
     HDC dc;
@@ -128,24 +140,42 @@ static void present_tiles(CellRenderer *renderer, HDC dc) {
 
 void renderer_put(CellRenderer *renderer, int x, int y, WCHAR ch, COLORREF fg, COLORREF bg) {
     if (x < 0 || y < 0 || x >= renderer->cols || y >= renderer->rows) return;
-    Cell *c = &renderer->back[y * renderer->cols + x];
-    *c = (Cell){ .ch = ch, .fg = fg, .bg = bg };
+    int index = y * renderer->cols + x;
+    renderer->back[index] = make_cell(ch, fg, bg);
+    if (renderer->overlays) renderer->overlays[index] = (Cell){0};
 }
 
-void renderer_overlay(CellRenderer *renderer, int x, int y, WCHAR ch, COLORREF fg) {
-    if (x < 0 || y < 0 || x >= renderer->cols || y >= renderer->rows) return;
-    Cell *c = &renderer->back[y * renderer->cols + x];
-    c->overlay = ch;
-    c->overlay_fg = fg;
+BOOL renderer_overlay(CellRenderer *renderer, int x, int y, WCHAR ch, COLORREF fg) {
+    if (x < 0 || y < 0 || x >= renderer->cols || y >= renderer->rows) return TRUE;
+    if (!renderer->overlays) {
+        size_t count = (size_t)renderer->cols * renderer->rows;
+        if (count > SIZE_MAX / sizeof(Cell) / 2) return FALSE;
+        renderer->overlays = calloc(count * 2, sizeof(Cell));
+        if (!renderer->overlays) return FALSE;
+    }
+    renderer->overlays[y * renderer->cols + x] = ch ? make_cell(ch, fg, 0) : (Cell){0};
+    return TRUE;
+}
+
+void renderer_end_overlays(CellRenderer *renderer) {
+    if (!renderer->overlays) return;
+    free(renderer->overlays);
+    renderer->overlays = NULL;
+    renderer->full_redraw = TRUE;
 }
 
 static BOOL same(const Cell *a, const Cell *b) {
-    return a->ch == b->ch && a->fg == b->fg && a->bg == b->bg
-        && a->overlay == b->overlay && a->overlay_fg == b->overlay_fg;
+    return a->ink == b->ink && a->paper == b->paper;
 }
 
-static COLORREF run_color(const Cell *cell) {
-    return cell->ch == L' ' && cell->overlay ? cell->overlay_fg : cell->fg;
+static BOOL changed_at(const Cell *back, const Cell *front,
+                       const Cell *overlays, const Cell *previous, int x) {
+    return !same(&back[x], &front[x]) || (overlays && !same(&overlays[x], &previous[x]));
+}
+
+static const Cell *run_ink(const Cell *cell, const Cell *overlays, int x) {
+    return overlays && cell_char(&cell[x]) == L' ' && cell_char(&overlays[x])
+        ? &overlays[x] : &cell[x];
 }
 
 /* Малює лише змінені клітинки, групуючи їх у «пробіги» з однаковими кольорами */
@@ -157,33 +187,39 @@ void renderer_present(CellRenderer *renderer, HDC dc) {
     if (!renderer->back) return;
     // The run still paints its full background. Overprints add ink only.
     int previous_mode = SetBkMode(dc, TRANSPARENT);
+    size_t count = (size_t)renderer->cols * renderer->rows;
     for (int y = 0; y < renderer->rows; y++) {
-        Cell *b = renderer->back + y * renderer->cols, *f = renderer->front + y * renderer->cols;
+        int offset = y * renderer->cols;
+        Cell *b = renderer->back + offset, *f = renderer->front + offset;
+        Cell *overlays = renderer->overlays ? renderer->overlays + offset : NULL;
+        Cell *previous = overlays ? overlays + count : NULL;
         int x = 0;
         while (x < renderer->cols) {
-            if (!renderer->full_redraw && same(&b[x], &f[x])) { x++; continue; }
+            if (!renderer->full_redraw && !changed_at(b, f, overlays, previous, x)) { x++; continue; }
             int x0 = x, last = x;
-            COLORREF fg = run_color(&b[x]), bg = b[x].bg;
-            for (; x < renderer->cols && run_color(&b[x]) == fg && b[x].bg == bg; x++) {
-                if (renderer->full_redraw || !same(&b[x], &f[x])) last = x;
+            COLORREF fg = run_ink(b, overlays, x)->ink & RGB_MASK;
+            COLORREF bg = b[x].paper & RGB_MASK;
+            for (; x < renderer->cols && (run_ink(b, overlays, x)->ink & RGB_MASK) == fg
+                   && (b[x].paper & RGB_MASK) == bg; x++) {
+                if (renderer->full_redraw || changed_at(b, f, overlays, previous, x)) last = x;
                 else if (x - last > 3) break;              /* не тягнемо довгі незмінні хвости */
             }
             int n = last - x0 + 1;
             for (int i = x0; i <= last; i++) {
-                const Cell *cell = &b[i];
-                renderer->run[i - x0] = cell->ch == L' ' && cell->overlay ? cell->overlay : cell->ch;
-                f[i] = *cell;
+                renderer->run[i - x0] = cell_char(run_ink(b, overlays, i));
+                f[i] = b[i];
             }
             RECT rc = { x0 * renderer->cell_width, y * renderer->cell_height, (x0 + n) * renderer->cell_width, (y + 1) * renderer->cell_height };
             SetTextColor(dc, fg); SetBkColor(dc, bg);
             ExtTextOutW(dc, rc.left, rc.top, ETO_OPAQUE | ETO_CLIPPED, &rc, renderer->run, n, renderer->dx);
-            for (int i = x0; i <= last; i++) {
-                const Cell *cell = &b[i];
-                if (!cell->overlay || cell->ch == L' ') continue;
+            for (int i = x0; overlays && i <= last; i++) {
+                previous[i] = overlays[i];
+                WCHAR overprint = cell_char(&overlays[i]);
+                if (!overprint || cell_char(&b[i]) == L' ') continue;
                 int left = i * renderer->cell_width;
                 RECT clip = {left, rc.top, left + renderer->cell_width, rc.bottom};
-                SetTextColor(dc, cell->overlay_fg);
-                ExtTextOutW(dc, left, rc.top, ETO_CLIPPED, &clip, &cell->overlay, 1, renderer->dx);
+                SetTextColor(dc, overlays[i].ink & RGB_MASK);
+                ExtTextOutW(dc, left, rc.top, ETO_CLIPPED, &clip, &overprint, 1, renderer->dx);
             }
             x = last + 1;
         }
@@ -251,8 +287,8 @@ const char *renderer_resize(CellRenderer *renderer, RenderTarget target) {
             DeleteObject(f);
             return "not enough memory for the scene grid";
         }
-        for (size_t i = 0; i < cell_count; i++)
-            back[i] = (Cell){ .ch = L' ', .fg = renderer->style.background, .bg = renderer->style.background };
+        Cell empty = make_cell(L' ', renderer->style.background, renderer->style.background);
+        for (size_t i = 0; i < cell_count; i++) back[i] = empty;
         for (int i = 0; i < cols; i++) dx[i] = cw;
     }
 
@@ -270,6 +306,7 @@ const char *renderer_resize(CellRenderer *renderer, RenderTarget target) {
     if (renderer->font) DeleteObject(renderer->font);
     renderer->font = f;
     if (resize) {
+        renderer_end_overlays(renderer);
         free(renderer->back); free(renderer->front); free(renderer->run); free(renderer->dx);
         renderer->back = back; renderer->front = front; renderer->run = run; renderer->dx = dx;
         renderer->cols = cols; renderer->rows = rows;
@@ -285,12 +322,15 @@ const char *renderer_resize(CellRenderer *renderer, RenderTarget target) {
 }
 
 void renderer_clear(CellRenderer *renderer, COLORREF bg) {
-    for (int i = 0, n = renderer->cols * renderer->rows; i < n; i++)
-        renderer->back[i] = (Cell){ .ch = L' ', .fg = bg, .bg = bg };
+    int count = renderer->cols * renderer->rows;
+    Cell empty = make_cell(L' ', bg, bg);
+    for (int i = 0; i < count; i++) renderer->back[i] = empty;
+    if (renderer->overlays) memset(renderer->overlays, 0, (size_t)count * sizeof(Cell));
 }
 
 void renderer_destroy(CellRenderer *renderer) {
     renderer_end_tiles(renderer);
+    renderer_end_overlays(renderer);
     if (renderer->font) DeleteObject(renderer->font);
     free(renderer->back);
     free(renderer->front);
