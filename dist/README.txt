@@ -64,12 +64,34 @@ Rotation ramps up while you drag or scroll and eases to a stop when you let go.
 Each display has its own view.
 
 Fractal Drawing plots the Sierpinski Triangle, Barnsley Fern, Sierpinski Carpet,
-Heighway Dragon, Koch Snowflake, Fractal Tree, and Vicsek Fractal one dot at a
-time. The default Fractal option, All, cycles through all seven patterns.
+Heighway Dragon, Koch Snowflake, Fractal Tree, Vicsek Fractal, Hexaflake, Levy C
+Curve, and Cantor Dust one dot at a time. The default Fractal option, All, cycles
+through all ten patterns.
 Choose a single pattern to repeat it.
 Speed adjusts the dot rate from 1% to 200% in 1% steps. At 100%, each drawing
 takes about a minute. Changing Speed keeps the dots already drawn.
 Each finished pattern stays on screen for eight seconds before the next drawing.
+
+ASCII Aquarium fills a freshwater tank with swaying kelp fronds, schools of
+small fish, and larger fish that swim on their own. Fish disappear behind
+foreground stones and a rock cave as they swim. Hermit crabs scuttle along
+the sand and retreat into their shells when fish swim close. Click the pump
+for a burst of bubbles.
+Click or drag elsewhere on the desktop to drop food, or watch the fish gather
+for their automatic feedings. Fish density adjusts how many fish swim in the tank.
+
+Ant Trails follows two colonies as they collect green crumbs. Warm and blue
+trails lead back to their respective nests. The warm colony sends out more
+scouts, while the blue colony follows established trails more closely. An
+empty-handed ant can steal food from a rival and stun it for one second.
+Nestmates carry leaves home in pairs. Both colonies can harvest the occasional
+berry, and passing ladybugs scatter nearby ants. Left-click or drag on the
+desktop to add food that stays until the scene resets. Colony size adjusts the
+combined number of ants.
+
+Neon Grid is a throwback to early Android live wallpapers. Glowing square
+pulses cross a dark tiled background, leaving colored trails that fade behind
+them. Click to launch a pair of pulses or drag to launch a stream.
 
 Set wallpaper uses the saved sharing mode and the current display selected in
 Monitors. Choose Restore regular wallpaper in Discover to switch back immediately.

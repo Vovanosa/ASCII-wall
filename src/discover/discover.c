@@ -8,6 +8,7 @@
 
 typedef struct {
     const WCHAR *name, *description, *preferences;
+    const WCHAR *search_terms;
     int resource;
     BOOL wallpaper;
     double thumbnail_time;
@@ -32,11 +33,22 @@ static const WCHAR *const fractal_choices[] = {
     L"Koch Snowflake",
     L"Fractal Tree",
     L"Vicsek Fractal",
+    L"Hexaflake",
+    L"L\u00e9vy C Curve",
+    L"Cantor Dust",
 };
 
 static const DiscoverOption fractal_options[] = {
     { L"fractal", L"Fractal", 0, ARRAYSIZE(fractal_choices) - 1, 1, 0, FALSE, FALSE, fractal_choices },
     { L"speed", L"Speed", 1, 200, 1, 100, TRUE, TRUE },
+};
+
+static const DiscoverOption aquarium_options[] = {
+    { L"fish", L"Fish density", 8, 48, 4, 24, FALSE, TRUE },
+};
+
+static const DiscoverOption ant_options[] = {
+    { L"colony", L"Colony size", 24, 128, 8, 40, FALSE, TRUE },
 };
 
 static const DiscoverEntry entries[] = {
@@ -53,7 +65,8 @@ static const DiscoverEntry entries[] = {
     },
     {
         .name = L"Fractal Drawing",
-        .description = L"Cycle the triangle, fern, carpet, dragon, snowflake, tree, and Vicsek fractal.",
+        .description = L"Watch ten fractals appear dot by dot. Pick a pattern or cycle through them all.",
+        .search_terms = L"triangle fern carpet dragon snowflake tree Vicsek Hexaflake L\u00e9vy Levy C Curve Cantor Dust",
         .preferences = L"fractals.ini",
         .resource = IDR_DISCOVER_FRACTALS,
         .wallpaper = TRUE,
@@ -62,11 +75,48 @@ static const DiscoverEntry entries[] = {
         .options = fractal_options,
         .option_count = ARRAYSIZE(fractal_options),
     },
+    {
+        .name = L"ASCII Aquarium",
+        .description = L"Watch fish drift through a planted tank. Click or drag on the desktop to feed them.",
+        .search_terms = L"fish freshwater feeding food density planted tank",
+        .preferences = L"aquarium.ini",
+        .resource = IDR_DISCOVER_AQUARIUM,
+        .wallpaper = TRUE,
+        .thumbnail_time = 4,
+        .thumbnail_symbol_size = 48,
+        .options = aquarium_options,
+        .option_count = ARRAYSIZE(aquarium_options),
+    },
+    {
+        .name = L"Ant Trails",
+        .description = L"Two rival colonies steal crumbs and carry leaves in pairs. Left-click or drag to add food.",
+        .search_terms = L"ants colony food crumbs pheromone forest",
+        .preferences = L"ants.ini",
+        .resource = IDR_DISCOVER_ANTS,
+        .wallpaper = TRUE,
+        .thumbnail_time = 14,
+        .thumbnail_symbol_size = 42,
+        .options = ant_options,
+        .option_count = ARRAYSIZE(ant_options),
+    },
+    {
+        .name = L"Neon Grid",
+        .description = L"A throwback to early Android live wallpapers. Click or drag to launch pulses.",
+        .preferences = L"neon-grid.ini",
+        .search_terms = L"neon grid android nexus retro glow trails lights",
+        .resource = IDR_DISCOVER_NEON_GRID,
+        .wallpaper = TRUE,
+        .thumbnail_time = 3.2,
+        .thumbnail_symbol_size = 24,
+    },
 };
 
 size_t discover_count(void) { return ARRAYSIZE(entries); }
 const WCHAR *discover_name(size_t entry) { return entries[entry].name; }
 const WCHAR *discover_description(size_t entry) { return entries[entry].description; }
+const WCHAR *discover_search_terms(size_t entry) {
+    return entries[entry].search_terms ? entries[entry].search_terms : entries[entry].description;
+}
 
 unsigned discover_wallpaper_id(size_t entry) {
     return entry < discover_count() && entries[entry].wallpaper ? (unsigned)entries[entry].resource : 0;
@@ -86,10 +136,10 @@ const DiscoverOption *discover_options(size_t entry, size_t *count) {
 BOOL discover_load(SceneRuntime *scene, size_t entry, RenderTarget target) {
     if (entry >= discover_count()) return FALSE;
     HMODULE module = GetModuleHandleW(NULL);
-    HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(entries[entry].resource), RT_RCDATA);
-    HGLOBAL data = resource ? LoadResource(module, resource) : NULL;
+    HRSRC info = FindResourceW(module, MAKEINTRESOURCEW(entries[entry].resource), RT_RCDATA);
+    HGLOBAL data = info ? LoadResource(module, info) : NULL;
     const char *source = data ? LockResource(data) : NULL;
-    return source && scene_load_source(scene, source, SizeofResource(module, resource), target);
+    return source && scene_load_source(scene, source, SizeofResource(module, info), target);
 }
 
 static HBITMAP render_thumbnail(size_t entry, DiscoverPreferences *preferences) {

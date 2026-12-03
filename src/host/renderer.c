@@ -4,38 +4,191 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-typedef struct RenderCell { WCHAR ch; COLORREF fg, bg; } Cell;
+typedef struct RenderCell {
+    WCHAR ch, overlay;
+    COLORREF fg, bg, overlay_fg;
+} Cell;
+
+typedef struct TileSurface {
+    HDC dc;
+    HBITMAP image;
+    DWORD *pixels;
+    int stride, columns, tile_pixels, screen_tile_width, screen_tile_height;
+    DWORD groove;
+    RECT dirty;
+} TileSurface;
+
+enum { MAX_TILE_PIXELS = 5, TILE_CACHE_BYTES = 1600000 };
+
+void renderer_end_tiles(CellRenderer *renderer) {
+    TileSurface *surface = renderer->tiles;
+    if (!surface) return;
+    if (surface->dc) DeleteDC(surface->dc);
+    if (surface->image) DeleteObject(surface->image);
+    free(surface);
+    renderer->tiles = NULL;
+    renderer->full_redraw = TRUE;
+}
+
+BOOL renderer_begin_tiles(CellRenderer *renderer, int span, DWORD groove) {
+    if (span < 1 || span > 8 || renderer->cols <= 0 || renderer->rows <= 0 ||
+        renderer->cell_width <= 0 || renderer->cell_height <= 0 ||
+        renderer->cols > INT_MAX / renderer->cell_width ||
+        renderer->rows > INT_MAX / renderer->cell_height ||
+        span > INT_MAX / renderer->cell_width) return FALSE;
+    renderer_end_tiles(renderer);
+    TileSurface *surface = calloc(1, sizeof *surface);
+    if (!surface) return FALSE;
+    renderer->tiles = surface;
+    surface->columns = (renderer->cols - 1) / span + 1;
+    surface->screen_tile_width = span * renderer->cell_width;
+    surface->screen_tile_height = renderer->cell_height;
+    size_t pixels_per_tile = TILE_CACHE_BYTES / sizeof(DWORD) / surface->columns / renderer->rows;
+    if (!pixels_per_tile || surface->columns > INT_MAX / surface->screen_tile_width) {
+        renderer_end_tiles(renderer);
+        return FALSE;
+    }
+    // Use the finest tile raster that fits the per-display bitmap budget.
+    int tile_pixels = MAX_TILE_PIXELS;
+    while ((size_t)(tile_pixels * tile_pixels) > pixels_per_tile) --tile_pixels;
+    surface->tile_pixels = tile_pixels;
+    int width = surface->columns * tile_pixels;
+    int height = renderer->rows * tile_pixels;
+    surface->stride = width;
+    surface->groove = groove;
+    BITMAPINFO info = { .bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = width, .biHeight = -height,
+        .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB} };
+    void *pixels = NULL;
+    surface->dc = CreateCompatibleDC(NULL);
+    surface->image = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, &pixels, NULL, 0);
+    if (!surface->dc || !surface->image || !pixels || !SelectObject(surface->dc, surface->image)) {
+        renderer_end_tiles(renderer);
+        return FALSE;
+    }
+    surface->pixels = pixels;
+    for (size_t i = 0, count = (size_t)surface->stride * height; i < count; ++i)
+        surface->pixels[i] = groove;
+    renderer->full_redraw = TRUE;
+    return TRUE;
+}
+
+void renderer_put_tile(CellRenderer *renderer, int index, DWORD color) {
+    TileSurface *surface = renderer->tiles;
+    if (!surface || index < 0 || index >= surface->columns * renderer->rows) return;
+    int col = index % surface->columns;
+    int row_index = index / surface->columns;
+    int pixels = surface->tile_pixels;
+    int left = col * pixels;
+    int top = row_index * pixels;
+    // Soften the single-pixel gutter when the compact raster is scaled up.
+    DWORD edge = ((color & 0x00fcfcfc) >> 2) + 3 * ((surface->groove & 0x00fcfcfc) >> 2);
+    DWORD *base = surface->pixels + (size_t)top * surface->stride + left;
+    if (pixels == 1) {
+        *base = color;
+    } else {
+        int body = pixels - 1;
+        for (int y = 0; y < body; ++y) {
+            DWORD *row = base + (size_t)y * surface->stride;
+            for (int x = 0; x < body; ++x) row[x] = color;
+            row[body] = edge;
+        }
+        DWORD *bottom = base + (size_t)body * surface->stride;
+        for (int x = 0; x < body; ++x) bottom[x] = edge;
+        bottom[body] = surface->groove;
+    }
+    if (surface->dirty.right == 0) {
+        surface->dirty = (RECT){col, row_index, col + 1, row_index + 1};
+    } else {
+        surface->dirty.left = min(surface->dirty.left, col);
+        surface->dirty.top = min(surface->dirty.top, row_index);
+        surface->dirty.right = max(surface->dirty.right, col + 1);
+        surface->dirty.bottom = max(surface->dirty.bottom, row_index + 1);
+    }
+}
+
+static void present_tiles(CellRenderer *renderer, HDC dc) {
+    TileSurface *surface = renderer->tiles;
+    RECT dirty = renderer->full_redraw ? (RECT){0, 0, surface->columns, renderer->rows} : surface->dirty;
+    if (IsRectEmpty(&dirty)) return;
+    int width = dirty.right - dirty.left, height = dirty.bottom - dirty.top;
+    int sx = surface->screen_tile_width, sy = surface->screen_tile_height;
+    int pixels = surface->tile_pixels;
+    int stretch_mode = SetStretchBltMode(dc, COLORONCOLOR);
+    BOOL painted = StretchBlt(dc, dirty.left * sx, dirty.top * sy, width * sx, height * sy,
+        surface->dc, dirty.left * pixels, dirty.top * pixels,
+        width * pixels, height * pixels, SRCCOPY);
+    if (stretch_mode) SetStretchBltMode(dc, stretch_mode);
+    if (painted) {
+        // Finish reading the DIB before Lua writes the next frame into it.
+        GdiFlush();
+        SetRectEmpty(&surface->dirty);
+        renderer->full_redraw = FALSE;
+    }
+}
 
 void renderer_put(CellRenderer *renderer, int x, int y, WCHAR ch, COLORREF fg, COLORREF bg) {
     if (x < 0 || y < 0 || x >= renderer->cols || y >= renderer->rows) return;
     Cell *c = &renderer->back[y * renderer->cols + x];
-    c->ch = ch; c->fg = fg; c->bg = bg;
+    *c = (Cell){ .ch = ch, .fg = fg, .bg = bg };
 }
 
-static BOOL same(const Cell *a, const Cell *b) { return a->ch == b->ch && a->fg == b->fg && a->bg == b->bg; }
+void renderer_overlay(CellRenderer *renderer, int x, int y, WCHAR ch, COLORREF fg) {
+    if (x < 0 || y < 0 || x >= renderer->cols || y >= renderer->rows) return;
+    Cell *c = &renderer->back[y * renderer->cols + x];
+    c->overlay = ch;
+    c->overlay_fg = fg;
+}
+
+static BOOL same(const Cell *a, const Cell *b) {
+    return a->ch == b->ch && a->fg == b->fg && a->bg == b->bg
+        && a->overlay == b->overlay && a->overlay_fg == b->overlay_fg;
+}
+
+static COLORREF run_color(const Cell *cell) {
+    return cell->ch == L' ' && cell->overlay ? cell->overlay_fg : cell->fg;
+}
 
 /* Малює лише змінені клітинки, групуючи їх у «пробіги» з однаковими кольорами */
 void renderer_present(CellRenderer *renderer, HDC dc) {
+    if (renderer->tiles) {
+        present_tiles(renderer, dc);
+        return;
+    }
     if (!renderer->back) return;
+    // The run still paints its full background. Overprints add ink only.
+    int previous_mode = SetBkMode(dc, TRANSPARENT);
     for (int y = 0; y < renderer->rows; y++) {
         Cell *b = renderer->back + y * renderer->cols, *f = renderer->front + y * renderer->cols;
         int x = 0;
         while (x < renderer->cols) {
             if (!renderer->full_redraw && same(&b[x], &f[x])) { x++; continue; }
             int x0 = x, last = x;
-            COLORREF fg = b[x].fg, bg = b[x].bg;
-            for (; x < renderer->cols && b[x].fg == fg && b[x].bg == bg; x++) {
+            COLORREF fg = run_color(&b[x]), bg = b[x].bg;
+            for (; x < renderer->cols && run_color(&b[x]) == fg && b[x].bg == bg; x++) {
                 if (renderer->full_redraw || !same(&b[x], &f[x])) last = x;
                 else if (x - last > 3) break;              /* не тягнемо довгі незмінні хвости */
             }
             int n = last - x0 + 1;
-            for (int i = 0; i < n; i++) { renderer->run[i] = b[x0 + i].ch; f[x0 + i] = b[x0 + i]; }
+            for (int i = x0; i <= last; i++) {
+                const Cell *cell = &b[i];
+                renderer->run[i - x0] = cell->ch == L' ' && cell->overlay ? cell->overlay : cell->ch;
+                f[i] = *cell;
+            }
             RECT rc = { x0 * renderer->cell_width, y * renderer->cell_height, (x0 + n) * renderer->cell_width, (y + 1) * renderer->cell_height };
             SetTextColor(dc, fg); SetBkColor(dc, bg);
             ExtTextOutW(dc, rc.left, rc.top, ETO_OPAQUE | ETO_CLIPPED, &rc, renderer->run, n, renderer->dx);
+            for (int i = x0; i <= last; i++) {
+                const Cell *cell = &b[i];
+                if (!cell->overlay || cell->ch == L' ') continue;
+                int left = i * renderer->cell_width;
+                RECT clip = {left, rc.top, left + renderer->cell_width, rc.bottom};
+                SetTextColor(dc, cell->overlay_fg);
+                ExtTextOutW(dc, left, rc.top, ETO_CLIPPED, &clip, &cell->overlay, 1, renderer->dx);
+            }
             x = last + 1;
         }
     }
+    if (previous_mode) SetBkMode(dc, previous_mode);
     renderer->full_redraw = FALSE;
 }
 
@@ -99,7 +252,7 @@ const char *renderer_resize(CellRenderer *renderer, RenderTarget target) {
             return "not enough memory for the scene grid";
         }
         for (size_t i = 0; i < cell_count; i++)
-            back[i] = (Cell){ L' ', renderer->style.background, renderer->style.background };
+            back[i] = (Cell){ .ch = L' ', .fg = renderer->style.background, .bg = renderer->style.background };
         for (int i = 0; i < cols; i++) dx[i] = cw;
     }
 
@@ -113,6 +266,7 @@ const char *renderer_resize(CellRenderer *renderer, RenderTarget target) {
     }
     if (wall_dc) ReleaseDC(target.window, wall_dc);
 
+    if (resize || cw != renderer->cell_width || chh != renderer->cell_height) renderer_end_tiles(renderer);
     if (renderer->font) DeleteObject(renderer->font);
     renderer->font = f;
     if (resize) {
@@ -132,10 +286,11 @@ const char *renderer_resize(CellRenderer *renderer, RenderTarget target) {
 
 void renderer_clear(CellRenderer *renderer, COLORREF bg) {
     for (int i = 0, n = renderer->cols * renderer->rows; i < n; i++)
-        renderer->back[i] = (Cell){ L' ', bg, bg };
+        renderer->back[i] = (Cell){ .ch = L' ', .fg = bg, .bg = bg };
 }
 
 void renderer_destroy(CellRenderer *renderer) {
+    renderer_end_tiles(renderer);
     if (renderer->font) DeleteObject(renderer->font);
     free(renderer->back);
     free(renderer->front);

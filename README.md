@@ -1,6 +1,6 @@
 # AsciiWall
 
-AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. By default, an animated ASCII campfire flickers behind the desktop icons on your primary display. Pick a season, set the weather and sky, or let the scene follow a city’s local conditions. The wallpaper and screensaver work offline with manual settings.
+AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. Keep an animated ASCII campfire on your desktop, or open **Discover** to watch a puzzle solve itself, feed an aquarium, follow rival ant colonies, or send neon pulses across a dark grid.
 
 <a href="https://get.microsoft.com/installer/download/9NH80RSL0XN7?referrer=appbadge">
   <img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Download AsciiWall from the Microsoft Store">
@@ -8,63 +8,78 @@ AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. By de
 
 [**Download from GitHub Releases**](https://github.com/Vovanosa/ASCII-wall/releases/latest)
 
-![Animated winter campfire with snowfall, a tree shedding snow, and the Quiet Night preset](docs/media/campfire-demo.gif)
+The screenshots below show the **0.2.5** build from this repository. Check the download pages for the builds currently available.
+
+## Discover
+
+Open **AsciiWall Settings** from the tray, select **Discover**, and open a card. Choose **Set wallpaper** to start the scene or **Restore regular wallpaper** to return to your usual AsciiWall scene. Desktop interaction uses the mouse while your icons remain clickable.
+
+![AsciiWall Settings showing Discover cards for Tower of Hanoi, Fractal Drawing, and ASCII Aquarium, with a second gallery page available](docs/media/discover-gallery.jpg)
+
+| Tower of Hanoi | Fractal Drawing |
+| --- | --- |
+| [![A three-dimensional Tower of Hanoi board with colored rings on three pegs](docs/media/discover-hanoi.png)](docs/media/discover-hanoi.png) | [![A blue Hexaflake made from tiny ASCII marks](docs/media/discover-fractals.png)](docs/media/discover-fractals.png) |
+| Watch the puzzle solve itself, celebrate with fireworks, and reverse its moves. Drag to orbit and tilt, scroll to turn sideways, and choose the ring count and speed in Settings. | Watch ten patterns appear one dot at a time. Repeat a favorite or let the scene rotate through all ten. The speed control adjusts the drawing rate. |
+
+<details>
+<summary>All ten fractals</summary>
+
+Sierpiński Triangle, Barnsley Fern, Sierpiński Carpet, Heighway Dragon, Koch Snowflake, Fractal Tree, Vicsek Fractal, Hexaflake, Lévy C Curve, and Cantor Dust.
+
+</details>
+
+| ASCII Aquarium | Ant Trails |
+| --- | --- |
+| [![Fish swim through light blue water past kelp, a rock cave, and a column of bubbles](docs/media/discover-aquarium.png)](docs/media/discover-aquarium.png) | [![Amber and blue ant trails lead to separate nests, with a red ladybug crossing the field](docs/media/discover-ants.png)](docs/media/discover-ants.png) |
+| Fish school around swaying kelp and disappear behind rocks. Hermit crabs scuttle along the sand and hide when fish pass nearby. Click or drag to feed the fish, or click the air pump for a burst of bubbles. | Two colonies forage from opposite ends of the field. Ants compete for berries, steal crumbs from rivals, carry leaves home in pairs, and scatter when a ladybug passes. Click or drag to leave food. |
+
+### Neon Grid
+
+[![Glowing yellow, pink, green, and blue trails turn at right angles across a dark tile grid](docs/media/discover-neon-grid.png)](docs/media/discover-neon-grid.png)
+
+A throwback to early Android live wallpapers. Pulses cycle through 17 colors, tracing right angles across the grid as they fade. Click to launch a pair or drag to launch a stream.
 
 ## Install and get started
 
-- **Microsoft Store** provides installation and Store-managed updates.
-- **GitHub Setup** adds Start menu shortcuts and uninstall support. The installer is unsigned, so Microsoft Defender SmartScreen may show **Unknown publisher**. [Verify your download with the matching SHA-256 file](RELEASING.md#verify-a-download).
+- **Microsoft Store** handles installation and updates.
+- **GitHub Setup** adds Start menu shortcuts and uninstall support. The installer is unsigned, so SmartScreen may show **Unknown publisher**. [Verify your download with its SHA-256 file](RELEASING.md#verify-a-download).
 - **GitHub ZIP** is portable. Extract the complete archive, keep its files together, and open `asciiwall.exe`.
 
-Open **AsciiWall Settings** from the tray icon or the installed Start menu shortcut. Choose a look in **Presets**, then select **Save** to apply it.
+Open **AsciiWall Settings** from the tray or Start menu. Choose a look under **Presets** and select **Save**, or choose a scene under **Discover** and select **Set wallpaper**.
 
-## Four seasons, ten presets
+## Campfire, seasons, and presets
 
-| Winter · Snowstorm | Spring · Spring Shower |
-| --- | --- |
-| ![Heavy snow falls around a campfire under a full moon](docs/media/scene-snowstorm.png) | [![Animated Spring Shower preset with rain, ground splashes, and a flickering campfire](docs/media/scene-spring-shower.gif)](docs/media/scene-spring-shower.png) |
+![Animated winter campfire with snowfall and a tree shedding snow](docs/media/campfire-demo.gif)
 
-| Summer · Summer Day | Autumn · Autumn Glow |
-| --- | --- |
-| ![Sunlight over dense green trees and grass](docs/media/scene-summer-day.png) | [![Animated Autumn Glow preset with falling leaves and rising embers at sunset](docs/media/scene-autumn-glow.gif)](docs/media/scene-autumn-glow.png) |
+The campfire has four seasons and ten built-in presets. In **Scene → Season and Weather**, choose **Day**, **Sunset**, or **Night**. Add snow in winter or rain in the other seasons, then adjust the fire, sky, clouds, and precipitation in Settings.
 
-Select an animation to open its full-size screenshot.
+| Winter | Spring | Summer | Autumn |
+| --- | --- | --- | --- |
+| [![Snowstorm preset](docs/media/scene-snowstorm.png)](docs/media/scene-snowstorm.png) | [![Spring Shower preset](docs/media/scene-spring-shower.png)](docs/media/scene-spring-shower.png) | [![Summer Day preset](docs/media/scene-summer-day.png)](docs/media/scene-summer-day.png) | [![Autumn Glow preset](docs/media/scene-autumn-glow.png)](docs/media/scene-autumn-glow.png) |
 
-In **Scene → Season and Weather**, choose **Day**, **Sunset**, or **Night**. Clear skies are available year-round, with snow in winter and rain in spring, summer, and autumn. Fine-tune the fire, precipitation, clouds, and sky from Settings.
+Hold the mouse button on the winter desktop to gather snow. Click snowy trees or autumn trees to shake loose snow or leaves. Moving the pointer near the fire stirs it.
 
-![AsciiWall Settings showing all ten built-in presets and the controls for saving and opening presets](docs/media/settings.png)
-
-Use **Save preset…** to keep a custom look as an `.awpreset` file you can share. **Open file…** previews what an imported preset changes before you apply it. Press **Ctrl+F** to find a setting, **Save** to apply your changes, or **Cancel** to discard them.
+Press **Ctrl+F** to find settings. **Save preset** keeps a custom look in a shareable `.awpreset` file, and **Open file** previews what an imported preset changes.
 
 ## Live Conditions
 
-In **Scene → Live Conditions**, turn on **Use Live Conditions**, search for a city or postal code, select a result, and choose **Save**. You can follow the city’s weather, season, time of day, cloud cover, and wind independently.
+Under **Scene → Live Conditions**, choose a city and decide whether the campfire should follow its weather, season, time of day, cloud cover, or wind. Conditions refresh about every 15 minutes. The screensaver can reuse cached conditions, and manual settings work offline.
 
-![Live Conditions in AsciiWall Settings with Bucharest selected and all five options enabled](docs/media/settings-live-conditions.png)
+![Live Conditions in Settings with Bucharest and five selectable effects](docs/media/settings-live-conditions.png)
 
-The wallpaper keeps the current scene visible while it fetches data for the new city. It refreshes about every 15 minutes while Live Conditions is active. The screensaver can use the wallpaper’s cached conditions. Turning Live Conditions off returns the scene to manual settings and keeps your city and effect choices for next time.
+[Weather data by Open-Meteo](https://open-meteo.com/) · [City data by GeoNames](https://www.geonames.org/) · [Privacy policy](PRIVACY.md)
 
-[Weather data by Open-Meteo](https://open-meteo.com/) · [City data by GeoNames](https://www.geonames.org/) · [AsciiWall privacy policy](PRIVACY.md)
+## Displays, startup, and screensaver
 
-## Wallpaper and screensaver
+- **Monitors** controls which displays show AsciiWall, whether displays share a scene, and how large the characters look on each display.
+- **System → Screen** controls wallpaper playback, plugged-in and battery frame rates, and Windows startup. Wallpaper animation pauses when another window covers the desktop work area.
+- **System → Screensaver** lets you preview the screensaver or set it for your Windows account. Windows handles the idle timeout and sign-in options.
 
-- **Wallpaper.** On the desktop, hold the left mouse button to gather falling snow, then release it to let the flakes fall. Click snowy winter trees to shake off snow or autumn trees to shake loose leaves. Moving the pointer near the fire can stir it or leave trails on the ground. Desktop icons remain clickable, and the animation pauses when another window covers the desktop work area.
-- **Screen settings.** Open **System → Screen** to enable the wallpaper, set frame rates for plugged-in and battery use, or turn on **Run at Windows startup**.
-- **Screensaver.** Open **System → Screensaver** and select **Start screensaver now** to try it. To use it when the PC is idle, enable **Use AsciiWall as this account’s screensaver** and save. Windows controls the idle timeout and sign-in options.
-
-Settings are stored in `%APPDATA%\AsciiWall\settings.ini`.
-
-### Microsoft Store updates
-
-In the Store edition of AsciiWall 0.2.2 or newer, select the version number in Settings to check for updates. If one is available, choose **Open Microsoft Store** to install it. AsciiWall also checks when you open Settings, at most once every 24 hours. You can turn off these app-initiated checks under **System → Screen → Automatically check for updates**.
-
-## Feedback
-
-For installation, Settings, or wallpaper issues, include your AsciiWall version and the wording of any Windows prompt. [Send feedback on GitHub](https://github.com/Vovanosa/ASCII-wall/issues/new/choose) · [About the author](ABOUT.md)
+Settings are stored in `%APPDATA%\AsciiWall\settings.ini`. In the Store edition, select the version number in Settings to check for updates. **System → Screen** also controls automatic update checks.
 
 ## Build from source
 
-Build on Windows x64 with GCC and Make from [w64devkit](https://github.com/skeeto/w64devkit). Run these commands from a w64devkit shell in the project directory.
+Build on Windows x64 from a [w64devkit](https://github.com/skeeto/w64devkit) shell.
 
 ```text
 make
@@ -73,7 +88,11 @@ make test-windows
 make package
 ```
 
-`make` builds the wallpaper executable and screensaver in `dist/`. `make package` writes the ZIP and checksum to `build/`. To build the Setup installer, install Inno Setup 6 and run `make installer`. [Inno Setup](https://jrsoftware.org/isinfo.php) · [Development and release guide](RELEASING.md)
+`make` builds the wallpaper executable and screensaver in `dist/`. `make package` writes a portable ZIP and checksum to `build/`. To build the Setup installer, install Inno Setup 6 and run `make installer`. [Development and release guide](RELEASING.md)
+
+## Feedback
+
+Include your AsciiWall version, Windows version, and the scene or setting you were using. [Report an issue or suggest an idea](https://github.com/Vovanosa/ASCII-wall/issues/new/choose) · [About the author](ABOUT.md)
 
 ## Code signing policy
 
@@ -83,4 +102,4 @@ Volodymyr Mykhailiuk (@Vovanosa) is the project author, reviewer, and signing ap
 
 ## License
 
-AsciiWall is licensed under the MIT License. Lua’s license is included in the third-party notices. [MIT License](LICENSE) · [Third-party notices](dist/THIRD_PARTY_NOTICES.txt)
+AsciiWall is licensed under the MIT License. Lua's license is included in the third-party notices. [MIT License](LICENSE) · [Third-party notices](dist/THIRD_PARTY_NOTICES.txt)

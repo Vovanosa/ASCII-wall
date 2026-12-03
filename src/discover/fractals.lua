@@ -84,6 +84,32 @@ local patterns = {
     colors = {0x4ea69d, 0x55baaa, 0x69d0bc, 0x84e1cf, 0xb4f1de},
     maps = grid_maps({0, 2, 4, 6, 8}),
   },
+  { -- Hexaflake: shrink to a third at the center and at six outer positions.
+    bounds = {-1, -root3/2, 1, root3/2},
+    colors = {0x65a0c9, 0x7dbad9, 0x98d4e5, 0xb9e8ef, 0xe2fcfa},
+    maps = {
+      {1/7, 1/3, 0, 0, 1/3, 0, 0},
+      {2/7, 1/3, 0, 0, 1/3, 2/3, 0},
+      {3/7, 1/3, 0, 0, 1/3, 1/3, root3/3},
+      {4/7, 1/3, 0, 0, 1/3, -1/3, root3/3},
+      {5/7, 1/3, 0, 0, 1/3, -2/3, 0},
+      {6/7, 1/3, 0, 0, 1/3, -1/3, -root3/3},
+      {1,   1/3, 0, 0, 1/3, 1/3, -root3/3},
+    },
+  },
+  { -- Levy C curve: rotate the two copies by opposite 45-degree turns.
+    bounds = {-0.5, -0.25, 1.5, 1},
+    colors = {0x9e79d3, 0xb182db, 0xc98fe1, 0xe1a2e8, 0xf3bce9},
+    maps = {
+      {0.5, 0.5, -0.5,  0.5, 0.5, 0, 0},
+      {1,   0.5,  0.5, -0.5, 0.5, 0.5, 0.5},
+    },
+  },
+  { -- Cantor dust: keep only the four corners of a thirds grid.
+    bounds = {0, 0, 1, 1},
+    colors = {0xae806a, 0xc28e72, 0xdba47d, 0xedb990, 0xfbd5ae},
+    maps = grid_maps({0, 2, 6, 8}),
+  },
 }
 
 -- Braille cells carry eight independent dots while using the usual text renderer.

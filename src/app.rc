@@ -8,6 +8,9 @@
 1 24 "src/app.manifest"
 IDR_DISCOVER_HANOI RCDATA "src/discover/hanoi.lua"
 IDR_DISCOVER_FRACTALS RCDATA "src/discover/fractals.lua"
+IDR_DISCOVER_AQUARIUM RCDATA "src/discover/aquarium.lua"
+IDR_DISCOVER_ANTS RCDATA "src/discover/ants.lua"
+IDR_DISCOVER_NEON_GRID RCDATA "src/discover/neon-grid.lua"
 
 1 VERSIONINFO
 FILEVERSION ASCIIWALL_VERSION_TUPLE

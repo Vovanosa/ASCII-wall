@@ -3,6 +3,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,10 @@ void scene_set_error(SceneRuntime *scene, const char *message) {
 static void draw_error(SceneRuntime *scene) {          /* помилка сцени — червоний рядок над панеллю задач */
     CellRenderer *renderer = scene->renderer;
     if (!scene->error[0] || !renderer->back) return;
+    if (renderer->tiles) {
+        renderer_end_tiles(renderer);
+        renderer_clear(renderer, renderer->style.background);
+    }
     const unsigned char *s = (const unsigned char *)scene->error, *e = s + strlen(scene->error);
     for (int x = 0; x < renderer->cols; x++) {
         WCHAR ch = s < e ? (WCHAR)utf8_next(&s, e) : L' ';
@@ -74,6 +79,19 @@ static int l_text(lua_State *L) {
     for (; s < e; x++) { WCHAR ch = (WCHAR)utf8_next(&s, e); if (ch != L' ') renderer_put(renderer, x, y, ch, fg, bg); }
     return 0;
 }
+
+/* overlay_text(x, y, str [, fg]) draws over the current cell without clearing it. */
+static int l_overlay_text(lua_State *L) {
+    CellRenderer *renderer = scene_for_lua(L)->renderer;
+    int x = argi(L, 1), y = argi(L, 2);
+    size_t n; const unsigned char *s = (const unsigned char *)luaL_checklstring(L, 3, &n), *e = s + n;
+    COLORREF fg = opt_color(L, 4, RGB(255, 255, 255));
+    for (; s < e; x++) {
+        WCHAR ch = (WCHAR)utf8_next(&s, e);
+        if (ch != L' ') renderer_overlay(renderer, x, y, ch, fg);
+    }
+    return 0;
+}
 /* fill(x, y, w, h, ch [, fg [, bg]]) */
 static int l_fill(lua_State *L) {
     CellRenderer *renderer = scene_for_lua(L)->renderer;
@@ -90,6 +108,34 @@ static int l_clear(lua_State *L) {
     COLORREF bg = opt_color(L, 1, renderer->style.background);
     renderer_clear(renderer, bg);
     return 0;
+}
+
+static int l_begin_tile_grid(lua_State *L) {
+    lua_Integer span = luaL_checkinteger(L, 1);
+    DWORD groove = (DWORD)luaL_checkinteger(L, 2) & 0x00ffffff;
+    lua_pushboolean(L, span >= 1 && span <= 8 && renderer_begin_tiles(scene_for_lua(L)->renderer, (int)span, groove));
+    return 1;
+}
+
+static int l_tile_colors(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_Integer count = luaL_checkinteger(L, 2);
+    luaL_argcheck(L, count >= 0 && count <= INT_MAX, 2, "invalid tile count");
+    CellRenderer *renderer = scene_for_lua(L)->renderer;
+    if (!renderer->tiles) {
+        lua_pushboolean(L, FALSE);
+        return 1;
+    }
+    for (lua_Integer i = 1; i <= count; ++i) {
+        if (lua_rawgeti(L, 1, i) == LUA_TNUMBER && lua_isinteger(L, -1)) {
+            lua_Unsigned tile = (lua_Unsigned)lua_tointeger(L, -1);
+            if ((tile >> 24) <= INT_MAX)
+                renderer_put_tile(renderer, (int)(tile >> 24), (DWORD)tile & 0x00ffffff);
+        }
+        lua_pop(L, 1);
+    }
+    lua_pushboolean(L, TRUE);
+    return 1;
 }
 typedef struct SceneSetting {
     WCHAR key[64];
@@ -273,8 +319,9 @@ BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, Render
     luaL_openlibs(L);
     (void)luaL_dostring(L, "collectgarbage('generational')");
     static const luaL_Reg api[] = {
-        {"put", l_put}, {"text", l_text}, {"fill", l_fill},
-        {"clear", l_clear}, {"scene_value", l_scene_value}, {NULL, NULL}
+        {"put", l_put}, {"text", l_text}, {"overlay_text", l_overlay_text}, {"fill", l_fill},
+        {"clear", l_clear}, {"scene_value", l_scene_value},
+        {"begin_tile_grid", l_begin_tile_grid}, {"tile_colors", l_tile_colors}, {NULL, NULL}
     };
     lua_pushglobaltable(L);
     luaL_setfuncs(L, api, 0);
@@ -306,6 +353,7 @@ BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, Render
         lua_close(L);
         return FALSE;
     }
+    renderer_end_tiles(renderer);
     if (!call_init(scene, L)) {
         char error[sizeof scene->error];
         memcpy(error, scene->error, sizeof error);

@@ -42,7 +42,7 @@ local function has_dots(left, top, right, bottom)
   return false
 end
 
-local pattern_count = 7
+local pattern_count = 10
 local palettes = {}
 for pattern = 1, pattern_count do
   restart(pattern)
@@ -69,11 +69,22 @@ for pattern = 1, pattern_count do
     -- Vicsek keeps the center and corners, leaving the edge centers empty.
     assert(has_dots(74, 33, 85, 42) and has_dots(14, 6, 32, 15))
     assert(not has_dots(75, 12, 84, 20))
+  elseif pattern == 8 then
+    -- Hexaflake has a center, tips on both sides, and gaps between copies.
+    assert(has_dots(75, 34, 84, 41))
+    assert(has_dots(11, 34, 19, 41) and has_dots(140, 34, 148, 41))
+    assert(not has_dots(101, 29, 104, 32))
+  elseif pattern == 10 then
+    -- Cantor dust leaves both center strips empty.
+    assert(has_dots(14, 5, 37, 17) and has_dots(122, 5, 145, 17))
+    assert(has_dots(14, 58, 37, 70) and has_dots(122, 58, 145, 70))
+    assert(not has_dots(63, 0, 96, 75) and not has_dots(0, 29, 159, 46))
   end
   speed = 200
   update(67.5, 7.5)
   assert(clears == 1)
-  update(68, 0.5)
+  -- Allow roundoff when the point budget is not divisible by the draw time.
+  update(68, 0.500001)
   assert(clears == 2 and dots == 0)
   update(69, 1)
   for color in pairs(colors) do assert(palettes[pattern][color]) end

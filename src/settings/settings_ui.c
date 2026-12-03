@@ -215,7 +215,8 @@ static const COLORREF s_background_color = RGB(247, 249, 252);
 static const WCHAR s_subtitle[] = L"v" WIDEN_LITERAL(ASCIIWALL_VERSION);
 static const WCHAR s_check_prompt[] = L"Click to check for updates";
 static const WCHAR s_auto_update_label[] = L"Automatically check for updates";
-enum { SEARCH_EXTRA_COUNT = 13 };
+// Built-in actions, monitor controls, Discover cards, and automatic updates.
+enum { SEARCH_EXTRA_COUNT = 16 };
 static SearchTarget s_search_targets[SETTING_COUNT + SEARCH_EXTRA_COUNT];
 static int s_search_target_count;
 static int s_search_matches[SETTING_COUNT + SEARCH_EXTRA_COUNT];
@@ -866,7 +867,7 @@ static void initialize_search_targets(void) {
     for (size_t i = 0; i < discover_count(); i++) {
         unsigned wallpaper = discover_wallpaper_id(i);
         if (wallpaper)
-            add_search_target(discover_description(i), discover_name(i), PAGE_DISCOVER, -1, (int)wallpaper);
+            add_search_target(discover_search_terms(i), discover_name(i), PAGE_DISCOVER, -1, (int)wallpaper);
     }
     if (s_auto_update) add_search_target(settings_automatic_updates_key, s_auto_update_label, PAGE_SCREEN, -1, ID_AUTO_UPDATE);
 }
@@ -2335,11 +2336,11 @@ static BOOL build_discover_controls(HWND h) {
         int y = 257 + (int)i * 36;
         int id = ID_DISCOVER_OPTION + (int)i;
         if (!create_child(h, &s_discover.labels[i], 0, L"STATIC", L"", WS_CHILD | SS_CENTERIMAGE,
-                532, y, 65, 26, -1) ||
+                532, y, 81, 26, -1) ||
             !create_child(h, &s_discover.choices[i], 0, WC_COMBOBOXW, L"",
-                combo, 601, y, 153, 154, id) ||
+                combo, 615, y, 139, 154, id) ||
             !create_child(h, &s_discover.sliders[i], 0, TRACKBAR_CLASSW, L"",
-                tab | TBS_AUTOTICKS, 595, y, 118, 26, id) ||
+                tab | TBS_AUTOTICKS, 615, y, 98, 26, id) ||
             !create_child(h, &s_discover.values[i], 0, L"STATIC", L"", WS_CHILD | SS_CENTERIMAGE,
                 718, y, 36, 26, -1)) return FALSE;
     }

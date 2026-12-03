@@ -831,7 +831,7 @@ int wmain(void) {
     assert(IsWindowEnabled(s_save));
     SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
     assert(s_current_page == PAGE_DISCOVER && IsWindowVisible(s_discover.cards[0]));
-    assert(!IsWindowVisible(s_discover.wallpaper) && !IsWindowVisible(s_discover.next));
+    assert(!IsWindowVisible(s_discover.wallpaper) && IsWindowEnabled(s_discover.next));
     check_accessible_name(s_discover.cards[0], L"Tower of Hanoi");
     BITMAP preview;
     assert(GetObjectW(s_discover.thumbnails[0], sizeof preview, &preview) == sizeof preview);
@@ -901,23 +901,27 @@ int wmain(void) {
 
     SetWindowTextW(s_search_edit, L"discover fern");
     assert(s_current_category == CATEGORY_SEARCH && s_search_match_count == 1);
+    SetWindowTextW(s_search_edit, L"discover hexaflake");
+    assert(s_current_category == CATEGORY_SEARCH && s_search_match_count == 1);
     SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
     assert(s_current_page == PAGE_DISCOVER && s_discover.detail && s_discover.entry == 1);
     HWND fractal = s_discover.choices[0];
     HWND fractal_speed = s_discover.sliders[1];
     assert(IsWindowVisible(fractal) && !IsWindowVisible(s_discover.sliders[0]));
     check_accessible_name(fractal, L"Fractal");
-    assert(SendMessageW(fractal, CB_GETCOUNT, 0, 0) == 8);
+    assert(SendMessageW(fractal, CB_GETCOUNT, 0, 0) == 11);
     assert(SendMessageW(fractal, CB_GETCURSEL, 0, 0) == 0);
     assert(SendMessageW(fractal_speed, TBM_GETPOS, 0, 0) == 99);
     assert(SendMessageW(fractal_speed, TBM_GETRANGEMAX, 0, 0) == 199);
     WCHAR fractal_name[32], fractals_ini[MAX_PATH];
     assert(SendMessageW(fractal, CB_GETLBTEXT, 0, (LPARAM)fractal_name) > 0 && !wcscmp(fractal_name, L"All"));
     assert(SendMessageW(fractal, CB_GETLBTEXT, 2, (LPARAM)fractal_name) > 0 && !wcscmp(fractal_name, L"Barnsley Fern"));
-    const WCHAR *new_patterns[] = {L"Koch Snowflake", L"Fractal Tree", L"Vicsek Fractal"};
-    for (size_t i = 0; i < ARRAYSIZE(new_patterns); i++) {
+    const WCHAR *additional_patterns[] = {
+        L"Koch Snowflake", L"Fractal Tree", L"Vicsek Fractal", L"Hexaflake", L"L\u00e9vy C Curve", L"Cantor Dust",
+    };
+    for (size_t i = 0; i < ARRAYSIZE(additional_patterns); i++) {
         assert(SendMessageW(fractal, CB_GETLBTEXT, 5 + i, (LPARAM)fractal_name) > 0);
-        assert(!wcscmp(fractal_name, new_patterns[i]));
+        assert(!wcscmp(fractal_name, additional_patterns[i]));
     }
     SendMessageW(fractal, CB_SETCURSEL, 2, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
@@ -945,9 +949,9 @@ int wmain(void) {
     SendMessageW(s_discover.cards[1], BM_CLICK, 0, 0);
     assert(s_discover.variant && SendMessageW(fractal, CB_GETCURSEL, 0, 0) == 2);
     assert(SendMessageW(fractal_speed, TBM_GETPOS, 0, 0) == 124);
-    SendMessageW(fractal, CB_SETCURSEL, 7, 0);
+    SendMessageW(fractal, CB_SETCURSEL, 10, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
-    assert(GetPrivateProfileIntW(L"options", L"fractal", 0, fractals_ini) == 7 && s_discover.variant);
+    assert(GetPrivateProfileIntW(L"options", L"fractal", 0, fractals_ini) == 10 && s_discover.variant);
     SendMessageW(fractal, CB_SETCURSEL, 0, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
     assert(GetPrivateProfileIntW(L"options", L"fractal", -1, fractals_ini) == 0 && !s_discover.variant);
@@ -957,6 +961,46 @@ int wmain(void) {
     DiscoverPreferences old_fractal_preferences;
     discover_read_preferences(&old_fractal_preferences, 1, ini);
     assert(old_fractal_preferences.values[0] == 0 && old_fractal_preferences.values[1] == 100);
+
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    check_accessible_name(s_discover.cards[2], L"ASCII Aquarium");
+    SendMessageW(s_discover.cards[2], BM_CLICK, 0, 0);
+    assert(s_discover.detail && s_discover.entry == 2);
+    HWND population = s_discover.sliders[0];
+    check_accessible_name(population, L"Fish density");
+    assert(SendMessageW(population, TBM_GETPOS, 0, 0) == 4);
+    SendMessageW(population, TBM_SETPOS, TRUE, 7);
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)population);
+    WCHAR aquarium_ini[MAX_PATH], ants_ini[MAX_PATH];
+    assert(swprintf(aquarium_ini, ARRAYSIZE(aquarium_ini), L"%ls\\aquarium.ini", discover_dir) > 0);
+    assert(GetPrivateProfileIntW(L"options", L"fish", 0, aquarium_ini) == 36);
+    assert(s_discover.thumbnails[2] && GetObjectW(s_discover.thumbnails[2], sizeof preview, &preview) == sizeof preview);
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    SendMessageW(s_discover.next, BM_CLICK, 0, 0);
+    check_accessible_name(s_discover.cards[0], L"Ant Trails");
+    check_accessible_name(s_discover.cards[1], L"Neon Grid");
+    assert(!IsWindowVisible(s_discover.cards[2]) && !IsWindowEnabled(s_discover.next));
+    SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
+    assert(s_discover.detail && s_discover.entry == 3);
+    check_accessible_name(population, L"Colony size");
+    assert(SendMessageW(population, TBM_GETPOS, 0, 0) == 2);
+    SendMessageW(population, TBM_SETPOS, TRUE, 8);
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)population);
+    assert(swprintf(ants_ini, ARRAYSIZE(ants_ini), L"%ls\\ants.ini", discover_dir) > 0);
+    assert(GetPrivateProfileIntW(L"options", L"colony", 0, ants_ini) == 88);
+    SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(3));
+    SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    SendMessageW(s_discover.cards[1], BM_CLICK, 0, 0);
+    assert(s_discover.detail && s_discover.entry == 4 && !IsWindowVisible(population));
+    assert(s_discover.thumbnails[1] && GetObjectW(s_discover.thumbnails[1], sizeof preview, &preview) == sizeof preview);
+    SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(4));
+    SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", -1, ini) == 0);
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    SendMessageW(s_discover.previous, BM_CLICK, 0, 0);
 
     test_display_count = 3;
     SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
@@ -981,7 +1025,7 @@ int wmain(void) {
     assert(IsWindowVisible(s_discover.next) && IsWindowEnabled(s_discover.next));
     assert(!IsWindowEnabled(s_discover.previous));
     SendMessageW(s_discover.next, BM_CLICK, 0, 0);
-    check_accessible_name(s_discover.cards[0], L"Experiment 4");
+    check_accessible_name(s_discover.cards[0], L"Ant Trails");
     SendMessageW(s_discover.next, BM_CLICK, 0, 0);
     assert(s_discover.page == 2 && !IsWindowEnabled(s_discover.next) && !IsWindowVisible(s_discover.cards[2]));
     check_accessible_name(s_discover.cards[1], L"Experiment 8");
@@ -994,7 +1038,8 @@ int wmain(void) {
     settings_ui_close();
     test_discover_count = 0;
     test_display_count = 0;
-    assert(DeleteFileW(hanoi_ini) && DeleteFileW(fractals_ini) && RemoveDirectoryW(discover_dir));
+    assert(DeleteFileW(hanoi_ini) && DeleteFileW(fractals_ini));
+    assert(DeleteFileW(aquarium_ini) && DeleteFileW(ants_ini) && RemoveDirectoryW(discover_dir));
     WCHAR weather_cache[MAX_PATH];
     assert(swprintf(weather_cache, ARRAYSIZE(weather_cache), L"%ls\\weather.cache", directory) > 0);
     assert(DeleteFileW(weather_cache));

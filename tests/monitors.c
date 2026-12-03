@@ -84,12 +84,105 @@ static void reload_saved_ini(void) {
     check_reload();
 }
 
+static void check_overlay_rendering(void) {
+    CellRenderer renderer = { .style = { .font_name = L"Consolas", .font_size = 20 } };
+    RECT bounds = {0, 0, 40, 40};
+    assert(!renderer_resize(&renderer, (RenderTarget){ .bounds = bounds, .work_area = bounds, .dpi = 96 }));
+    int width = renderer.cell_width, height = renderer.cell_height;
+    COLORREF base_pixels[1024];
+    assert(width * height <= ARRAYSIZE(base_pixels));
+
+    HDC screen = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP image = CreateCompatibleBitmap(screen, width, height);
+    assert(screen && dc && image);
+    HGDIOBJ old_bitmap = SelectObject(dc, image);
+    HGDIOBJ old_font = SelectObject(dc, renderer.font);
+    assert(old_bitmap && old_font);
+    COLORREF leaf = RGB(60, 170, 80), water = RGB(30, 60, 80);
+    renderer_clear(&renderer, water);
+    renderer_put(&renderer, 0, 0, L'\u2592', leaf, water);
+    renderer_present(&renderer, dc);
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++) base_pixels[y * width + x] = GetPixel(dc, x, y);
+
+    renderer_overlay(&renderer, 0, 0, L'X', RGB(240, 200, 30));
+    renderer_present(&renderer, dc);
+    BOOL base_visible = FALSE, overlay_visible = FALSE;
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            COLORREF base = base_pixels[y * width + x], current = GetPixel(dc, x, y);
+            if (base != water && base == current) base_visible = TRUE;
+            if (base != current) overlay_visible = TRUE;
+        }
+    }
+    assert(base_visible && overlay_visible);
+
+    // An ordinary write clears the overlay even if the base glyph and colors match.
+    renderer_put(&renderer, 0, 0, L'\u2592', leaf, water);
+    renderer_present(&renderer, dc);
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++) assert(GetPixel(dc, x, y) == base_pixels[y * width + x]);
+
+    SelectObject(dc, old_font);
+    SelectObject(dc, old_bitmap);
+    DeleteObject(image);
+    DeleteDC(dc);
+    ReleaseDC(NULL, screen);
+    renderer_destroy(&renderer);
+}
+
+static void check_tile_rendering(void) {
+    CellRenderer renderer = {0};
+    SceneRuntime scene = {.renderer = &renderer};
+    RECT bounds = {0, 0, 96, 48};
+    RenderTarget target = {.bounds = bounds, .work_area = bounds, .dpi = 96};
+    const char tile_scene[] =
+        "function init() assert(begin_tile_grid(2, 0)); "
+        "assert(tile_colors({0xff0000, (1 << 24) | 0x00ff00}, 2)) end "
+        "function update() assert(tile_colors({(1 << 24) | 0x0000ff}, 1)) end";
+    assert(scene_load_source(&scene, tile_scene, sizeof tile_scene - 1, target));
+    HDC screen = GetDC(NULL), dc = CreateCompatibleDC(screen);
+    HBITMAP image = CreateCompatibleBitmap(screen, bounds.right, bounds.bottom);
+    assert(screen && dc && image);
+    HGDIOBJ old_bitmap = SelectObject(dc, image);
+    assert(old_bitmap);
+
+    int tile_width = 2 * renderer.cell_width;
+    renderer_present(&renderer, dc);
+    assert(GetPixel(dc, 0, 0) == RGB(255, 0, 0));
+    assert(GetPixel(dc, tile_width - 1, 0) == RGB(63, 0, 0));
+    assert(GetPixel(dc, 0, renderer.cell_height - 1) == RGB(63, 0, 0));
+    assert(GetPixel(dc, tile_width - 1, renderer.cell_height - 1) == RGB(0, 0, 0));
+    assert(GetPixel(dc, tile_width, 0) == RGB(0, 255, 0));
+    const SceneInput input = {0};
+    scene_frame(&scene, 0.1, 0.1, &input, FALSE);
+    renderer_present(&renderer, dc);
+    assert(GetPixel(dc, tile_width, 0) == RGB(0, 0, 255));
+    assert(GetPixel(dc, 0, 0) == RGB(255, 0, 0));
+
+    const char text_scene[] = "background=0x203040; function init() clear() end; function update() end";
+    assert(scene_load_source(&scene, text_scene, sizeof text_scene - 1, target));
+    assert(!renderer.tiles && SelectObject(dc, renderer.font));
+    renderer_present(&renderer, dc);
+    assert(GetPixel(dc, 0, 0) == RGB(0x20, 0x30, 0x40));
+
+    scene_close(&scene);
+    SelectObject(dc, old_bitmap);
+    DeleteDC(dc);
+    DeleteObject(image);
+    ReleaseDC(NULL, screen);
+    renderer_destroy(&renderer);
+}
+
 int wmain(void) {
     WCHAR name[64], temporary[MAX_PATH], config[MAX_PATH];
     swprintf(name, ARRAYSIZE(name), L"AsciiWallMonitorCheck-%lu", GetCurrentProcessId());
     HDESK original = GetThreadDesktop(GetCurrentThreadId());
     HDESK desktop = CreateDesktopW(name, NULL, NULL, 0, GENERIC_ALL, NULL);
     assert(desktop && SetThreadDesktop(desktop));
+    check_overlay_rendering();
+    check_tile_rendering();
     assert(GetTempPathW(ARRAYSIZE(temporary), temporary));
     assert(GetTempFileNameW(temporary, L"awt", 0, config));
     assert(DeleteFileW(config) && CreateDirectoryW(config, NULL));
@@ -295,6 +388,24 @@ int wmain(void) {
     assert(primary->runtime.lua == primary_lua);
     WCHAR fractals_ini[MAX_PATH];
     assert(join_path(fractals_ini, ARRAYSIZE(fractals_ini), discover_dir, L"fractals.ini"));
+
+    for (size_t entry = 2; entry <= 3; entry++) {
+        profile.wallpaper_scene = discover_wallpaper_id(entry);
+        assert(profile.wallpaper_scene && monitor_profile_write(g.ini, &profile));
+        reload_saved_ini();
+        assert(portrait->wallpaper_scene == profile.wallpaper_scene && portrait->runtime.running);
+        assert(portrait->window == portrait_window && primary->runtime.lua == primary_lua);
+        POINT feed = {portrait->display.work.left + 60, portrait->display.work.top + 60};
+        route_mouse_input(feed, TRUE, WM_LBUTTONDOWN, 0);
+        scene_frame(&portrait->runtime, 0.125, 0.125, &portrait->mouse.frame, TRUE);
+        portrait->mouse.frame.pressed = FALSE;
+        feed.x += 120;
+        route_mouse_input(feed, TRUE, WM_MOUSEMOVE, 0);
+        scene_frame(&portrait->runtime, 0.25, 0.125, &portrait->mouse.frame, TRUE);
+        route_mouse_input(feed, TRUE, WM_LBUTTONUP, 0);
+        scene_frame(&portrait->runtime, 0.375, 0.125, &portrait->mouse.frame, TRUE);
+        assert(portrait->runtime.running && !portrait->runtime.error[0]);
+    }
 
     profile.wallpaper_scene = 0;
     assert(monitor_profile_write(g.ini, &profile));

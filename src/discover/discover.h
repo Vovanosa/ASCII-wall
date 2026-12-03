@@ -21,6 +21,7 @@ typedef struct {
 size_t discover_count(void);
 const WCHAR *discover_name(size_t entry);
 const WCHAR *discover_description(size_t entry);
+const WCHAR *discover_search_terms(size_t entry);
 unsigned discover_wallpaper_id(size_t entry);
 size_t discover_wallpaper_entry(unsigned id);
 const DiscoverOption *discover_options(size_t entry, size_t *count);

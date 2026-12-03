@@ -3,6 +3,7 @@ CC      := gcc
 VERSION ?= $(strip $(file <VERSION))
 COMMA   := ,
 APP_RESOURCE := build/app-$(VERSION).res.o
+DISCOVER_SCENES := $(addprefix src/discover/,hanoi.lua fractals.lua aquarium.lua ants.lua neon-grid.lua)
 WINDOWS_API_FLAGS := -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00
 CFLAGS  := -O2 -Wall -DNDEBUG -Ilua -DASCIIWALL_VERSION=\"$(VERSION)\"
 ifeq ($(STORE_UPDATE_PREVIEW),1)
@@ -31,7 +32,7 @@ dist/asciiwall.exe: FORCE $(HOST) $(HOST_HEADERS) $(SETTINGS) $(SETTINGS_HEADERS
 dist/asciiwall.scr: dist/asciiwall.exe
 > cp $< $@
 
-$(APP_RESOURCE): src/app.rc src/app.manifest src/asciiwall.ico src/discover/resources.h src/discover/hanoi.lua src/discover/fractals.lua Makefile
+$(APP_RESOURCE): src/app.rc src/app.manifest src/asciiwall.ico src/discover/resources.h $(DISCOVER_SCENES) Makefile
 > @mkdir -p build
 > windres -DASCIIWALL_VERSION=$(VERSION) -DASCIIWALL_VERSION_TUPLE=$(subst .,$(COMMA),$(VERSION)),0 src/app.rc -O coff -o $@
 
@@ -39,6 +40,8 @@ test: build/lua-check.exe
 > ./build/lua-check.exe tests/scene.lua
 > ./build/lua-check.exe tests/hanoi.lua
 > ./build/lua-check.exe tests/fractals.lua
+> ./build/lua-check.exe tests/discover-nature.lua
+> ./build/lua-check.exe tests/neon-grid.lua
 
 build/lua-check.exe: lua/lua.c $(LUA) $(wildcard lua/*.h)
 > @mkdir -p build
