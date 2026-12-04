@@ -102,9 +102,7 @@ Include your AsciiWall version, Windows version, and the scene or setting you we
 
 ## Code signing policy
 
-AsciiWall is applying to the SignPath Foundation for GitHub release signing. If the application is approved, SignPath.io will provide free code signing with a certificate from the SignPath Foundation. [SignPath.io](https://signpath.io/) · [SignPath Foundation](https://signpath.org/)
-
-Volodymyr Mykhailiuk (@Vovanosa) is the project author, reviewer, and signing approver. He reviews external contributions before merge and manually approves each release signing request. Project members must use multi-factor authentication on GitHub and SignPath. Signing requests cover AsciiWall binaries built from the public source by the GitHub Actions release workflow. [Maintainer](https://github.com/Vovanosa) · [Release workflow](.github/workflows/release.yml)
+The GitHub Setup installer is unsigned. GitHub Actions builds the release files from the tagged source and publishes SHA-256 checksums. [Verify your download](RELEASING.md#verify-a-download) · [Release workflow](.github/workflows/release.yml)
 
 ## License
 
