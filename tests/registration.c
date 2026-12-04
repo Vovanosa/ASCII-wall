@@ -215,6 +215,26 @@ int wmain(void) {
     CHECK(make_legacy_backup() && select_saver(desktop, ambiguous_saver, REG_SZ));
     CHECK(screensaver_set(TRUE) && has_value(desktop, second_saver, REG_SZ) && has_legacy_backup(TRUE));
     CHECK(screensaver_set(FALSE) && has_value(desktop, ambiguous_saver, REG_SZ) && has_legacy_backup(TRUE));
+
+    static const WCHAR older_package[] =
+        L"C:\\Program Files\\WindowsApps\\VovaMykhailiuk.AsciiWall_0.2.5.0_x64__z4mew4smezehg\\asciiwall.exe";
+    static const WCHAR current_package[] =
+        L"C:\\Program Files\\WindowsApps\\VovaMykhailiuk.AsciiWall_0.2.6.0_x64__z4mew4smezehg\\asciiwall.exe";
+    static const WCHAR family[] = L"VovaMykhailiuk.AsciiWall_z4mew4smezehg";
+    CHECK(select_saver(desktop, old_saver, REG_EXPAND_SZ));
+    module_override = older_package;
+    CHECK(autostart_set(TRUE) && screensaver_set(TRUE));
+    module_override = current_package;
+    refresh_package_registrations(L"OtherApp_z4mew4smezehg");
+    CHECK(autostart_get(&enabled) && !enabled && screensaver_get(&enabled) && !enabled);
+    refresh_package_registrations(family);
+    refresh_package_registrations(family);
+    CHECK(autostart_get(&enabled) && enabled && screensaver_get(&enabled) && enabled);
+    CHECK(screensaver_set(FALSE) && has_value(desktop, old_saver, REG_EXPAND_SZ));
+    CHECK(autostart_set(FALSE));
+    refresh_package_registrations(family);
+    CHECK(autostart_get(&enabled) && !enabled && has_value(desktop, old_saver, REG_EXPAND_SZ));
+
     status = 0;
 done:
     if (run) RegCloseKey(run);

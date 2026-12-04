@@ -14,7 +14,7 @@ LIBS    := -luser32 -lgdi32 -ladvapi32 -lwtsapi32 -ldwmapi -lshell32 -lcomctl32 
 LUA     := $(filter-out lua/lua.c lua/luac.c lua/onelua.c,$(wildcard lua/*.c))
 SETTINGS_MODULES := $(addprefix src/settings/,settings_appearance.c settings_data.c settings_preset.c settings_search.c live_weather_page.c) src/host/live_weather.c src/host/monitors.c src/host/legacy_visualizer.c src/discover/discover.c
 SETTINGS := src/settings/settings_ui.c $(SETTINGS_MODULES) src/settings/store_update.c
-SETTINGS_HEADERS := $(SETTINGS:.c=.h) src/discover/resources.h
+SETTINGS_HEADERS := $(SETTINGS:.c=.h) src/discover/resources.h src/settings/settings_resources.h
 HOST := $(addprefix src/host/,main.c renderer.c scene_runtime.c windows_registration.c wallpaper_audio.c)
 HOST_HEADERS := $(addprefix src/host/,renderer.h scene_runtime.h windows_registration.h windows_paths.h monitors.h wallpaper_audio.h)
 STORE_LIBS := -lruntimeobject -luuid
@@ -32,7 +32,7 @@ dist/asciiwall.exe: FORCE $(HOST) $(HOST_HEADERS) $(SETTINGS) $(SETTINGS_HEADERS
 dist/asciiwall.scr: dist/asciiwall.exe
 > cp $< $@
 
-$(APP_RESOURCE): src/app.rc src/app.manifest src/asciiwall.ico src/discover/resources.h $(DISCOVER_SCENES) Makefile
+$(APP_RESOURCE): src/app.rc src/app.manifest src/asciiwall.ico src/discover/resources.h src/settings/settings_resources.h $(DISCOVER_SCENES) Makefile
 > @mkdir -p build
 > windres -DASCIIWALL_VERSION=$(VERSION) -DASCIIWALL_VERSION_TUPLE=$(subst .,$(COMMA),$(VERSION)),0 src/app.rc -O coff -o $@
 
@@ -47,10 +47,15 @@ build/lua-check.exe: lua/lua.c $(LUA) $(wildcard lua/*.h)
 > @mkdir -p build
 > $(CC) -O2 lua/lua.c $(LUA) -o $@
 
-test-windows: build/settings-check.exe build/registration-check.exe build/monitors-check.exe
+test-windows: build/settings-check.exe build/registration-check.exe build/monitors-check.exe build/store-update-check.exe
 > ./build/settings-check.exe
 > ./build/registration-check.exe
 > ./build/monitors-check.exe
+> ./build/store-update-check.exe
+
+build/store-update-check.exe: tests/store_update.c src/settings/store_update.c src/settings/store_update.h
+> @mkdir -p build
+> $(CC) $(WINDOWS_API_FLAGS) -O2 -Wall -municode tests/store_update.c -o $@ -luser32 -ladvapi32 $(STORE_LIBS)
 
 build/settings-check.exe: tests/settings.c src/settings/settings_ui.c $(SETTINGS_MODULES) $(SETTINGS_HEADERS) $(HOST_HEADERS) src/host/renderer.c src/host/scene_runtime.c $(APP_RESOURCE) $(LUA)
 > $(CC) $(WINDOWS_API_FLAGS) -O2 -Wall -Ilua -municode tests/settings.c $(SETTINGS_MODULES) src/host/renderer.c src/host/scene_runtime.c $(APP_RESOURCE) $(LUA) -o $@ $(LIBS) -loleacc -luuid

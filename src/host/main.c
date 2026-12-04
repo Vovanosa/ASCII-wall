@@ -26,6 +26,7 @@
 #include "../discover/resources.h"
 #include "monitors.h"
 #include "../settings/settings_ui.h"
+#include "../settings/store_update.h"
 #include "windows_paths.h"
 #include "windows_registration.h"
 
@@ -1061,6 +1062,9 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (!g.screen_saver && w == DBT_DEVNODES_CHANGED) SetTimer(h, TM_REATTACH, 200, NULL);
         return TRUE;
     case WM_SETTINGCHANGE: if (w == SPI_SETWORKAREA) relayout(); return 0;
+    case WM_ENDSESSION:
+        if (w && (l & ENDSESSION_CLOSEAPP)) DestroyWindow(h);
+        return 0;
     case WM_CLOSE:   DestroyWindow(h); return 0;
     case WM_DESTROY:
         if (g.tray_added) Shell_NotifyIconW(NIM_DELETE, &g.tray);
@@ -1129,6 +1133,7 @@ static int run_screensaver_settings(void) {
 }
 
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
+    store_update_init();
     int count = 0;
     LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!arguments) return 1;
@@ -1192,6 +1197,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
         return 1;
     }
     if (configure_saver) return run_screensaver_settings();
+    if (!screen_saver) refresh_windows_package_registrations();
 
     WNDCLASSW wc = { 0 };
     wc.hInstance = hi;

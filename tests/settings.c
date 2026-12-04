@@ -75,7 +75,10 @@ static HRESULT WINAPI test_store_dialog(const TASKDIALOGCONFIG *dialog, int *cho
 static int reloads, startup_writes, saver_writes;
 static BOOL update_supported = TRUE;
 static StoreUpdateState update_start = STORE_UPDATE_CHECKING, update_result;
-static int update_checks, manual_checks, update_cancels, store_opens;
+static int update_checks, manual_checks, update_cancels;
+static BOOL allow_store_install;
+static int update_installs;
+static ULONGLONG notice_shown;
 static const WCHAR *expected_update_message;
 static int expected_update_button, update_dialogs;
 
@@ -89,9 +92,34 @@ StoreUpdateState store_update_begin(HWND owner, BOOL manual) {
     update_checks++;
     return STORE_UPDATE_CHECKING;
 }
-StoreUpdateState store_update_poll(HWND owner) { assert(owner == s_window); return update_result; }
+StoreUpdateState store_update_poll(HWND owner, BOOL can_install) {
+    assert(owner == s_window);
+    allow_store_install = can_install;
+    return update_result;
+}
+StoreUpdateState store_update_install(HWND owner) {
+    assert(owner == s_window && notice_shown && GetTickCount64() - notice_shown >= STORE_UPDATE_NOTICE_MS);
+    update_installs++;
+    assert(PostMessageW(owner, STORE_UPDATE_RESULT, STORE_UPDATE_INSTALLED, 0));
+    return STORE_UPDATE_CHECKING;
+}
 void store_update_cancel(HWND owner) { assert(owner == s_window); update_cancels++; }
-BOOL store_update_open_listing(HWND owner) { assert(owner == s_window); store_opens++; return TRUE; }
+
+static void check_update_notice(int previous_installs) {
+    HWND notice = s_store_notice;
+    WCHAR status[96];
+    assert(notice && IsWindowVisible(notice) && GetWindow(notice, GW_OWNER) == s_window);
+    assert(!IsWindowEnabled(s_window) && !GetDlgItem(notice, IDOK));
+    assert(GetDlgItemTextW(notice, IDC_STORE_UPDATE_STATUS, status, ARRAYSIZE(status)) &&
+           !wcscmp(status, L"The update will start automatically in 5 seconds."));
+    assert(update_installs == previous_installs);
+    MSG message;
+    while (s_store_notice) {
+        assert(GetMessageW(&message, NULL, 0, 0) > 0);
+        DispatchMessageW(&message);
+    }
+    assert(!IsWindow(notice) && IsWindowEnabled(s_window) && update_installs == previous_installs + 1);
+}
 
 static HRESULT CALLBACK select_update_button(HWND dialog, UINT notification, WPARAM w, LPARAM l, LONG_PTR choice) {
     if (notification == TDN_CREATED) {
@@ -104,15 +132,13 @@ static HRESULT CALLBACK select_update_button(HWND dialog, UINT notification, WPA
 static HRESULT WINAPI test_store_dialog(const TASKDIALOGCONFIG *dialog, int *choice, int *radio, BOOL *verified) {
     assert(!wcscmp(dialog->pszWindowTitle, L"AsciiWall Updates"));
     assert(expected_update_message && !wcscmp(dialog->pszMainInstruction, expected_update_message));
-    if (expected_update_button != IDOK) {
-        assert(dialog->cButtons == 1 && dialog->pButtons[0].nButtonID == IDYES);
-        assert(!wcscmp(dialog->pButtons[0].pszButtonText, L"Open Microsoft Store"));
-    }
+    assert(!dialog->cButtons && dialog->dwCommonButtons == TDCBF_OK_BUTTON);
     TASKDIALOGCONFIG interactive = *dialog;
     interactive.pfCallback = select_update_button;
     interactive.lpCallbackData = expected_update_button;
-    HRESULT hr = TaskDialogIndirect(&interactive, choice, radio, verified);
-    assert(SUCCEEDED(hr) && *choice == expected_update_button);
+    int selected = 0;
+    HRESULT hr = TaskDialogIndirect(&interactive, choice ? choice : &selected, radio, verified);
+    assert(SUCCEEDED(hr) && (choice ? *choice : selected) == expected_update_button);
     update_dialogs++;
     expected_update_message = NULL;
     return hr;
@@ -217,11 +243,11 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetWindowRect(s_store_version, &version_before));
     SendMessageW(s_store_version, BM_CLICK, 0, 0);
     assert(manual_checks == 4 && update_dialogs == 3);
-    expected_update_message = L"An AsciiWall update is available.";
-    expected_update_button = IDYES;
-    update_result = STORE_UPDATE_AVAILABLE;
+    update_result = STORE_UPDATE_READY;
+    notice_shown = GetTickCount64();
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
-    assert(update_dialogs == 4 && store_opens == 1 && !IsWindowEnabled(s_save));
+    check_update_notice(0);
+    assert(allow_store_install && update_dialogs == 3 && !IsWindowEnabled(s_save));
     assert(GetNextDlgTabItem(s_window, s_store_version, FALSE) == s_nav[0]);
     assert(GetWindowRect(s_store_version, &version_after) && EqualRect(&version_before, &version_after));
     update_result = STORE_UPDATE_IDLE;
@@ -337,12 +363,12 @@ int wmain(int argc, WCHAR **argv) {
     settings_ui_close();
     assert(!s_window && !s_child_count && !s_fonts[FONT_BODY] && !s_store_version && update_cancels == 1);
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
-    assert(update_checks == 2 && IsWindowVisible(s_store_version) && update_dialogs == 4);
-    expected_update_message = L"An AsciiWall update is available.";
-    expected_update_button = IDCLOSE;
-    update_result = STORE_UPDATE_AVAILABLE;
+    assert(update_checks == 2 && IsWindowVisible(s_store_version) && update_dialogs == 3);
+    update_result = STORE_UPDATE_READY;
+    notice_shown = GetTickCount64();
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
-    assert(update_dialogs == 5 && store_opens == 1);
+    check_update_notice(1);
+    assert(update_dialogs == 3);
     update_result = STORE_UPDATE_IDLE;
     assert(draft(L"moon_phase") == 2 && !IsWindowEnabled(s_save));
     SendMessageW(s_preset_buttons[0], BM_CLICK, 0, 0);
@@ -354,14 +380,14 @@ int wmain(int argc, WCHAR **argv) {
     assert(!s_window && GetPrivateProfileIntW(L"scene", L"moon_phase", 0, ini) == 2);
 
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
-    assert(update_checks == 3 && update_dialogs == 5);
+    assert(update_checks == 3 && update_dialogs == 3);
     SendMessageW(s_preset_buttons[1], BM_CLICK, 0, 0);
     assert(draft(L"moon_phase") == 1 && draft(L"fps") == 23);
     SetWindowTextW(s_search_edit, L"updates");
     assert(s_search_match_count == 1);
     SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
     assert(s_current_page == PAGE_SCREEN && IsWindowVisible(s_auto_update) && checked(s_auto_update));
-    check_accessible_name(s_auto_update, L"Automatically check for updates");
+    check_accessible_name(s_auto_update, L"Check for and install updates automatically");
     SendMessageW(s_auto_update, BM_CLICK, 0, 0);
     assert(!checked(s_auto_update) && IsWindowEnabled(s_save));
     assert(WritePrivateProfileStringW(L"engine", L"fps", L"31", ini));
@@ -373,23 +399,32 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 31 && draft(L"fps") == 31);
     assert(GetPrivateProfileIntW(L"engine", L"mouse_interactions", 1, ini) == 0 && !checked(s_mouse_interactions));
     assert(reloads == 2 && !IsWindowEnabled(s_save));
-    update_result = STORE_UPDATE_AVAILABLE;
+    update_result = STORE_UPDATE_FAILED;
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
-    assert(update_dialogs == 5);
+    assert(update_dialogs == 3);
     settings_ui_close();
 
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL);
     assert(update_checks == 3 && !checked(s_auto_update) && !IsWindowEnabled(s_save));
     SendMessageW(s_store_version, BM_CLICK, 0, 0);
-    assert(manual_checks == 5 && update_dialogs == 5);
+    assert(manual_checks == 5 && update_dialogs == 3);
     expected_update_message = L"AsciiWall is up to date.";
     expected_update_button = IDOK;
     update_result = STORE_UPDATE_CURRENT;
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
-    assert(update_dialogs == 6);
+    assert(update_dialogs == 4);
+    SendMessageW(s_store_version, BM_CLICK, 0, 0);
+    expected_update_message = L"Microsoft Store couldn't install the update automatically right now.";
+    SendMessageW(s_window, STORE_UPDATE_RESULT, STORE_UPDATE_DEFERRED, 0);
+    assert(update_dialogs == 5);
     show_page(PAGE_SCREEN);
     SendMessageW(s_auto_update, BM_CLICK, 0, 0);
     assert(checked(s_auto_update) && IsWindowEnabled(s_save));
+    SendMessageW(s_store_version, BM_CLICK, 0, 0);
+    expected_update_message = L"An AsciiWall update is available.";
+    update_result = STORE_UPDATE_DRAFT_PENDING;
+    SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
+    assert(!allow_store_install && update_dialogs == 6 && IsWindowEnabled(s_save));
     SendMessageW(s_save, BM_CLICK, 0, 0);
     assert(GetPrivateProfileIntW(L"engine", settings_automatic_updates_key, 0, ini) == 1);
     settings_ui_close();

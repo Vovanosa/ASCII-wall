@@ -3,6 +3,7 @@
 #endif
 #include "windows_registration.h"
 #include "windows_paths.h"
+#include <appmodel.h>
 #include <sddl.h>
 #include <shellapi.h>
 #include <stdio.h>
@@ -115,7 +116,26 @@ static BOOL startup_executable(WCHAR exe[MAX_PATH], BOOL enabling) {
     return TRUE;
 }
 
-static BOOL read_startup_owner(HKEY key, const WCHAR *exe, BOOL *owned) {
+/* The install root and filename stay the same between versions. Verify the
+ * previous directory's package family before taking over a registration. */
+static BOOL previous_package_path(const WCHAR *path, const WCHAR *target, const WCHAR *family) {
+    WCHAR previous[MAX_PATH], current[MAX_PATH], previous_family[MAX_PATH];
+    if (!family || !normalize_absolute_path(path, previous) || !normalize_absolute_path(target, current) ||
+        path_equal(previous, current)) return FALSE;
+    WCHAR *previous_file = wcsrchr(previous, L'\\'), *current_file = wcsrchr(current, L'\\');
+    if (!previous_file || !current_file || _wcsicmp(previous_file, current_file)) return FALSE;
+    *previous_file = *current_file = 0;
+    WCHAR *previous_dir = wcsrchr(previous, L'\\'), *current_dir = wcsrchr(current, L'\\');
+    if (!previous_dir || !current_dir) return FALSE;
+    *previous_dir++ = 0;
+    *current_dir = 0;
+    UINT32 length = ARRAYSIZE(previous_family);
+    return !_wcsicmp(previous, current) &&
+        PackageFamilyNameFromFullName(previous_dir, &length, previous_family) == ERROR_SUCCESS &&
+        !_wcsicmp(family, previous_family);
+}
+
+static BOOL read_startup_owner(HKEY key, const WCHAR *exe, const WCHAR *previous_family, BOOL *owned) {
     *owned = FALSE;
     RegistryValue entry;
     if (!registry_read_value(key, L"AsciiWall", &entry)) return FALSE;
@@ -126,13 +146,14 @@ static BOOL read_startup_owner(HKEY key, const WCHAR *exe, BOOL *owned) {
             DWORD length = ExpandEnvironmentStringsW(command, expanded, ARRAYSIZE(expanded));
             command = length && length <= ARRAYSIZE(expanded) ? expanded : L"";
         }
-        if (path_equal(command, exe)) {
+        if (path_equal(command, exe) || previous_package_path(command, exe, previous_family)) {
             *owned = TRUE;
         } else if (*command) {
             int argc;
             WCHAR **argv = CommandLineToArgvW(command, &argc);
             if (argv) {
-                *owned = argc > 0 && path_equal(argv[0], exe);
+                *owned = argc > 0 && (path_equal(argv[0], exe) ||
+                    previous_package_path(argv[0], exe, previous_family));
                 LocalFree(argv);
             }
         }
@@ -157,13 +178,13 @@ static BOOL update_startup(const WCHAR *exe, BOOL on) {
     if (result == ERROR_FILE_NOT_FOUND) return TRUE;
     if (result != ERROR_SUCCESS) return FALSE;
     BOOL owned;
-    BOOL ok = read_startup_owner(key, exe, &owned);
+    BOOL ok = read_startup_owner(key, exe, NULL, &owned);
     RegCloseKey(key);
     if (!ok || !owned) return ok;
     result = RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key);
     if (result == ERROR_FILE_NOT_FOUND) return TRUE;
     if (result != ERROR_SUCCESS) return FALSE;
-    ok = read_startup_owner(key, exe, &owned) && (!owned || write_registry_selection(key, L"AsciiWall", NULL));
+    ok = read_startup_owner(key, exe, NULL, &owned) && (!owned || write_registry_selection(key, L"AsciiWall", NULL));
     RegCloseKey(key);
     return ok;
 }
@@ -187,7 +208,7 @@ BOOL autostart_get(BOOL *on) {
     LSTATUS result = RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_QUERY_VALUE, &key);
     if (result == ERROR_FILE_NOT_FOUND) return TRUE;
     if (result != ERROR_SUCCESS) return FALSE;
-    BOOL ok = read_startup_owner(key, exe, on);
+    BOOL ok = read_startup_owner(key, exe, NULL, on);
     RegCloseKey(key);
     return ok;
 }
@@ -399,13 +420,17 @@ BOOL screensaver_get(BOOL *on) {
     return TRUE;
 }
 
-static BOOL update_screensaver(const WCHAR *target, BOOL on, BOOL *selection_changed) {
+static BOOL update_screensaver(const WCHAR *target, BOOL on, const WCHAR *previous_family, BOOL *selection_changed) {
     WCHAR current[MAX_PATH];
     RegistryValue raw = {0}, active_backup = {0}, target_backup = {0};
     HKEY desktop, writer = NULL;
     if (!open_desktop_key(KEY_QUERY_VALUE, &desktop)) return FALSE;
     BOOL ok = FALSE;
     if (!read_screensaver_selection(desktop, current, ARRAYSIZE(current), &raw)) goto done;
+    if (previous_family && !previous_package_path(current, target, previous_family)) {
+        ok = TRUE;
+        goto done;
+    }
     BOOL selected = current[0] && path_equal(current, target);
     if (!on && !selected) {
         ok = read_owned_saver_backup(target, &target_backup) &&
@@ -457,12 +482,39 @@ BOOL screensaver_set(BOOL on) {
     HANDLE mutex = lock_windows_settings();
     if (!mutex) return FALSE;
     BOOL changed = FALSE;
-    BOOL ok = update_screensaver(target, on, &changed);
+    BOOL ok = update_screensaver(target, on, NULL, &changed);
     ReleaseMutex(mutex);
     CloseHandle(mutex);
     if (changed) notify_screensaver_change();
     return ok;
 }
+
+static void refresh_package_registrations(const WCHAR *family) {
+    WCHAR exe[MAX_PATH], saver[MAX_PATH];
+    if (!startup_executable(exe, FALSE) || !screensaver_path(saver, ARRAYSIZE(saver))) return;
+    HANDLE mutex = lock_windows_settings();
+    if (!mutex) return;
+    HKEY run;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_QUERY_VALUE, &run) == ERROR_SUCCESS) {
+        BOOL owned, current;
+        if (read_startup_owner(run, exe, NULL, &current) && !current &&
+            read_startup_owner(run, exe, family, &owned) && owned)
+            update_startup(exe, TRUE);
+        RegCloseKey(run);
+    }
+    BOOL changed = FALSE;
+    update_screensaver(saver, TRUE, family, &changed);
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+    if (changed) notify_screensaver_change();
+}
+
+void refresh_windows_package_registrations(void) {
+    WCHAR family[MAX_PATH];
+    UINT32 length = ARRAYSIZE(family);
+    if (GetCurrentPackageFamilyName(&length, family) == ERROR_SUCCESS) refresh_package_registrations(family);
+}
+
 BOOL screensaver_start_now(void) {
     WCHAR path[MAX_PATH], directory[MAX_PATH];
     DWORD length = GetModuleFileNameW(NULL, directory, ARRAYSIZE(directory));

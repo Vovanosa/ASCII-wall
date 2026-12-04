@@ -25,6 +25,7 @@
 #include "settings_ui.h"
 #include "settings_appearance.h"
 #include "settings_preset.h"
+#include "settings_resources.h"
 #include "settings_search.h"
 #include "store_update.h"
 #include "live_weather_page.h"
@@ -219,7 +220,9 @@ static const WCHAR s_alchemy_warning[] =
     L"High RAM usage. Requires Windows Media Player Legacy libraries, which may be unavailable on this PC.";
 static const WCHAR s_subtitle[] = L"v" WIDEN_LITERAL(ASCIIWALL_VERSION);
 static const WCHAR s_check_prompt[] = L"Click to check for updates";
-static const WCHAR s_auto_update_label[] = L"Automatically check for updates";
+static const WCHAR s_auto_update_label[] = L"Check for and install updates automatically";
+static const WCHAR s_store_deferred[] = L"Microsoft Store couldn't install the update automatically right now.";
+static HWND s_store_notice;
 // Eight built-in actions, up to three monitor controls, and automatic updates.
 enum { SEARCH_EXTRA_COUNT = 12 + DISCOVER_CATALOG_SIZE };
 static SearchTarget s_search_targets[SETTING_COUNT + SEARCH_EXTRA_COUNT];
@@ -1851,13 +1854,51 @@ static void build_store_version(HWND h) {
     }
 }
 
+static INT_PTR CALLBACK store_notice_proc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
+    if (message == WM_TIMER && w == STORE_UPDATE_TIMER) {
+        KillTimer(dialog, STORE_UPDATE_TIMER);
+        HWND owner = GetWindow(dialog, GW_OWNER);
+        SetDlgItemTextW(dialog, IDC_STORE_UPDATE_STATUS,
+            L"Microsoft Store is preparing the update. Settings will reopen after AsciiWall restarts.");
+        StoreUpdateState result = store_update_install(owner);
+        if (result != STORE_UPDATE_CHECKING)
+            PostMessageW(owner, STORE_UPDATE_RESULT, result == STORE_UPDATE_INSTALLED ? result : STORE_UPDATE_DEFERRED, 0);
+        return TRUE;
+    }
+    return message == WM_CLOSE;
+}
+
+static BOOL show_store_notice(HWND window) {
+    HWND notice = CreateDialogParamW(s_instance, MAKEINTRESOURCEW(IDD_STORE_UPDATE), window, store_notice_proc, 0);
+    if (!notice) return FALSE;
+    if (!SetTimer(notice, STORE_UPDATE_TIMER, STORE_UPDATE_NOTICE_MS, NULL)) {
+        DestroyWindow(notice);
+        return FALSE;
+    }
+    s_store_notice = notice;
+    EnableWindow(window, FALSE);
+    ShowWindow(notice, SW_SHOW);
+    return TRUE;
+}
+
 static void show_store_update(HWND window, StoreUpdateState result) {
     if (window != s_window || result == STORE_UPDATE_IDLE || result == STORE_UPDATE_CHECKING) return;
+    if (s_store_notice) {
+        EnableWindow(window, TRUE);
+        DestroyWindow(s_store_notice);
+        s_store_notice = NULL;
+        if (result == STORE_UPDATE_INSTALLED) return;
+    }
+    if (result == STORE_UPDATE_READY) {
+        s_manual_update = FALSE;
+        if (show_store_notice(window)) return;
+        store_update_cancel(window);
+        result = STORE_UPDATE_DEFERRED;
+    }
     BOOL manual = s_manual_update;
     s_manual_update = FALSE;
-    if (!manual && (!s_draft.saved_choices.automatic_updates || result != STORE_UPDATE_AVAILABLE)) return;
+    if (!manual && result != STORE_UPDATE_DEFERRED && result != STORE_UPDATE_DRAFT_PENDING) return;
 
-    const TASKDIALOG_BUTTON open_store = { IDYES, L"Open Microsoft Store" };
     TASKDIALOGCONFIG dialog = {
         .cbSize = sizeof dialog,
         .hwndParent = GetLastActivePopup(window),
@@ -1867,12 +1908,12 @@ static void show_store_update(HWND window, StoreUpdateState result) {
         .pszMainIcon = TD_INFORMATION_ICON,
     };
     switch (result) {
-    case STORE_UPDATE_AVAILABLE:
+    case STORE_UPDATE_DEFERRED:
+        dialog.pszMainInstruction = s_store_deferred;
+        break;
+    case STORE_UPDATE_DRAFT_PENDING:
         dialog.pszMainInstruction = L"An AsciiWall update is available.";
-        dialog.dwCommonButtons = TDCBF_CLOSE_BUTTON;
-        dialog.cButtons = 1;
-        dialog.pButtons = &open_store;
-        dialog.nDefaultButton = IDCLOSE;
+        dialog.pszContent = L"Save or discard your Settings changes before checking again.";
         break;
     case STORE_UPDATE_CURRENT:
         dialog.pszMainInstruction = L"AsciiWall is up to date.";
@@ -1885,11 +1926,7 @@ static void show_store_update(HWND window, StoreUpdateState result) {
         return;
     }
 
-    int choice = 0;
-    if (SUCCEEDED(TaskDialogIndirect(&dialog, &choice, NULL, NULL)) && choice == IDYES &&
-        window == s_window && !store_update_open_listing(window))
-        MessageBoxW(window, L"AsciiWall couldn't open Microsoft Store. Search for AsciiWall in the Store app to update.",
-                    L"AsciiWall", MB_OK | MB_ICONERROR);
+    TaskDialogIndirect(&dialog, NULL, NULL, NULL);
 }
 
 static BOOL monitor_row_enabled(const MonitorRow *row) {
@@ -2758,9 +2795,12 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (w == LIVE_PAGE_TIMER) { poll_live_page(); return 0; }
         if (w != STORE_UPDATE_TIMER) break;
-        show_store_update(h, store_update_poll(h));
+        if (IsWindowEnabled(h)) show_store_update(h, store_update_poll(h, !IsWindowEnabled(s_save)));
         return 0;
     }
+    case STORE_UPDATE_RESULT:
+        show_store_update(h, (StoreUpdateState)w);
+        return 0;
     case WM_ERASEBKGND: {
         RECT client;
         GetClientRect(h, &client);
@@ -3097,7 +3137,12 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CLOSE:
         DestroyWindow(h);
         return 0;
+    case WM_ENDSESSION:
+        if (w && (l & ENDSESSION_CLOSEAPP) && !GetWindow(h, GW_OWNER)) DestroyWindow(h);
+        return 0;
     case WM_DESTROY:
+        if (s_store_notice) DestroyWindow(s_store_notice);
+        s_store_notice = NULL;
         close_display_identifiers();
         release_monitor_accessibility();
         KillTimer(h, LIVE_PAGE_TIMER);
@@ -3158,8 +3203,9 @@ HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
                       SettingsScreensaverFn set_screensaver, BOOL screensaver_enabled,
                       SettingsScreensaverStartFn start_screensaver) {
     if (s_window) {
-        ShowWindow(s_window, SW_RESTORE);
-        SetForegroundWindow(s_window);
+        HWND active = s_store_notice ? s_store_notice : s_window;
+        ShowWindow(active, SW_RESTORE);
+        SetForegroundWindow(active);
         return s_window;
     }
     s_ini = ini;

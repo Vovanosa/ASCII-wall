@@ -24,7 +24,7 @@ make test-windows
 
 `make test-windows` opens a temporary Settings window to exercise search, presets, accessibility names, and save and cancel behavior. It checks that Save preserves untouched INI values, including hand-edited precision, and that Settings and the Save button remain visible when the work area shrinks at the same DPI. It also tests startup and screensaver registration through a private registry namespace. The multi-monitor fixture exercises separate scene profiles, signed coordinates, mixed scaling, per-display pausing, and both Explorer attachment layouts on a private Windows desktop. A test with two Windows-recognized displays separately verifies the actual Explorer desktop. The automated tests use temporary INIs and leave the current profile's AsciiWall and Windows choices intact.
 
-Run `make run STORE_UPDATE_PREVIEW=1` to try the Store update controls in the local app. In Settings, hover over the version for the tooltip, then click it to see a simulated available update. **Open Microsoft Store** opens the AsciiWall listing. The **Automatically check for updates** checkbox is under **System → Screen** and uses your usual settings file. Run `make run` to return to the standard local build.
+Run `make run STORE_UPDATE_PREVIEW=1` to try the Store update controls in the local app. Click the version in Settings and leave the five-second notice alone. It closes automatically after the simulated installation. The **Check for and install updates automatically** checkbox is under **System → Screen** and uses your usual settings file. Run `make run` to return to the standard local build.
 
 The root `VERSION` file is the single source for the Settings version and release filenames. Update it once when preparing a new version.
 
@@ -174,7 +174,9 @@ Copy `.env.example` to `.env` and fill in the values from the **Product identity
 
 ### Verify an installed Store upgrade
 
-On the older Store build, enable **Run at Windows startup** and **Use AsciiWall as this account's screensaver**, save Settings, and save a named preset. Run the first command before accepting the Store update. After installing the newer version, run the second command before changing Settings or reselecting AsciiWall in Windows.
+Use two successive Store builds, with the older build already carrying the silent updater. On that build, enable **Run at Windows startup** and **Use AsciiWall as this account's screensaver**, save Settings, and save a named preset. Run the first command before the Store update. Keep Store app updates active and use an unmetered connection. [Microsoft Store silent updates](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/package-updates-from-store#download-and-install-package-updates-silently)
+
+With the wallpaper running and **Check for and install updates automatically** enabled, open AsciiWall Settings when its next daily check is due. For a separate manual run, click the version. In both runs, leave the update notice alone. It should announce a five-second wait and then start the download. When testing just after launch, deployment waits until the process has run for 60 seconds so Windows can restart it. Verify the wallpaper and tray return on their own and Settings opens with the new version. Run the second command before changing Settings or reselecting AsciiWall in Windows. [Win32 restart behavior](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-registerapplicationrestart)
 
 ```powershell
 .\scripts\test-store-upgrade.ps1 -Phase Before

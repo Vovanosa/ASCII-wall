@@ -8,5 +8,6 @@ BOOL autostart_get(BOOL *on);
 BOOL screensaver_set(BOOL on);
 BOOL screensaver_get(BOOL *on);
 BOOL screensaver_start_now(void);
+void refresh_windows_package_registrations(void);
 
 #endif

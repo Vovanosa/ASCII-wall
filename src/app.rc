@@ -1,5 +1,6 @@
-#include <winver.h>
+#include <windows.h>
 #include "discover/resources.h"
+#include "settings/settings_resources.h"
 
 #define STRINGIFY_INNER(value) #value
 #define STRINGIFY(value) STRINGIFY_INNER(value)
@@ -11,6 +12,15 @@ IDR_DISCOVER_FRACTALS RCDATA "src/discover/fractals.lua"
 IDR_DISCOVER_AQUARIUM RCDATA "src/discover/aquarium.lua"
 IDR_DISCOVER_ANTS RCDATA "src/discover/ants.lua"
 IDR_DISCOVER_NEON_GRID RCDATA "src/discover/neon-grid.lua"
+
+IDD_STORE_UPDATE DIALOGEX 0, 0, 250, 62
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION
+CAPTION "AsciiWall Updates"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "An AsciiWall update is available.", -1, 12, 12, 226, 11
+    LTEXT "The update will start automatically in 5 seconds.", IDC_STORE_UPDATE_STATUS, 12, 30, 226, 26
+END
 
 1 VERSIONINFO
 FILEVERSION ASCIIWALL_VERSION_TUPLE
