@@ -8,4 +8,6 @@ By default, the Microsoft Store version checks for updates when you open Setting
 
 When you search for a city in **Live conditions**, AsciiWall sends the search text directly to Open-Meteo. If you enable live conditions, AsciiWall sends the saved city's coordinates to Open-Meteo about every 15 minutes. Open-Meteo can see your public IP address. The selected city and recent weather data are stored on your PC. [Open-Meteo privacy policy](https://open-meteo.com/en/terms#privacy)
 
+When the **Windows Alchemy** wallpaper is visible, AsciiWall analyzes sound from the default Windows audio output in memory to animate the scene. The visualizer does not use a microphone, save audio, or send audio over the network. Audio capture stops when Windows Alchemy pauses or becomes inactive.
+
 You can delete AsciiWall’s local settings, weather cache, and preset files from your Windows user profile. For questions, contact the maintainer through the [AsciiWall support page](https://github.com/Vovanosa/ASCII-wall/issues).

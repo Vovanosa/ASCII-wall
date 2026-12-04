@@ -29,6 +29,7 @@
 #include "store_update.h"
 #include "live_weather_page.h"
 #include "../discover/discover.h"
+#include "../discover/resources.h"
 
 #ifndef ASCIIWALL_VERSION
 #define ASCIIWALL_VERSION "dev"
@@ -179,6 +180,7 @@ static struct {
 static struct {
     HWND cards[DISCOVER_PAGE_SIZE], previous, next, page_number;
     HWND image, title, description, back, wallpaper, restore, target;
+    HWND tooltip, tooltip_target;
     HWND labels[DISCOVER_MAX_OPTIONS], sliders[DISCOVER_MAX_OPTIONS];
     HWND choices[DISCOVER_MAX_OPTIONS], values[DISCOVER_MAX_OPTIONS];
     HBITMAP thumbnails[DISCOVER_PAGE_SIZE], variant;
@@ -212,11 +214,14 @@ static HFONT s_fonts[FONT_COUNT];
 static HBRUSH s_background_brush;
 static HICON s_app_icon;
 static const COLORREF s_background_color = RGB(247, 249, 252);
+static const COLORREF s_alchemy_title_color = RGB(132, 93, 0);
+static const WCHAR s_alchemy_warning[] =
+    L"High RAM usage. Requires Windows Media Player Legacy libraries, which may be unavailable on this PC.";
 static const WCHAR s_subtitle[] = L"v" WIDEN_LITERAL(ASCIIWALL_VERSION);
 static const WCHAR s_check_prompt[] = L"Click to check for updates";
 static const WCHAR s_auto_update_label[] = L"Automatically check for updates";
-// Built-in actions, monitor controls, Discover cards, and automatic updates.
-enum { SEARCH_EXTRA_COUNT = 16 };
+// Eight built-in actions, up to three monitor controls, and automatic updates.
+enum { SEARCH_EXTRA_COUNT = 12 + DISCOVER_CATALOG_SIZE };
 static SearchTarget s_search_targets[SETTING_COUNT + SEARCH_EXTRA_COUNT];
 static int s_search_target_count;
 static int s_search_matches[SETTING_COUNT + SEARCH_EXTRA_COUNT];
@@ -654,9 +659,28 @@ static void cache_discover_page(void) {
     s_discover.page_cached = TRUE;
 }
 
+static BOOL discover_selection_available(void) {
+    return discover_wallpaper_id(s_discover.entry) != ID_DISCOVER_LEGACY_ALCHEMY ||
+        s_discover.thumbnails[s_discover.entry % DISCOVER_PAGE_SIZE] != NULL;
+}
+
+static void set_discover_tooltip(HWND target) {
+    if (!s_discover.tooltip || target == s_discover.tooltip_target) return;
+    TOOLINFOW tool = { .cbSize = sizeof tool, .uFlags = TTF_IDISHWND | TTF_SUBCLASS,
+        .hwnd = s_window, .uId = (UINT_PTR)s_discover.tooltip_target, .lpszText = (WCHAR *)s_alchemy_warning };
+    if (s_discover.tooltip_target)
+        SendMessageW(s_discover.tooltip, TTM_DELTOOLW, 0, (LPARAM)&tool);
+    s_discover.tooltip_target = NULL;
+    tool.uId = (UINT_PTR)target;
+    if (target && SendMessageW(s_discover.tooltip, TTM_ADDTOOLW, 0, (LPARAM)&tool))
+        s_discover.tooltip_target = target;
+}
+
 static void show_discover_controls(BOOL visible) {
     BOOL gallery = visible && !s_discover.detail;
     BOOL detail = visible && s_discover.detail;
+    HWND warning_target = detail && discover_wallpaper_id(s_discover.entry) == ID_DISCOVER_LEGACY_ALCHEMY
+        ? s_discover.title : NULL;
     if (visible) cache_discover_page();
     size_t first = s_discover.page * DISCOVER_PAGE_SIZE;
     for (size_t i = 0; i < DISCOVER_PAGE_SIZE; i++) {
@@ -666,9 +690,11 @@ static void show_discover_controls(BOOL visible) {
         if (present) {
             SetWindowTextW(card, discover_name(entry));
             InvalidateRect(card, NULL, FALSE);
+            if (discover_wallpaper_id(entry) == ID_DISCOVER_LEGACY_ALCHEMY) warning_target = card;
         }
         ShowWindow(card, present ? SW_SHOW : SW_HIDE);
     }
+    set_discover_tooltip(warning_target);
     size_t pages = discover_page_count();
     int pagination = gallery && pages > 1 ? SW_SHOW : SW_HIDE;
     ShowWindow(s_discover.previous, pagination);
@@ -698,6 +724,10 @@ static void show_discover_controls(BOOL visible) {
     }
     BOOL has_target = s_monitors.selected < s_monitors.active_count;
     BOOL can_set = detail && has_target && discover_wallpaper_id(s_discover.entry);
+    BOOL available = !detail || discover_selection_available();
+    if (detail && !available)
+        SetWindowTextW(s_discover.description, L"Enable Windows Media Player Legacy in Windows Optional Features to use Alchemy.");
+    EnableWindow(s_discover.wallpaper, available);
     ShowWindow(s_discover.wallpaper, can_set ? SW_SHOW : SW_HIDE);
     ShowWindow(s_discover.target, can_set ? SW_SHOW : SW_HIDE);
     if (can_set) {
@@ -707,7 +737,8 @@ static void show_discover_controls(BOOL visible) {
             wcscpy(label, L"Wallpaper on all enabled displays");
         else swprintf(label, ARRAYSIZE(label), L"Wallpaper on %ls", row->display.name);
         SetWindowTextW(s_discover.target, label);
-        BOOL assigned = s_monitors.saved_share ? s_monitors.saved_shared_wallpaper != 0 : row->saved_wallpaper != 0;
+        unsigned assigned_wallpaper = s_monitors.saved_share ? s_monitors.saved_shared_wallpaper : row->saved_wallpaper;
+        BOOL assigned = discover_wallpaper_entry(assigned_wallpaper) != SIZE_MAX;
         ShowWindow(s_discover.restore, assigned ? SW_SHOW : SW_HIDE);
     } else {
         ShowWindow(s_discover.restore, SW_HIDE);
@@ -2320,10 +2351,15 @@ static BOOL build_discover_controls(HWND h) {
             WS_CHILD | SS_OWNERDRAW, 190, 151, DISCOVER_THUMB_WIDTH, DISCOVER_THUMB_HEIGHT, ID_DISCOVER_IMAGE) ||
         !create_child(h, &s_discover.description, 0, L"STATIC", L"", WS_CHILD | SS_LEFT,
             532, 196, 220, 57, -1) ||
-        !create_child(h, &s_discover.title, 0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_CENTERIMAGE,
+        !create_child(h, &s_discover.title, 0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_CENTERIMAGE | SS_NOTIFY,
             532, 151, 221, 39, -1)) return FALSE;
     s_children[s_child_count - 1].font = FONT_HEADING;
     SendMessageW(s_discover.title, WM_SETFONT, (WPARAM)s_fonts[FONT_HEADING], FALSE);
+    s_discover.tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+        h, NULL, GetModuleHandleW(NULL), NULL);
+    if (!s_discover.tooltip) return FALSE;
+    SendMessageW(s_discover.tooltip, TTM_SETMAXTIPWIDTH, 0, px(280));
 
     size_t max_options = 0;
     for (size_t i = 0; i < discover_count(); i++) {
@@ -2598,6 +2634,8 @@ static void draw_discover_card(const DRAWITEMSTRUCT *item, size_t slot) {
     title.right -= px(12);
     SelectObject(dc, s_fonts[FONT_BODY]);
     SetBkMode(dc, TRANSPARENT);
+    if (!s_high_contrast && discover_wallpaper_id(entry) == ID_DISCOVER_LEGACY_ALCHEMY)
+        foreground = s_alchemy_title_color;
     SetTextColor(dc, foreground);
     DrawTextW(dc, discover_name(entry), -1, &title, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     if (item->itemState & ODS_FOCUS) {
@@ -2741,7 +2779,10 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CTLCOLORSTATIC:
         SetBkMode((HDC)w, OPAQUE);
         SetBkColor((HDC)w, s_high_contrast ? GetSysColor(COLOR_WINDOW) : s_background_color);
-        SetTextColor((HDC)w, IsWindowEnabled((HWND)l) ? settings_foreground(s_high_contrast) : GetSysColor(COLOR_GRAYTEXT));
+        if (!s_high_contrast && (HWND)l == s_discover.title &&
+            discover_wallpaper_id(s_discover.entry) == ID_DISCOVER_LEGACY_ALCHEMY)
+            SetTextColor((HDC)w, s_alchemy_title_color);
+        else SetTextColor((HDC)w, IsWindowEnabled((HWND)l) ? settings_foreground(s_high_contrast) : GetSysColor(COLOR_GRAYTEXT));
         return (LRESULT)background_brush();
     case WM_CTLCOLOREDIT:
         SetBkMode((HDC)w, OPAQUE);
@@ -2800,7 +2841,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (notification == BN_CLICKED && (id == ID_DISCOVER_WALLPAPER || id == ID_DISCOVER_RESTORE)) {
             unsigned wallpaper = discover_wallpaper_id(s_discover.entry);
-            if (wallpaper || id == ID_DISCOVER_RESTORE)
+            if ((wallpaper && discover_selection_available()) || id == ID_DISCOVER_RESTORE)
                 apply_discover_wallpaper(id == ID_DISCOVER_RESTORE ? 0 : wallpaper);
             return 0;
         }
@@ -3065,6 +3106,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         store_update_cancel(h);
         if (s_store_tooltip) DestroyWindow(s_store_tooltip);
         if (s_monitors.tooltip) DestroyWindow(s_monitors.tooltip);
+        if (s_discover.tooltip) DestroyWindow(s_discover.tooltip);
         s_window = NULL;
         return 0;
     case WM_NCDESTROY:

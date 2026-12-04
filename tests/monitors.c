@@ -177,7 +177,9 @@ static void check_tile_rendering(void) {
     renderer_destroy(&renderer);
 }
 
-int wmain(void) {
+int wmain(int argc, WCHAR **argv) {
+    int alchemy_worker = legacy_visualizer_worker(argc, argv);
+    if (alchemy_worker >= 0) return alchemy_worker;
     WCHAR name[64], temporary[MAX_PATH], config[MAX_PATH];
     swprintf(name, ARRAYSIZE(name), L"AsciiWallMonitorCheck-%lu", GetCurrentProcessId());
     HDESK original = GetThreadDesktop(GetCurrentThreadId());
@@ -409,16 +411,52 @@ int wmain(void) {
         assert(portrait->runtime.running && !portrait->runtime.error[0]);
     }
 
+    profile.wallpaper_scene = 206; /* ID saved by the removed visualizer. */
+    assert(monitor_profile_write(g.ini, &profile));
+    reload_saved_ini();
+    assert(!portrait->wallpaper_scene && !g.audio && scene_marker(portrait) == 30);
+    assert(primary->runtime.lua == primary_lua);
+
+    profile.wallpaper_scene = ID_DISCOVER_LEGACY_ALCHEMY;
+    assert(monitor_profile_write(g.ini, &profile));
+    reload_saved_ini();
+    assert(portrait->wallpaper_scene == ID_DISCOVER_LEGACY_ALCHEMY);
+    BOOL alchemy_available = portrait->legacy != NULL;
+    if (alchemy_available) {
+        assert(!portrait->renderer.back && !portrait->runtime.lua);
+        assert(g.audio && g.legacy_audio);
+        tick();
+        portrait->covered = TRUE;
+        set_running(FALSE);
+        assert(!g.audio && primary->running);
+        portrait->covered = FALSE;
+        set_running(FALSE);
+        assert(g.audio && g.legacy_audio && portrait->running);
+    } else {
+        assert(!g.audio && scene_marker(portrait) == 30);
+    }
+    assert(primary->runtime.lua == primary_lua);
+
     profile.wallpaper_scene = 0;
     assert(monitor_profile_write(g.ini, &profile));
     reload_saved_ini();
-    assert(!portrait->wallpaper_scene && scene_marker(portrait) == 30);
+    assert(!portrait->wallpaper_scene && !portrait->legacy && !g.audio && scene_marker(portrait) == 30);
     assert(primary->runtime.lua == primary_lua);
     assert(DeleteFileW(hanoi_ini) && DeleteFileW(fractals_ini) && RemoveDirectoryW(discover_dir));
 
+    if (alchemy_available) {
+        WCHAR wallpaper_id[12];
+        swprintf(wallpaper_id, ARRAYSIZE(wallpaper_id), L"%u", ID_DISCOVER_LEGACY_ALCHEMY);
+        assert(WritePrivateProfileStringW(L"monitors", L"shared", L"1", g.ini));
+        assert(WritePrivateProfileStringW(L"monitors", L"wallpaper_scene", wallpaper_id, g.ini));
+        reload_saved_ini();
+        assert(g.alchemy && g.alchemy_views == 2 && primary->legacy == g.alchemy && portrait->legacy == g.alchemy);
+        tick();
+    }
+
     g.enabled = FALSE;
     sync_wallpaper();
-    assert(!g.views && !g.running);
+    assert(!g.views && !g.running && !g.alchemy && !g.alchemy_views);
     CloseHandle(g.frame_timer);
     DestroyWindow(g.ctl);
     DestroyWindow(shell_manager);

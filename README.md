@@ -1,6 +1,6 @@
 # AsciiWall
 
-AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. Keep an animated ASCII campfire on your desktop, or open **Discover** to watch a puzzle solve itself, feed an aquarium, follow rival ant colonies, or send neon pulses across a dark grid.
+AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. Keep an animated ASCII campfire on your desktop, or open **Discover** to explore interactive scenes and a full-color music visualizer.
 
 <a href="https://get.microsoft.com/installer/download/9NH80RSL0XN7?referrer=appbadge">
   <img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Download AsciiWall from the Microsoft Store">
@@ -38,6 +38,12 @@ Sierpiński Triangle, Barnsley Fern, Sierpiński Carpet, Heighway Dragon, Koch S
 [![Glowing yellow, pink, green, and blue trails turn at right angles across a dark tile grid](docs/media/discover-neon-grid.png)](docs/media/discover-neon-grid.png)
 
 A throwback to early Android live wallpapers. Pulses cycle through 17 colors, tracing right angles across the grid as they fade. Click to launch a pair or drag to launch a stream.
+
+### Windows Alchemy
+
+Run the original Alchemy effect from Windows Media Player Legacy as a full-color wallpaper that reacts to your default Windows audio output. Its yellow title shows a tooltip about higher RAM use and the required Windows libraries. If the card is unavailable, enable **Windows Media Player Legacy** in Windows Optional Features.
+
+The Discover preview uses a sample signal. The wallpaper analyzes audio in memory, and its renderer exits when you switch away from Windows Alchemy.
 
 ## Install and get started
 

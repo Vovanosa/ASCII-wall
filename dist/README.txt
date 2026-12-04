@@ -93,6 +93,11 @@ Neon Grid is a throwback to early Android live wallpapers. Glowing square
 pulses cross a dark tiled background, leaving colored trails that fade behind
 them. Click to launch a pair of pulses or drag to launch a stream.
 
+Windows Alchemy runs the original full-color Alchemy effect from the optional
+Windows Media Player Legacy feature. It reacts to your default Windows audio
+output. Hover over the yellow title for details about its high RAM use and
+Windows libraries. Its gallery preview uses a sample signal.
+
 Set wallpaper uses the saved sharing mode and the current display selected in
 Monitors. Choose Restore regular wallpaper in Discover to switch back immediately.
 Changes to an experience's options apply to every display using that experience.

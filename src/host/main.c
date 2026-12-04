@@ -21,7 +21,9 @@
 #include <wchar.h>
 #include <time.h>
 #include "scene_runtime.h"
+#include "legacy_visualizer.h"
 #include "../discover/discover.h"
+#include "../discover/resources.h"
 #include "monitors.h"
 #include "../settings/settings_ui.h"
 #include "windows_paths.h"
@@ -58,10 +60,11 @@ typedef struct WallpaperView {
     unsigned wallpaper_scene;
     DiscoverPreferences discover_preferences;
     CellRenderer renderer;
+    LegacyVisualizer *legacy;
     SceneRuntime runtime;
     WCHAR profile[MONITOR_SECTION_LENGTH];
     LiveWeatherConfig weather;
-    BOOL pending_weather, weather_changed, loaded, covered, running;
+    BOOL pending_weather, weather_changed, loaded, covered, running, legacy_failed;
     MouseInput mouse;
     LARGE_INTEGER previous_frame;
 } WallpaperView;
@@ -79,6 +82,10 @@ static struct {
     NOTIFYICONDATAW tray;
     BOOL tray_added;
     HANDLE frame_timer, dir_watch, ini_watch;
+    WallpaperAudio *audio;
+    LegacyVisualizer *alchemy;
+    unsigned alchemy_views;
+    BOOL legacy_audio;
     LiveWeatherConfig weather_config;
     LiveWeatherSnapshot weather_snapshot;
     struct {
@@ -142,7 +149,7 @@ static int target_fps(void) {
 }
 
 static void set_running(BOOL force) {
-    BOOL run = FALSE;
+    BOOL run = FALSE, legacy_audio = FALSE;
     for (WallpaperView *view = g.views; view; view = view->next) {
         BOOL active = view->window && !g.locked && !g.display_off && !view->covered;
         if (active && !view->running) {
@@ -152,7 +159,14 @@ static void set_running(BOOL force) {
         if (!active && view->running) reset_mouse_input(view);
         view->running = active;
         run |= active;
+        legacy_audio |= active && view->wallpaper_scene == ID_DISCOVER_LEGACY_ALCHEMY && view->legacy;
     }
+    if (g.audio && !legacy_audio) {
+        wallpaper_audio_stop(g.audio);
+        g.audio = NULL;
+    }
+    if (!g.audio && legacy_audio) g.audio = wallpaper_audio_start();
+    g.legacy_audio = legacy_audio;
     if (run == g.running && !force) return;
     g.running = run;
     if (!run) {
@@ -183,13 +197,62 @@ static void prepare_first_frame(WallpaperView *view) {
     InvalidateRect(view->window, NULL, FALSE);
 }
 
+static void release_alchemy(WallpaperView *view) {
+    if (!view->legacy) return;
+    view->legacy = NULL;
+    if (--g.alchemy_views) return;
+    legacy_visualizer_destroy(g.alchemy);
+    g.alchemy = NULL;
+}
+
+static BOOL assign_alchemy(WallpaperView *view) {
+    if (view->legacy) return TRUE;
+    if (!g.alchemy) {
+        RECT bounds = view->display.bounds;
+        g.alchemy = legacy_visualizer_create();
+        if (!g.alchemy) return FALSE;
+        if (!legacy_visualizer_resize(g.alchemy, bounds.right - bounds.left, bounds.bottom - bounds.top) ||
+            !legacy_visualizer_frame(g.alchemy, NULL, 0)) {
+            legacy_visualizer_destroy(g.alchemy);
+            g.alchemy = NULL;
+            return FALSE;
+        }
+    }
+    view->legacy = g.alchemy;
+    ++g.alchemy_views;
+    return TRUE;
+}
+
 static void load_scene(WallpaperView *view) {
     if (!view->window) return;
     view->loaded = TRUE;
-    view->runtime.ini = view->wallpaper_scene ? NULL : g.ini;
-    view->runtime.read_value = view->wallpaper_scene ? discover_read_value : NULL;
+    unsigned scene = view->wallpaper_scene;
+    if (scene == ID_DISCOVER_LEGACY_ALCHEMY) {
+        if (!view->legacy_failed && assign_alchemy(view)) {
+            scene_close(&view->runtime);
+            if (view->renderer.font) {
+                HDC dc = GetDC(view->window);
+                if (dc) {
+                    SelectObject(dc, GetStockObject(SYSTEM_FONT));
+                    ReleaseDC(view->window, dc);
+                }
+            }
+            renderer_destroy(&view->renderer);
+            if (!IsWindowVisible(view->window)) ShowWindow(view->window, SW_SHOWNA);
+            InvalidateRect(view->window, NULL, FALSE);
+            set_running(FALSE);
+            return;
+        }
+        view->legacy_failed = TRUE;
+        scene = 0;
+        set_running(FALSE);
+    } else {
+        release_alchemy(view);
+    }
+    view->runtime.ini = scene ? NULL : g.ini;
+    view->runtime.read_value = scene ? discover_read_value : NULL;
     view->runtime.value_context = &view->discover_preferences;
-    BOOL loaded = view->wallpaper_scene
+    BOOL loaded = scene
         ? discover_load(&view->runtime, view->discover_preferences.entry, render_target(view))
         : scene_load(&view->runtime, g.scene, render_target(view));
     if (loaded) {
@@ -518,6 +581,7 @@ static void destroy_view(WallpaperView *view) {
     close_wall(view);
     scene_close(&view->runtime);
     renderer_destroy(&view->renderer);
+    release_alchemy(view);
     free(view);
 }
 
@@ -561,6 +625,12 @@ static void resize_wallpaper(WallpaperView *view, DesktopDisplay display, int sy
     if (!resize) return;
     if (dpi) view->dpi = dpi;
     reset_mouse_input(view);
+    if (view->legacy) {
+        if (g.alchemy_views == 1)
+            legacy_visualizer_resize(view->legacy, bounds.right - bounds.left, bounds.bottom - bounds.top);
+        InvalidateRect(view->window, NULL, FALSE);
+        return;
+    }
     if (scene_resize_renderer(&view->runtime, render_target(view))) {
         if (view->wallpaper_scene) scene_refresh_grid(&view->runtime);
         else scene_reinitialize(&view->runtime);
@@ -613,6 +683,7 @@ static void sync_wallpaper(void) {
         if (wallpaper != view->wallpaper_scene) {
             view->wallpaper_scene = wallpaper;
             view->loaded = FALSE;
+            view->legacy_failed = FALSE;
             reset_mouse_input(view);
         }
         if (!view->window) {
@@ -771,9 +842,28 @@ static void tick(void) {
     QueryPerformanceCounter(&now);
     double t = (double)(now.QuadPart - g.t0.QuadPart) / g.qpf.QuadPart;
     double max_dt = max(0.1, 2.0 / target_fps());
+    LegacyAudio legacy_audio;
+    if (g.audio) wallpaper_audio_read(g.audio, &legacy_audio);
+    if (g.legacy_audio && g.alchemy && !legacy_visualizer_frame(g.alchemy, g.audio ? &legacy_audio : NULL, t)) {
+        for (WallpaperView *view = g.views; view; view = view->next) {
+            if (!view->legacy) continue;
+            release_alchemy(view);
+            view->legacy_failed = TRUE;
+            load_scene(view);
+        }
+    }
     for (WallpaperView *view = g.views; view; view = view->next) {
-        if (!view->running || !view->window ||
-            (g.preview_parent && !update_preview_bounds(view)) || !view->renderer.back) continue;
+        if (!view->running || !view->window || (g.preview_parent && !update_preview_bounds(view))) continue;
+        if (view->legacy) {
+            RECT bounds = view->display.bounds;
+            HDC dc = GetDC(view->window);
+            if (dc) {
+                legacy_visualizer_present(view->legacy, dc, bounds.right - bounds.left, bounds.bottom - bounds.top);
+                ReleaseDC(view->window, dc);
+            }
+            continue;
+        }
+        if (!view->renderer.back) continue;
         double dt = (double)(now.QuadPart - view->previous_frame.QuadPart) / g.qpf.QuadPart;
         view->previous_frame = now;
         SceneInput *input = &view->mouse.frame;
@@ -859,8 +949,13 @@ static LRESULT CALLBACK wall_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
-        view->renderer.full_redraw = TRUE;
-        renderer_present(&view->renderer, dc);
+        if (view->legacy) {
+            RECT bounds = view->display.bounds;
+            legacy_visualizer_present(view->legacy, dc, bounds.right - bounds.left, bounds.bottom - bounds.top);
+        } else {
+            view->renderer.full_redraw = TRUE;
+            renderer_present(&view->renderer, dc);
+        }
         EndPaint(h, &ps);
         return 0;
     }
@@ -1037,6 +1132,11 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     int count = 0;
     LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!arguments) return 1;
+    int alchemy_worker = legacy_visualizer_worker(count, arguments);
+    if (alchemy_worker >= 0) {
+        LocalFree(arguments);
+        return alchemy_worker;
+    }
     BOOL preview_valid = find_preview_parent(count, arguments, &g.preview_parent);
     BOOL open_settings = command_has_argument(count, arguments, L"--settings");
     BOOL screen_saver = g.preview_parent || command_has_argument(count, arguments, L"/s") ||
@@ -1198,6 +1298,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     }
 done:
     CancelWaitableTimer(g.frame_timer);
+    wallpaper_audio_stop(g.audio);
+    g.audio = NULL;
     if (g.mouse_hook) UnhookWindowsHookEx(g.mouse_hook);
     if (g.dir_watch != INVALID_HANDLE_VALUE) FindCloseChangeNotification(g.dir_watch);
     if (g.ini_watch != INVALID_HANDLE_VALUE) FindCloseChangeNotification(g.ini_watch);

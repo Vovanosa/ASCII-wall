@@ -2,6 +2,7 @@
 #include "discover.h"
 #include "resources.h"
 #include "../host/scene_runtime.h"
+#include "../host/legacy_visualizer.h"
 #include "../host/windows_paths.h"
 #include "../settings/settings_data.h"
 #include <stdint.h>
@@ -109,7 +110,16 @@ static const DiscoverEntry entries[] = {
         .thumbnail_time = 3.2,
         .thumbnail_symbol_size = 24,
     },
+    {
+        .name = L"Windows Alchemy",
+        .description = L"The original Alchemy effect from Windows Media Player Legacy, driven by your Windows audio output.",
+        .search_terms = L"windows media player legacy alchemy visualization music sound",
+        .resource = ID_DISCOVER_LEGACY_ALCHEMY,
+        .wallpaper = TRUE,
+    },
 };
+
+_Static_assert(ARRAYSIZE(entries) == DISCOVER_CATALOG_SIZE, "Discover search capacity must match the catalog");
 
 size_t discover_count(void) { return ARRAYSIZE(entries); }
 const WCHAR *discover_name(size_t entry) { return entries[entry].name; }
@@ -145,6 +155,8 @@ BOOL discover_load(SceneRuntime *scene, size_t entry, RenderTarget target) {
 static HBITMAP render_thumbnail(size_t entry, DiscoverPreferences *preferences) {
     if (entry >= discover_count()) return NULL;
     const DiscoverEntry *experience = &entries[entry];
+    if (experience->resource == ID_DISCOVER_LEGACY_ALCHEMY)
+        return legacy_visualizer_thumbnail(DISCOVER_BITMAP_WIDTH, DISCOVER_BITMAP_HEIGHT);
     // Sample the scene at a desktop-sized grid before sizing the cached thumbnail.
     RECT bounds = {0, 0, 2 * DISCOVER_BITMAP_WIDTH, 2 * DISCOVER_BITMAP_HEIGHT};
     CellRenderer renderer = {0};
@@ -230,6 +242,7 @@ void discover_read_preferences(DiscoverPreferences *preferences, size_t index, c
     *preferences = (DiscoverPreferences){ .entry = index };
     if (index >= discover_count()) return;
     const DiscoverEntry *entry = &entries[index];
+    if (!entry->option_count) return;
     WCHAR directory[MAX_PATH], ini[MAX_PATH];
     BOOL readable = preferences_path(settings_ini, entry, directory, ini);
     for (size_t i = 0; i < entry->option_count && i < ARRAYSIZE(preferences->values); i++) {

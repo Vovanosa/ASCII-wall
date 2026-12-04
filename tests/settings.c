@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include "../src/host/monitors.h"
+#include "../src/host/legacy_visualizer.h"
 #include "../src/discover/discover.h"
 
 static RECT test_work_area;
@@ -160,7 +161,9 @@ static void check_accessible_name(HWND control, const WCHAR *expected) {
     IAccessible_Release(accessible);
 }
 
-int wmain(void) {
+int wmain(int argc, WCHAR **argv) {
+    int alchemy_worker = legacy_visualizer_worker(argc, argv);
+    if (alchemy_worker >= 0) return alchemy_worker;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WCHAR directory[MAX_PATH], ini[MAX_PATH], profile[MAX_PATH], invalid[MAX_PATH];
     WCHAR name[48];
@@ -979,7 +982,8 @@ int wmain(void) {
     SendMessageW(s_discover.next, BM_CLICK, 0, 0);
     check_accessible_name(s_discover.cards[0], L"Ant Trails");
     check_accessible_name(s_discover.cards[1], L"Neon Grid");
-    assert(!IsWindowVisible(s_discover.cards[2]) && !IsWindowEnabled(s_discover.next));
+    check_accessible_name(s_discover.cards[2], L"Windows Alchemy");
+    assert(IsWindowVisible(s_discover.cards[2]) && !IsWindowEnabled(s_discover.next));
     SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
     assert(s_discover.detail && s_discover.entry == 3);
     check_accessible_name(population, L"Colony size");
@@ -1000,7 +1004,33 @@ int wmain(void) {
     SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", -1, ini) == 0);
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    assert(s_discover.tooltip_target == s_discover.cards[2]);
+    TOOLINFOW alchemy_tool = { .cbSize = sizeof alchemy_tool, .hwnd = s_window, .uId = (UINT_PTR)s_discover.cards[2] };
+    WCHAR alchemy_warning[160] = L"";
+    alchemy_tool.lpszText = alchemy_warning;
+    SendMessageW(s_discover.tooltip, TTM_GETTEXTW, ARRAYSIZE(alchemy_warning), (LPARAM)&alchemy_tool);
+    assert(wcsstr(alchemy_warning, L"High RAM usage") && wcsstr(alchemy_warning, L"may be unavailable"));
+    SendMessageW(s_discover.cards[2], BM_CLICK, 0, 0);
+    assert(s_discover.detail && s_discover.entry == 5 && s_discover.tooltip_target == s_discover.title);
+    HDC title_dc = CreateCompatibleDC(NULL);
+    assert(title_dc);
+    SendMessageW(s_window, WM_CTLCOLORSTATIC, (WPARAM)title_dc, (LPARAM)s_discover.title);
+    assert(s_high_contrast || GetTextColor(title_dc) == s_alchemy_title_color);
+    DeleteDC(title_dc);
+    if (s_discover.thumbnails[2]) {
+        assert(IsWindowEnabled(s_discover.wallpaper));
+        assert(GetObjectW(s_discover.thumbnails[2], sizeof preview, &preview) == sizeof preview);
+        assert(preview.bmWidth == DISCOVER_BITMAP_WIDTH && preview.bmHeight == DISCOVER_BITMAP_HEIGHT);
+        SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
+        assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == ID_DISCOVER_LEGACY_ALCHEMY);
+        SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
+        assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", -1, ini) == 0);
+    } else {
+        assert(!IsWindowEnabled(s_discover.wallpaper));
+    }
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     SendMessageW(s_discover.previous, BM_CLICK, 0, 0);
+    assert(!s_discover.tooltip_target);
 
     test_display_count = 3;
     SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
