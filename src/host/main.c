@@ -66,6 +66,7 @@ typedef struct WallpaperView {
     WCHAR profile[MONITOR_SECTION_LENGTH];
     LiveWeatherConfig weather;
     BOOL pending_weather, weather_changed, loaded, covered, running, legacy_failed;
+    ULONGLONG world_attempt;
     MouseInput mouse;
     LARGE_INTEGER previous_frame;
 } WallpaperView;
@@ -86,6 +87,7 @@ static struct {
     WallpaperAudio *audio;
     LegacyVisualizer *alchemy;
     unsigned alchemy_views;
+    BOOL alchemy_applying;
     BOOL legacy_audio;
     LiveWeatherConfig weather_config;
     LiveWeatherSnapshot weather_snapshot;
@@ -201,7 +203,7 @@ static void prepare_first_frame(WallpaperView *view) {
 static void release_alchemy(WallpaperView *view) {
     if (!view->legacy) return;
     view->legacy = NULL;
-    if (--g.alchemy_views) return;
+    if (--g.alchemy_views || g.alchemy_applying) return;
     legacy_visualizer_destroy(g.alchemy);
     g.alchemy = NULL;
 }
@@ -228,6 +230,7 @@ static void load_scene(WallpaperView *view) {
     if (!view->window) return;
     view->loaded = TRUE;
     unsigned scene = view->wallpaper_scene;
+    if (scene == IDR_DISCOVER_WORLD) view->world_attempt = discover_world_generation();
     if (scene == ID_DISCOVER_LEGACY_ALCHEMY) {
         if (!view->legacy_failed && assign_alchemy(view)) {
             scene_close(&view->runtime);
@@ -260,6 +263,9 @@ static void load_scene(WallpaperView *view) {
         if (!view->wallpaper_scene && !g.screen_saver && g.mouse_interactions && !g.mouse_hook)
             scene_set_error(&view->runtime, "could not enable mouse interactions");
         prepare_first_frame(view);
+    } else if (scene == IDR_DISCOVER_WORLD) {
+        if (!view->runtime.error[0]) scene_set_error(&view->runtime, "could not load Procedural World");
+        scene_close(&view->runtime);
     }
     if (!g.screen_saver && view->renderer.back && !IsWindowVisible(view->window))
         ShowWindow(view->window, SW_SHOWNA);
@@ -837,6 +843,16 @@ static BOOL update_preview_bounds(WallpaperView *view) {
     return TRUE;
 }
 
+static BOOL world_awaiting_first_frame(const WallpaperView *view) {
+    return view->wallpaper_scene == IDR_DISCOVER_WORLD && !view->renderer.raster &&
+        discover_world_creating(&view->runtime);
+}
+
+static BOOL world_retry_requested(const WallpaperView *view) {
+    return view->wallpaper_scene == IDR_DISCOVER_WORLD && !view->runtime.lua &&
+        view->loaded && view->world_attempt != discover_world_generation();
+}
+
 static void tick(void) {
     if (!g.running) return;
     LARGE_INTEGER now;
@@ -855,6 +871,7 @@ static void tick(void) {
     }
     for (WallpaperView *view = g.views; view; view = view->next) {
         if (!view->running || !view->window || (g.preview_parent && !update_preview_bounds(view))) continue;
+        if (world_retry_requested(view)) load_scene(view);
         if (view->legacy) {
             RECT bounds = view->display.bounds;
             HDC dc = GetDC(view->window);
@@ -869,9 +886,14 @@ static void tick(void) {
         view->previous_frame = now;
         SceneInput *input = &view->mouse.frame;
         scene_frame(&view->runtime, t, min(dt, max_dt), input, g.mouse_interactions && !g.screen_saver);
+        if (view->wallpaper_scene == IDR_DISCOVER_WORLD && view->runtime.lua && !view->runtime.running) {
+            view->world_attempt = discover_world_generation();
+            scene_close(&view->runtime);
+        }
         input->dx = input->dy = input->vx = input->vy = 0;
         input->wheel = 0;
         input->pressed = input->released = input->moved = FALSE;
+        if (world_awaiting_first_frame(view)) continue;
         HDC dc = GetDC(view->window);
         if (dc) {
             renderer_present(&view->renderer, dc);
@@ -953,6 +975,12 @@ static LRESULT CALLBACK wall_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (view->legacy) {
             RECT bounds = view->display.bounds;
             legacy_visualizer_present(view->legacy, dc, bounds.right - bounds.left, bounds.bottom - bounds.top);
+        } else if (world_awaiting_first_frame(view)) {
+            RECT bounds;
+            GetClientRect(h, &bounds);
+            HBITMAP preview = discover_thumbnail(discover_wallpaper_entry(IDR_DISCOVER_WORLD));
+            discover_paint_thumbnail(dc, &bounds, preview);
+            if (preview) DeleteObject(preview);
         } else {
             view->renderer.full_redraw = TRUE;
             renderer_present(&view->renderer, dc);
@@ -977,6 +1005,40 @@ static LRESULT CALLBACK wall_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+static BOOL world_creating(const WCHAR *display_identity) {
+    for (WallpaperView *view = g.views; view; view = view->next) {
+        if (view->window &&
+            (!display_identity || !wcscmp(display_identity, view->display.identity)) &&
+            (discover_world_creating(&view->runtime) || world_retry_requested(view))) return TRUE;
+    }
+    return FALSE;
+}
+
+static void apply_prepared_alchemy(LegacyVisualizer *visualizer) {
+    if (legacy_visualizer_ready(g.alchemy)) {
+        legacy_visualizer_destroy(visualizer);
+    } else {
+        LegacyVisualizer *previous = g.alchemy;
+        g.alchemy = visualizer;
+        for (WallpaperView *view = g.views; view; view = view->next)
+            if (view->legacy) view->legacy = visualizer;
+        legacy_visualizer_destroy(previous);
+    }
+    g.alchemy_applying = TRUE;
+    check_reload();
+    // A previous activation failure is retryable even if the saved ID is unchanged.
+    for (WallpaperView *view = g.views; view; view = view->next)
+        if (view->window && view->wallpaper_scene == ID_DISCOVER_LEGACY_ALCHEMY && view->legacy_failed) {
+            view->legacy_failed = FALSE;
+            load_scene(view);
+        }
+    g.alchemy_applying = FALSE;
+    if (!g.alchemy_views) {
+        legacy_visualizer_destroy(g.alchemy);
+        g.alchemy = NULL;
+    }
+}
+
 static HWND show_settings(SettingsReloadFn reload) {
     BOOL startup_enabled = FALSE, screensaver_enabled = FALSE;
     if (!autostart_get(&startup_enabled) || !screensaver_get(&screensaver_enabled)) {
@@ -984,8 +1046,9 @@ static HWND show_settings(SettingsReloadFn reload) {
                     L"AsciiWall", MB_OK | MB_ICONERROR);
         return NULL;
     }
+    const SettingsDiscoverActions discover = { world_creating, reload ? apply_prepared_alchemy : NULL };
     return settings_ui_show(g.ctl, g.ini, reload, autostart_set, startup_enabled,
-                            screensaver_set, screensaver_enabled, screensaver_start_now);
+                            screensaver_set, screensaver_enabled, screensaver_start_now, &discover);
 }
 
 static BOOL add_tray_icon(void) {

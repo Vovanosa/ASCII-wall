@@ -31,6 +31,7 @@
 #include "live_weather_page.h"
 #include "../discover/discover.h"
 #include "../discover/resources.h"
+#include "../host/legacy_visualizer.h"
 
 #ifndef ASCIIWALL_VERSION
 #define ASCIIWALL_VERSION "dev"
@@ -59,11 +60,14 @@
 #define ID_DISCOVER_RESTORE 554
 #define ID_DISCOVER_PREVIOUS 555
 #define ID_DISCOVER_NEXT 556
+#define ID_DISCOVER_NEW_WORLD 557
 #define ID_DISCOVER_OPTION 560
 #define ID_DISCOVER_CARD 570
 #define MONITOR_ROWS 4
 #define MONITOR_REFRESH_TIMER 3
 #define MONITOR_IDENTIFY_TIMER 4
+#define DISCOVER_WORLD_TIMER 5
+#define ALCHEMY_START_TIMER 6
 #define ID_SECTION_PRESET 176
 #define ID_SECTION_APPLY 177
 #define ID_LEGACY_DEFAULTS 178
@@ -178,17 +182,29 @@ static struct {
     BOOL initialized_com;
 } s_monitors;
 
+typedef struct {
+    HBITMAP image;
+    BOOL loaded;
+} DiscoverPoster;
+
 static struct {
     HWND cards[DISCOVER_PAGE_SIZE], previous, next, page_number;
-    HWND image, title, description, back, wallpaper, restore, target;
+    HWND image, title, description, back, wallpaper, restore, target, new_world, world_status;
     HWND tooltip, tooltip_target;
     HWND labels[DISCOVER_MAX_OPTIONS], sliders[DISCOVER_MAX_OPTIONS];
     HWND choices[DISCOVER_MAX_OPTIONS], values[DISCOVER_MAX_OPTIONS];
-    HBITMAP thumbnails[DISCOVER_PAGE_SIZE], variant;
-    size_t entry, page, cached_page;
+    DiscoverPoster *posters;
+    HBITMAP variant;
+    size_t entry, page, poster_count;
     DiscoverPreferences preferences;
-    BOOL detail, page_cached;
+    BOOL detail;
 } s_discover;
+
+static struct {
+    LegacyVisualizerStart *start;
+    WCHAR display_identity[ARRAYSIZE(((DesktopDisplay *)0)->identity)];
+    BOOL save_draft, shared;
+} s_alchemy;
 
 static HWND s_custom_presets, s_custom_load, s_custom_open, s_custom_save;
 static HWND s_nav[CATEGORY_COUNT], s_preset_buttons[PRESET_COUNT];
@@ -205,6 +221,7 @@ static SettingsReloadFn s_reload;
 static SettingsStartupFn s_set_startup;
 static SettingsScreensaverFn s_set_screensaver;
 static SettingsScreensaverStartFn s_start_screensaver_now;
+static SettingsDiscoverActions s_discover_actions;
 static BOOL s_startup_enabled, s_screensaver_initial;
 static UINT s_layout_dpi = 96;
 static int s_current_page, s_current_category = -1;
@@ -642,29 +659,37 @@ static void refresh_discover_variant(void) {
 }
 
 static void release_discover_thumbnails(void) {
-    for (size_t i = 0; i < DISCOVER_PAGE_SIZE; i++) {
-        if (s_discover.thumbnails[i]) DeleteObject(s_discover.thumbnails[i]);
-        s_discover.thumbnails[i] = NULL;
-    }
-    s_discover.page_cached = FALSE;
+    for (size_t i = 0; i < s_discover.poster_count; i++)
+        if (s_discover.posters[i].image) DeleteObject(s_discover.posters[i].image);
+    free(s_discover.posters);
+    s_discover.posters = NULL;
+    s_discover.poster_count = 0;
+}
+
+static HBITMAP cached_discover_thumbnail(size_t entry) {
+    return entry < s_discover.poster_count ? s_discover.posters[entry].image : NULL;
 }
 
 static void cache_discover_page(void) {
-    if (s_discover.page_cached && s_discover.cached_page == s_discover.page) return;
-    release_discover_thumbnails();
-    size_t first = s_discover.page * DISCOVER_PAGE_SIZE;
-    for (size_t i = 0; i < DISCOVER_PAGE_SIZE; i++) {
-        size_t entry = first + i;
-        if (entry >= discover_count()) break;
-        s_discover.thumbnails[i] = discover_thumbnail(entry);
+    if (!s_discover.posters) {
+        size_t count = discover_count();
+        s_discover.posters = calloc(count, sizeof *s_discover.posters);
+        if (!s_discover.posters) return;
+        s_discover.poster_count = count;
     }
-    s_discover.cached_page = s_discover.page;
-    s_discover.page_cached = TRUE;
+    size_t first = s_discover.page * DISCOVER_PAGE_SIZE;
+    size_t end = min(first + DISCOVER_PAGE_SIZE, s_discover.poster_count);
+    for (size_t entry = first; entry < end; entry++) {
+        DiscoverPoster *poster = &s_discover.posters[entry];
+        if (poster->loaded) continue;
+        poster->image = discover_thumbnail(entry);
+        poster->loaded = TRUE;
+    }
 }
 
 static BOOL discover_selection_available(void) {
     return discover_wallpaper_id(s_discover.entry) != ID_DISCOVER_LEGACY_ALCHEMY ||
-        s_discover.thumbnails[s_discover.entry % DISCOVER_PAGE_SIZE] != NULL;
+        legacy_visualizer_available();
 }
 
 static void set_discover_tooltip(HWND target) {
@@ -679,11 +704,29 @@ static void set_discover_tooltip(HWND target) {
         s_discover.tooltip_target = target;
 }
 
+static void show_world_status(BOOL world_detail) {
+    BOOL creating = FALSE;
+    if (world_detail && s_discover_actions.world_creating && s_monitors.selected < s_monitors.active_count) {
+        const WCHAR *identity = s_monitors.saved_share ? NULL : s_monitors.rows[s_monitors.selected].display.identity;
+        creating = s_discover_actions.world_creating(identity);
+    }
+    if (creating != ((GetWindowLongW(s_discover.world_status, GWL_STYLE) & WS_VISIBLE) != 0))
+        ShowWindow(s_discover.world_status, creating ? SW_SHOW : SW_HIDE);
+}
+
+static void cancel_alchemy_start(void) {
+    if (!s_alchemy.start) return;
+    KillTimer(s_window, ALCHEMY_START_TIMER);
+    legacy_visualizer_cancel_start(&s_alchemy.start);
+    s_alchemy.save_draft = FALSE;
+}
+
 static void show_discover_controls(BOOL visible) {
     BOOL gallery = visible && !s_discover.detail;
     BOOL detail = visible && s_discover.detail;
-    HWND warning_target = detail && discover_wallpaper_id(s_discover.entry) == ID_DISCOVER_LEGACY_ALCHEMY
-        ? s_discover.title : NULL;
+    BOOL alchemy_detail = detail && discover_wallpaper_id(s_discover.entry) == ID_DISCOVER_LEGACY_ALCHEMY;
+    if (!alchemy_detail && !s_alchemy.save_draft) cancel_alchemy_start();
+    HWND warning_target = alchemy_detail ? s_discover.title : NULL;
     if (visible) cache_discover_page();
     size_t first = s_discover.page * DISCOVER_PAGE_SIZE;
     for (size_t i = 0; i < DISCOVER_PAGE_SIZE; i++) {
@@ -715,6 +758,11 @@ static void show_discover_controls(BOOL visible) {
     ShowWindow(s_discover.title, show);
     ShowWindow(s_discover.description, show);
     ShowWindow(s_discover.back, show);
+    BOOL world_detail = detail && discover_wallpaper_id(s_discover.entry) == IDR_DISCOVER_WORLD;
+    ShowWindow(s_discover.new_world, world_detail ? SW_SHOW : SW_HIDE);
+    show_world_status(world_detail);
+    if (world_detail) SetTimer(s_window, DISCOVER_WORLD_TIMER, 200, NULL);
+    else KillTimer(s_window, DISCOVER_WORLD_TIMER);
     size_t count;
     const DiscoverOption *options = discover_options(s_discover.entry, &count);
     for (size_t i = 0; i < DISCOVER_MAX_OPTIONS; i++) {
@@ -730,7 +778,9 @@ static void show_discover_controls(BOOL visible) {
     BOOL available = !detail || discover_selection_available();
     if (detail && !available)
         SetWindowTextW(s_discover.description, L"Enable Windows Media Player Legacy in Windows Optional Features to use Alchemy.");
-    EnableWindow(s_discover.wallpaper, available);
+    BOOL starting = alchemy_detail && s_alchemy.start && !s_alchemy.save_draft;
+    EnableWindow(s_discover.wallpaper, available && !starting);
+    SetWindowTextW(s_discover.wallpaper, starting ? L"Starting Alchemy\x2026" : L"Set wallpaper");
     ShowWindow(s_discover.wallpaper, can_set ? SW_SHOW : SW_HIDE);
     ShowWindow(s_discover.target, can_set ? SW_SHOW : SW_HIDE);
     if (can_set) {
@@ -1218,6 +1268,7 @@ static BOOL monitor_drafts_changed(void) {
 
 static void update_draft_status(const WCHAR *message) {
     if (!s_status) return;
+    if (s_alchemy.save_draft) cancel_alchemy_start();
     keep_current_draft();
     BOOL dirty = monitor_drafts_changed() || checked(s_run_at_startup) != s_startup_enabled
         || checked(s_screensaver_enabled) != s_screensaver_initial;
@@ -1234,7 +1285,46 @@ static void clear_preset_selection(void) {
 
 static int random_int(int lo, int hi);
 
-static void save_settings(void) {
+static BOOL start_alchemy(const DesktopDisplay *display, BOOL save_draft) {
+    if (s_alchemy.start) return TRUE;
+    RECT bounds = display ? display->bounds : (RECT){0, 0, 640, 360};
+    s_alchemy.start = legacy_visualizer_start(bounds.right - bounds.left, bounds.bottom - bounds.top);
+    if (!s_alchemy.start || !SetTimer(s_window, ALCHEMY_START_TIMER, 50, NULL)) {
+        cancel_alchemy_start();
+        return FALSE;
+    }
+    s_alchemy.save_draft = save_draft;
+    s_alchemy.shared = s_monitors.saved_share;
+    if (display) wcscpy(s_alchemy.display_identity, display->identity);
+    return TRUE;
+}
+
+static void reload_with_alchemy(LegacyVisualizer *visualizer) {
+    if (visualizer && s_discover_actions.apply_alchemy) {
+        s_discover_actions.apply_alchemy(visualizer);
+    } else {
+        legacy_visualizer_destroy(visualizer);
+        if (s_reload) s_reload();
+    }
+}
+
+static BOOL saving_alchemy(void) {
+    BOOL enabling_wallpaper = s_monitors.shared_choices.wallpaper && !s_monitors.shared.saved_choices.wallpaper;
+    BOOL changed_sharing = s_monitors.share != s_monitors.saved_share;
+    if (s_monitors.share && s_monitors.shared_wallpaper != ID_DISCOVER_LEGACY_ALCHEMY) return FALSE;
+    if (s_monitors.share && (enabling_wallpaper || changed_sharing ||
+        s_monitors.shared_wallpaper != s_monitors.saved_shared_wallpaper)) return TRUE;
+    for (size_t i = 0; i < s_monitors.count; i++) {
+        const MonitorRow *row = &s_monitors.rows[i];
+        if (!s_monitors.share && row->edit.profile.wallpaper_scene != ID_DISCOVER_LEGACY_ALCHEMY) continue;
+        if (row->edit.enabled_changed && row->edit.profile.enabled == 1) return TRUE;
+        if (!s_monitors.share && (enabling_wallpaper || changed_sharing || row->edit.wallpaper_changed ||
+            row->edit.reassign)) return TRUE;
+    }
+    return FALSE;
+}
+
+static void save_settings_with_alchemy(LegacyVisualizer *prepared) {
     HWND focus = GetFocus();
     int focused_index = focus ? GetDlgCtrlID(focus) - ID_VALUE_BASE : -1;
     if (focused_index >= 0 && focused_index < SETTING_COUNT && s_controls[focused_index].track
@@ -1242,6 +1332,17 @@ static void save_settings(void) {
         commit_value_edit(focused_index);
     update_effect_dependencies();
     keep_current_draft();
+    if (!prepared && saving_alchemy()) {
+        const DesktopDisplay *display = s_monitors.selected < s_monitors.active_count
+            ? &s_monitors.rows[s_monitors.selected].display : NULL;
+        if (start_alchemy(display, TRUE)) {
+            EnableWindow(s_save, FALSE);
+            SetWindowTextW(s_status, L"Starting Windows Alchemy\x2026");
+        } else {
+            update_draft_status(L"Windows Alchemy could not start.");
+        }
+        return;
+    }
     MonitorSettingsDraft *edits = s_monitors.count ? calloc(s_monitors.count, sizeof *edits) : NULL;
     size_t count = 0;
     for (size_t i = 0; edits && i < s_monitors.count; i++) {
@@ -1259,6 +1360,7 @@ static void save_settings(void) {
             s_monitors.shared_wallpaper == s_monitors.saved_shared_wallpaper ? -1 : (int)s_monitors.shared_wallpaper);
     free(edits);
     if (!saved) {
+        legacy_visualizer_destroy(prepared);
         MessageBoxW(s_window, L"Could not save settings.ini. Your latest changes are still open in Settings.",
                     L"AsciiWall settings", MB_OK | MB_ICONERROR);
         return;
@@ -1276,7 +1378,7 @@ static void save_settings(void) {
         screensaver_saved = s_set_screensaver && s_set_screensaver(screensaver_enabled);
         if (screensaver_saved) s_screensaver_initial = screensaver_enabled;
     }
-    if (s_reload) s_reload();
+    reload_with_alchemy(prepared);
     BOOL was_auto_update = s_draft.saved_choices.automatic_updates;
     read_settings_draft();
     settings_remember_draft(&s_draft, draft_choices());
@@ -1296,6 +1398,15 @@ static void save_settings(void) {
                 : L"Settings were saved, but the Windows screensaver option could not be updated.");
         MessageBoxW(s_window, message, L"AsciiWall settings", MB_OK | MB_ICONERROR);
     }
+}
+
+static void save_settings(void) {
+    if (s_alchemy.start) {
+        if (s_alchemy.save_draft) return;
+        cancel_alchemy_start();
+        show_discover_controls(s_current_page == PAGE_DISCOVER);
+    }
+    save_settings_with_alchemy(NULL);
 }
 
 static void apply_defaults(void) {
@@ -2111,10 +2222,14 @@ static void set_wallpaper_draft(unsigned wallpaper) {
     update_draft_status(NULL);
 }
 
-static void apply_discover_wallpaper(unsigned wallpaper) {
-    if (s_monitors.selected >= s_monitors.active_count) return;
+static BOOL apply_discover_wallpaper(unsigned wallpaper, LegacyVisualizer *prepared) {
+    if (s_monitors.selected >= s_monitors.active_count) return FALSE;
     MonitorProfiles stored;
-    if (!monitor_profiles_read(s_ini, &stored)) return;
+    if (!monitor_profiles_read(s_ini, &stored)) return FALSE;
+    if (prepared && stored.shared != s_alchemy.shared) {
+        monitor_profiles_free(&stored);
+        return FALSE;
+    }
     MonitorRow *row = &s_monitors.rows[s_monitors.selected];
     const MonitorProfile *profile = monitor_profile_find(&stored, row->display.identity);
     BOOL any_enabled = FALSE;
@@ -2144,7 +2259,7 @@ static void apply_discover_wallpaper(unsigned wallpaper) {
     monitor_profiles_free(&stored);
     if (!saved) {
         MessageBoxW(s_window, L"Could not set the wallpaper.", L"AsciiWall", MB_OK | MB_ICONERROR);
-        return;
+        return FALSE;
     }
 
     // Merge the immediate action into the saved baseline without committing the Settings draft.
@@ -2157,10 +2272,52 @@ static void apply_discover_wallpaper(unsigned wallpaper) {
         s_monitors.shared.saved_choices.wallpaper = choices.wallpaper;
         s_draft.saved_choices.wallpaper = choices.wallpaper;
     }
-    if (s_reload) s_reload();
+    reload_with_alchemy(prepared);
     refresh_monitor_rows(TRUE);
     show_discover_controls(TRUE);
     update_draft_status(NULL);
+    return TRUE;
+}
+
+static void set_discover_wallpaper(unsigned wallpaper) {
+    if (s_alchemy.save_draft && s_alchemy.start) return;
+    if (wallpaper != ID_DISCOVER_LEGACY_ALCHEMY) {
+        if (s_alchemy.start) {
+            cancel_alchemy_start();
+            show_discover_controls(TRUE);
+        }
+        apply_discover_wallpaper(wallpaper, NULL);
+        return;
+    }
+    if (s_monitors.selected >= s_monitors.active_count) return;
+    if (!start_alchemy(&s_monitors.rows[s_monitors.selected].display, FALSE)) {
+        update_draft_status(L"Windows Alchemy could not start.");
+        return;
+    }
+    show_discover_controls(TRUE);
+}
+
+static void poll_alchemy_start(void) {
+    LegacyVisualizer *prepared;
+    if (!legacy_visualizer_poll_start(&s_alchemy.start, &prepared)) return;
+    KillTimer(s_window, ALCHEMY_START_TIMER);
+    if (s_alchemy.save_draft) {
+        s_alchemy.save_draft = FALSE;
+        if (prepared) save_settings_with_alchemy(prepared);
+        else update_draft_status(L"Windows Alchemy could not start.");
+        return;
+    }
+
+    show_discover_controls(s_current_page == PAGE_DISCOVER);
+    if (!prepared) {
+        update_draft_status(L"Windows Alchemy could not start.");
+        return;
+    }
+    if (s_monitors.selected >= s_monitors.active_count ||
+        wcscmp(s_alchemy.display_identity, s_monitors.rows[s_monitors.selected].display.identity) ||
+        !apply_discover_wallpaper(ID_DISCOVER_LEGACY_ALCHEMY, prepared)) {
+        legacy_visualizer_destroy(prepared);
+    }
 }
 
 static void change_discover_option(size_t index, int value) {
@@ -2417,7 +2574,11 @@ static BOOL build_discover_controls(HWND h) {
             !create_child(h, &s_discover.values[i], 0, L"STATIC", L"", WS_CHILD | SS_CENTERIMAGE,
                 718, y, 36, 26, -1)) return FALSE;
     }
-    return create_child(h, &s_discover.wallpaper, 0, L"BUTTON", L"Set wallpaper",
+    return create_child(h, &s_discover.new_world, 0, L"BUTTON", L"New world",
+            tab, 532, 264, 156, 30, ID_DISCOVER_NEW_WORLD) &&
+        create_child(h, &s_discover.world_status, 0, L"STATIC", L"Creating new world\x2026",
+            WS_CHILD | SS_LEFT | SS_CENTERIMAGE, 532, 302, 222, 26, -1) &&
+        create_child(h, &s_discover.wallpaper, 0, L"BUTTON", L"Set wallpaper",
             tab, 532, 336, 156, 30, ID_DISCOVER_WALLPAPER) &&
         create_child(h, &s_discover.restore, 0, L"BUTTON", L"Restore regular wallpaper",
             tab, 190, 380, 216, 28, ID_DISCOVER_RESTORE) &&
@@ -2618,29 +2779,6 @@ static BOOL draw_button(const DRAWITEMSTRUCT *item) {
     return settings_draw_button(appearance(), item, button);
 }
 
-static void draw_discover_thumbnail(HDC dc, const RECT *bounds, HBITMAP thumbnail) {
-    if (!thumbnail) {
-        FillRect(dc, bounds, GetSysColorBrush(COLOR_WINDOW));
-        return;
-    }
-    HDC image = CreateCompatibleDC(dc);
-    if (!image) return;
-    HGDIOBJ original = SelectObject(image, thumbnail);
-    if (original && original != HGDI_ERROR) {
-        int saved = SaveDC(dc);
-        if (saved) {
-            SetStretchBltMode(dc, HALFTONE);
-            SetBrushOrgEx(dc, 0, 0, NULL);
-        }
-        StretchBlt(dc, bounds->left, bounds->top, bounds->right - bounds->left,
-                   bounds->bottom - bounds->top, image, 0, 0,
-                   DISCOVER_BITMAP_WIDTH, DISCOVER_BITMAP_HEIGHT, SRCCOPY);
-        if (saved) RestoreDC(dc, saved);
-        SelectObject(image, original);
-    }
-    DeleteDC(image);
-}
-
 static void draw_discover_card(const DRAWITEMSTRUCT *item, size_t slot) {
     size_t entry = s_discover.page * DISCOVER_PAGE_SIZE + slot;
     if (entry >= discover_count()) return;
@@ -2665,7 +2803,7 @@ static void draw_discover_card(const DRAWITEMSTRUCT *item, size_t slot) {
     }
     RECT thumbnail = { bounds.left + px(8), bounds.top + px(6),
         bounds.left + px(107), bounds.bottom - px(6) };
-    draw_discover_thumbnail(dc, &thumbnail, s_discover.thumbnails[slot]);
+    discover_paint_thumbnail(dc, &thumbnail, cached_discover_thumbnail(entry));
     RECT title = bounds;
     title.left = thumbnail.right + px(17);
     title.right -= px(12);
@@ -2766,8 +2904,8 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (w == ID_DISCOVER_IMAGE) {
             const DRAWITEMSTRUCT *item = (const DRAWITEMSTRUCT *)l;
             HBITMAP image = s_discover.variant ? s_discover.variant
-                : s_discover.thumbnails[s_discover.entry % DISCOVER_PAGE_SIZE];
-            draw_discover_thumbnail(item->hDC, &item->rcItem, image);
+                : cached_discover_thumbnail(s_discover.entry);
+            discover_paint_thumbnail(item->hDC, &item->rcItem, image);
             return TRUE;
         }
         if (w >= ID_DISCOVER_CARD && w < ID_DISCOVER_CARD + DISCOVER_PAGE_SIZE) {
@@ -2782,6 +2920,12 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         break;
     case WM_TIMER: {
+        if (w == ALCHEMY_START_TIMER) { poll_alchemy_start(); return 0; }
+        if (w == DISCOVER_WORLD_TIMER) {
+            show_world_status(s_current_page == PAGE_DISCOVER && s_discover.detail &&
+                discover_wallpaper_id(s_discover.entry) == IDR_DISCOVER_WORLD);
+            return 0;
+        }
         if (w == MONITOR_IDENTIFY_TIMER) { close_display_identifiers(); return 0; }
         if (w == MONITOR_REFRESH_TIMER) {
             if (s_monitors.choosing_assignment) return 0;
@@ -2882,7 +3026,13 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (notification == BN_CLICKED && (id == ID_DISCOVER_WALLPAPER || id == ID_DISCOVER_RESTORE)) {
             unsigned wallpaper = discover_wallpaper_id(s_discover.entry);
             if ((wallpaper && discover_selection_available()) || id == ID_DISCOVER_RESTORE)
-                apply_discover_wallpaper(id == ID_DISCOVER_RESTORE ? 0 : wallpaper);
+                set_discover_wallpaper(id == ID_DISCOVER_RESTORE ? 0 : wallpaper);
+            return 0;
+        }
+        if (s_current_page == PAGE_DISCOVER && notification == BN_CLICKED && id == ID_DISCOVER_NEW_WORLD &&
+            s_discover.detail && discover_wallpaper_id(s_discover.entry) == IDR_DISCOVER_WORLD) {
+            discover_new_world();
+            show_world_status(TRUE);
             return 0;
         }
         if (notification == CBN_SELCHANGE && id >= ID_DISCOVER_OPTION &&
@@ -2981,7 +3131,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             update_draft_status(NULL);
             return 0;
         }
-        if (id == ID_STORE_CHECK && notification == BN_CLICKED && (HWND)l == s_store_version) {
+        if (id == ID_STORE_CHECK && notification == BN_CLICKED && s_store_version && (HWND)l == s_store_version) {
             s_manual_update = TRUE;
             show_store_update(h, store_update_begin(h, TRUE));
             return 0;
@@ -3068,6 +3218,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             if (control->track && notification == EN_KILLFOCUS) commit_value_edit(index);
             if (control->track && notification == EN_CHANGE && !s_sync_value_text && GetFocus() == (HWND)l) {
+                if (s_alchemy.save_draft) cancel_alchemy_start();
                 EnableWindow(s_save, TRUE);
                 SetWindowTextW(s_status, L"Unsaved changes");
             }
@@ -3147,6 +3298,8 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         release_monitor_accessibility();
         KillTimer(h, LIVE_PAGE_TIMER);
         KillTimer(h, MONITOR_REFRESH_TIMER);
+        KillTimer(h, DISCOVER_WORLD_TIMER);
+        cancel_alchemy_start();
         live_city_search_cancel(&s_live_page.worker);
         store_update_cancel(h);
         if (s_store_tooltip) DestroyWindow(s_store_tooltip);
@@ -3164,6 +3317,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         release_discover_variant();
         release_discover_thumbnails();
         memset(&s_discover, 0, sizeof s_discover);
+        memset(&s_alchemy, 0, sizeof s_alchemy);
         memset(&s_live_page, 0, sizeof s_live_page);
         s_child_count = 0;
         s_current_category = -1;
@@ -3201,7 +3355,7 @@ BOOL settings_ui_init(HINSTANCE instance) {
 HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
                       SettingsStartupFn set_startup, BOOL startup_enabled,
                       SettingsScreensaverFn set_screensaver, BOOL screensaver_enabled,
-                      SettingsScreensaverStartFn start_screensaver) {
+                      SettingsScreensaverStartFn start_screensaver, const SettingsDiscoverActions *discover) {
     if (s_window) {
         HWND active = s_store_notice ? s_store_notice : s_window;
         ShowWindow(active, SW_RESTORE);
@@ -3213,6 +3367,7 @@ HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
     s_set_startup = set_startup;
     s_set_screensaver = set_screensaver;
     s_start_screensaver_now = start_screensaver;
+    s_discover_actions = discover ? *discover : (SettingsDiscoverActions){0};
     s_startup_enabled = startup_enabled;
     s_screensaver_initial = screensaver_enabled;
     srand(GetTickCount() ^ GetCurrentProcessId());
@@ -3233,7 +3388,7 @@ HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(h, SW_SHOWNORMAL);
     UpdateWindow(h);
-    if (s_draft.saved_choices.automatic_updates) store_update_begin(h, FALSE);
+    if (s_auto_update && s_draft.saved_choices.automatic_updates) store_update_begin(h, FALSE);
     return h;
 }
 
@@ -3247,7 +3402,7 @@ BOOL settings_ui_translate(MSG *message) {
     if (message->message == WM_KEYDOWN) {
         if (message->wParam == VK_RETURN && s_current_category == CATEGORY_DISCOVER) {
             int id = GetDlgCtrlID(message->hwnd);
-            if (id == ID_DISCOVER_BACK || id == ID_DISCOVER_PREVIOUS || id == ID_DISCOVER_NEXT ||
+            if (id == ID_DISCOVER_BACK || id == ID_DISCOVER_PREVIOUS || id == ID_DISCOVER_NEXT || id == ID_DISCOVER_NEW_WORLD ||
                 (id >= ID_DISCOVER_CARD && id < ID_DISCOVER_CARD + DISCOVER_PAGE_SIZE)) {
                 SendMessageW(message->hwnd, BM_CLICK, 0, 0);
                 return TRUE;

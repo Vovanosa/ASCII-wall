@@ -9,6 +9,15 @@
 /* ID 206 belonged to the removed visualizer. Keep it unassigned in saved profiles. */
 /* Native scene identifier without a Lua resource. */
 #define ID_DISCOVER_LEGACY_ALCHEMY 207
-#define DISCOVER_CATALOG_SIZE 6
+#define IDR_DISCOVER_WORLD 208
+#define IDB_DISCOVER_WORLD 209
+#define IDB_DISCOVER_HANOI 220
+#define IDB_DISCOVER_FRACTALS 221
+#define IDB_DISCOVER_AQUARIUM 222
+#define IDB_DISCOVER_ANTS 223
+#define IDB_DISCOVER_NEON_GRID 224
+#define IDB_DISCOVER_ALCHEMY 225
+#define IDB_FRACTAL_FIRST 230
+#define DISCOVER_CATALOG_SIZE 7
 
 #endif

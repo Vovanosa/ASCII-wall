@@ -12,6 +12,7 @@ IDR_DISCOVER_FRACTALS RCDATA "src/discover/fractals.lua"
 IDR_DISCOVER_AQUARIUM RCDATA "src/discover/aquarium.lua"
 IDR_DISCOVER_ANTS RCDATA "src/discover/ants.lua"
 IDR_DISCOVER_NEON_GRID RCDATA "src/discover/neon-grid.lua"
+IDR_DISCOVER_WORLD RCDATA "src/discover/world.lua"
 
 IDD_STORE_UPDATE DIALOGEX 0, 0, 250, 62
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION

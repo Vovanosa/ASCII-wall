@@ -79,6 +79,11 @@ static double scene_marker(WallpaperView *view) {
     return marker;
 }
 
+static int fail_world_generation(lua_State *lua) {
+    lua_pushliteral(lua, "fixture terrain generation failed");
+    return lua_error(lua);
+}
+
 static void reload_saved_ini(void) {
     g.ini_time = (FILETIME){0};
     check_reload();
@@ -168,6 +173,27 @@ static void check_tile_rendering(void) {
     assert(!renderer.tiles && !renderer.overlays && SelectObject(dc, renderer.font));
     renderer_present(&renderer, dc);
     assert(GetPixel(dc, 0, 0) == RGB(0x20, 0x30, 0x40));
+
+    const char terrain_scene[] =
+        "local mesh = string.rep(string.pack('<fI4', 5, 0x206030), 128 * 144); "
+        "local terrain = terrain_raster(96, 48, -64, -40, 128, 144, mesh); "
+        "local wet = {}; for z = -40, 246, 2 do for x = -64, -1 do "
+        "wet[(x << 32) | (z & 0xffffffff)] = 1 end end; "
+        "function update() terrain_draw(terrain, 0.3, 0, wet, string.pack('<I4', 0x2868a0)) end";
+    assert(scene_load_source(&scene, terrain_scene, sizeof terrain_scene - 1, target));
+    scene_frame(&scene, 0, 0, &input, FALSE);
+    assert(scene.running && renderer.raster);
+    renderer_present(&renderer, dc);
+    int wet_pixels = 0, land_pixels = 0;
+    for (int y = 0; y < bounds.bottom; ++y) {
+        for (int x = 0; x < bounds.right; ++x) {
+            COLORREF color = GetPixel(dc, x, y);
+            if (color == RGB(0x28, 0x68, 0xa0)) ++wet_pixels;
+            else if (color == RGB(0x20, 0x60, 0x30)) ++land_pixels;
+            else assert(0 && "terrain blended land and water at the shoreline");
+        }
+    }
+    assert(wet_pixels && land_pixels);
 
     scene_close(&scene);
     SelectObject(dc, old_bitmap);
@@ -411,18 +437,78 @@ int wmain(int argc, WCHAR **argv) {
         assert(portrait->runtime.running && !portrait->runtime.error[0]);
     }
 
+    profile.wallpaper_scene = IDR_DISCOVER_WORLD;
+    assert(monitor_profile_write(g.ini, &profile));
+    reload_saved_ini();
+    assert(portrait->wallpaper_scene == IDR_DISCOVER_WORLD && world_awaiting_first_frame(portrait));
+    assert(portrait->window == portrait_window && primary->runtime.lua == primary_lua && !primary->renderer.raster);
+    portrait_lua = portrait->runtime.lua;
+    assert(world_creating(portrait->display.identity) && !world_creating(primary->display.identity));
+    for (int i = 0; i < 600 && world_creating(NULL); i++)
+        scene_frame(&portrait->runtime, (i + 1) / 15.0, 1.0 / 15, &input, FALSE);
+    assert(portrait->runtime.lua == portrait_lua && portrait->runtime.running && portrait->renderer.raster);
+    assert(!world_creating(NULL));
+    double generation;
+    assert(discover_read_value(&portrait->discover_preferences, L"world_generation", &generation) && generation == 0);
+    discover_new_world();
+    assert(world_creating(NULL));
+    scene_frame(&portrait->runtime, 0.1, 0.03, &input, FALSE);
+    assert(discover_read_value(&portrait->discover_preferences, L"world_generation", &generation) && generation > 0);
+    assert(portrait->runtime.lua == portrait_lua && portrait->runtime.running && portrait->renderer.raster);
+    assert(primary->runtime.lua == primary_lua && portrait->window == portrait_window);
+
+    lua_pushcfunction(portrait_lua, fail_world_generation);
+    lua_setglobal(portrait_lua, "terrain_clock");
+    lua_pushboolean(primary_lua, FALSE);
+    lua_setglobal(primary_lua, "update_ran");
+    tick();
+    assert(!portrait->runtime.lua && !portrait->runtime.running &&
+           strstr(portrait->runtime.error, "fixture terrain generation failed"));
+    assert(!world_creating(NULL) && primary->runtime.running && primary->runtime.lua == primary_lua);
+    lua_getglobal(primary_lua, "update_ran");
+    assert(lua_toboolean(primary_lua, -1) && !primary->runtime.error[0]);
+    lua_pop(primary_lua, 1);
+    tick();
+    assert(!portrait->runtime.lua);
+    discover_new_world();
+    assert(world_creating(portrait->display.identity));
+    tick();
+    assert(portrait->runtime.lua && portrait->runtime.running && !portrait->runtime.error[0]);
+    for (int i = 0; i < 600 && world_creating(NULL); i++)
+        scene_frame(&portrait->runtime, (i + 1) / 15.0, 1.0 / 15, &input, FALSE);
+    assert(portrait->renderer.raster && !world_creating(NULL) && primary->runtime.lua == primary_lua);
+    generation = (double)discover_world_generation();
+
     profile.wallpaper_scene = 206; /* ID saved by the removed visualizer. */
     assert(monitor_profile_write(g.ini, &profile));
     reload_saved_ini();
-    assert(!portrait->wallpaper_scene && !g.audio && scene_marker(portrait) == 30);
+    assert(!portrait->wallpaper_scene && !portrait->renderer.raster && !g.audio && scene_marker(portrait) == 30);
     assert(primary->runtime.lua == primary_lua);
+    assert(!world_creating(NULL));
+
+    profile.wallpaper_scene = IDR_DISCOVER_WORLD;
+    assert(monitor_profile_write(g.ini, &profile));
+    reload_saved_ini();
+    assert(world_awaiting_first_frame(portrait) && world_creating(NULL));
+    for (int i = 0; i < 600 && world_creating(NULL); i++)
+        scene_frame(&portrait->runtime, (i + 1) / 15.0, 1.0 / 15, &input, FALSE);
+    assert(portrait->runtime.running && portrait->renderer.raster && !world_creating(NULL));
+    assert(portrait->runtime.terrain_generation == generation && primary->runtime.lua == primary_lua);
 
     profile.wallpaper_scene = ID_DISCOVER_LEGACY_ALCHEMY;
     assert(monitor_profile_write(g.ini, &profile));
-    reload_saved_ini();
+    LegacyVisualizer *prepared = NULL;
+    LegacyVisualizerStart *start = legacy_visualizer_start(640, 800);
+    assert(start);
+    ULONGLONG deadline = GetTickCount64() + 4000;
+    while (!legacy_visualizer_poll_start(&start, &prepared) && GetTickCount64() < deadline) Sleep(10);
+    assert(!start);
+    if (prepared) apply_prepared_alchemy(prepared);
+    else reload_saved_ini();
     assert(portrait->wallpaper_scene == ID_DISCOVER_LEGACY_ALCHEMY);
     BOOL alchemy_available = portrait->legacy != NULL;
     if (alchemy_available) {
+        assert(!prepared || portrait->legacy == prepared);
         assert(!portrait->renderer.back && !portrait->runtime.lua);
         assert(g.audio && g.legacy_audio);
         tick();

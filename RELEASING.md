@@ -24,7 +24,7 @@ make test-windows
 
 `make test-windows` opens a temporary Settings window to exercise search, presets, accessibility names, and save and cancel behavior. It checks that Save preserves untouched INI values, including hand-edited precision, and that Settings and the Save button remain visible when the work area shrinks at the same DPI. It also tests startup and screensaver registration through a private registry namespace. The multi-monitor fixture exercises separate scene profiles, signed coordinates, mixed scaling, per-display pausing, and both Explorer attachment layouts on a private Windows desktop. A test with two Windows-recognized displays separately verifies the actual Explorer desktop. The automated tests use temporary INIs and leave the current profile's AsciiWall and Windows choices intact.
 
-Run `make run STORE_UPDATE_PREVIEW=1` to try the Store update controls in the local app. Click the version in Settings and leave the five-second notice alone. It closes automatically after the simulated installation. The **Check for and install updates automatically** checkbox is under **System → Screen** and uses your usual settings file. Run `make run` to return to the standard local build.
+Run `make test-windows` to exercise simulated Store update results and the native Settings notice. Use the Store-installed app to check live availability. The **Check for and install updates automatically** checkbox is under **System → Screen** in the Store app.
 
 The root `VERSION` file is the single source for the Settings version and release filenames. Update it once when preparing a new version.
 

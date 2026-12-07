@@ -32,6 +32,73 @@ typedef struct TileSurface {
 
 enum { MAX_TILE_PIXELS = 5, TILE_CACHE_BYTES = 1600000 };
 
+typedef struct RasterSurface {
+    HDC dc;
+    HBITMAP image;
+    char *pixels;
+    int width, height;
+    RECT dirty;
+} RasterSurface;
+
+static void free_raster(RasterSurface *surface) {
+    if (!surface) return;
+    if (surface->dc) DeleteDC(surface->dc);
+    if (surface->image) DeleteObject(surface->image);
+    free(surface);
+}
+
+void renderer_end_raster(CellRenderer *renderer) {
+    if (!renderer->raster) return;
+    free_raster(renderer->raster);
+    renderer->raster = NULL;
+    renderer->full_redraw = TRUE;
+}
+
+BOOL renderer_set_raster(CellRenderer *renderer, int width, int height, const char *pixels) {
+    RasterSurface *surface = renderer->raster;
+    size_t bytes = (size_t)width * height * 4;
+    if (!surface || surface->width != width || surface->height != height) {
+        RasterSurface *new_surface = calloc(1, sizeof *surface);
+        if (!new_surface) return FALSE;
+        BITMAPINFO info = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = width,
+            .biHeight = -height, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
+        void *destination = NULL;
+        new_surface->dc = CreateCompatibleDC(NULL);
+        new_surface->image = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, &destination, NULL, 0);
+        if (!new_surface->dc || !new_surface->image || !destination ||
+            !SelectObject(new_surface->dc, new_surface->image)) {
+            free_raster(new_surface);
+            return FALSE;
+        }
+        new_surface->pixels = destination;
+        new_surface->width = width;
+        new_surface->height = height;
+        free_raster(surface);
+        renderer->raster = surface = new_surface;
+        renderer_end_tiles(renderer);
+        memcpy(surface->pixels, pixels, bytes);
+        renderer->full_redraw = TRUE;
+        return TRUE;
+    }
+    RECT dirty = {width, height, 0, 0};
+    size_t stride = (size_t)width * 4;
+    for (int y = 0; y < height; y++) {
+        const char *source = pixels + y * stride;
+        char *destination = surface->pixels + y * stride;
+        if (!memcmp(source, destination, stride)) continue;
+        int left = 0, right = width;
+        while (!memcmp(source + left * 4, destination + left * 4, 4)) left++;
+        while (!memcmp(source + (right - 1) * 4, destination + (right - 1) * 4, 4)) right--;
+        dirty.left = min(dirty.left, left);
+        dirty.right = max(dirty.right, right);
+        dirty.top = min(dirty.top, y);
+        dirty.bottom = y + 1;
+        memcpy(destination + left * 4, source + left * 4, (size_t)(right - left) * 4);
+    }
+    if (!IsRectEmpty(&dirty)) UnionRect(&surface->dirty, &surface->dirty, &dirty);
+    return TRUE;
+}
+
 void renderer_end_tiles(CellRenderer *renderer) {
     TileSurface *surface = renderer->tiles;
     if (!surface) return;
@@ -49,6 +116,7 @@ BOOL renderer_begin_tiles(CellRenderer *renderer, int span, DWORD groove) {
         renderer->rows > INT_MAX / renderer->cell_height ||
         span > INT_MAX / renderer->cell_width) return FALSE;
     renderer_end_tiles(renderer);
+    renderer_end_raster(renderer);
     TileSurface *surface = calloc(1, sizeof *surface);
     if (!surface) return FALSE;
     renderer->tiles = surface;
@@ -178,8 +246,52 @@ static const Cell *run_ink(const Cell *cell, const Cell *overlays, int x) {
         ? &overlays[x] : &cell[x];
 }
 
+static int source_alignment(int source, int destination) {
+    int a = source, b = destination;
+    while (b) {
+        int remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    return source / a;
+}
+
+static void present_raster(CellRenderer *renderer, HDC dc) {
+    RasterSurface *surface = renderer->raster;
+    if (!renderer->full_redraw && IsRectEmpty(&surface->dirty)) return;
+    int width = surface->width, height = surface->height;
+    int target_width = renderer->target_width, target_height = renderer->target_height;
+    RECT source = {0, 0, width, height};
+    if (!renderer->full_redraw) {
+        // Keep the original scaling ratio and sample alignment in the changed rectangle.
+        int x_alignment = source_alignment(width, target_width);
+        int y_alignment = source_alignment(height, target_height);
+        RECT d = surface->dirty;
+        source = (RECT){d.left / x_alignment * x_alignment, d.top / y_alignment * y_alignment,
+            (d.right + x_alignment - 1) / x_alignment * x_alignment,
+            (d.bottom + y_alignment - 1) / y_alignment * y_alignment};
+    }
+    int x = (int)((int64_t)source.left * target_width / width);
+    int y = (int)((int64_t)source.top * target_height / height);
+    int region_width = source.right - source.left, region_height = source.bottom - source.top;
+    int previous = SetStretchBltMode(dc, COLORONCOLOR);
+    BOOL painted = StretchBlt(dc, x, y, (int)((int64_t)region_width * target_width / width),
+        (int)((int64_t)region_height * target_height / height), surface->dc, source.left, source.top,
+        region_width, region_height, SRCCOPY);
+    if (previous) SetStretchBltMode(dc, previous);
+    if (painted) {
+        GdiFlush();
+        renderer->full_redraw = FALSE;
+        SetRectEmpty(&surface->dirty);
+    }
+}
+
 /* Малює лише змінені клітинки, групуючи їх у «пробіги» з однаковими кольорами */
 void renderer_present(CellRenderer *renderer, HDC dc) {
+    if (renderer->raster) {
+        present_raster(renderer, dc);
+        return;
+    }
     if (renderer->tiles) {
         present_tiles(renderer, dc);
         return;
@@ -314,6 +426,8 @@ const char *renderer_resize(CellRenderer *renderer, RenderTarget target) {
         for (int i = 0; i < renderer->cols; i++) renderer->dx[i] = cw;
     }
     renderer->cell_width = cw; renderer->cell_height = chh;
+    renderer->target_width = target.bounds.right - target.bounds.left;
+    renderer->target_height = target.bounds.bottom - target.bounds.top;
     renderer->visible_rows = max(0, min(renderer->rows,
         (target.work_area.bottom - target.bounds.top) / renderer->cell_height));
     if (target.preview) renderer->visible_rows = max(1, renderer->visible_rows);
@@ -329,6 +443,7 @@ void renderer_clear(CellRenderer *renderer, COLORREF bg) {
 }
 
 void renderer_destroy(CellRenderer *renderer) {
+    renderer_end_raster(renderer);
     renderer_end_tiles(renderer);
     renderer_end_overlays(renderer);
     if (renderer->font) DeleteObject(renderer->font);

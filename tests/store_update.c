@@ -1,13 +1,28 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <appmodel.h>
 #include <assert.h>
 #include <stdio.h>
 
 static ULONGLONG ticks;
+static const WCHAR *package_family;
 static ULONGLONG WINAPI test_tick_count(void) { return ticks; }
+static LONG WINAPI test_package_family(UINT32 *length, PWSTR name) {
+    if (!package_family) return APPMODEL_ERROR_NO_PACKAGE;
+    UINT32 required = (UINT32)wcslen(package_family) + 1;
+    if (*length < required) {
+        *length = required;
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+    wcscpy(name, package_family);
+    *length = required;
+    return ERROR_SUCCESS;
+}
 
 #define GetTickCount64 test_tick_count
+#define GetCurrentPackageFamilyName test_package_family
 #include "../src/settings/store_update.c"
+#undef GetCurrentPackageFamilyName
 #undef GetTickCount64
 
 static StoreContext3 context;
@@ -111,6 +126,17 @@ int wmain(void) {
     assert(RegisterClassW(&cls));
     HWND owner = CreateWindowW(cls.lpszClassName, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, cls.hInstance, NULL);
     assert(owner);
+
+    const WCHAR *local_families[] = { NULL, L"AsciiWall.LocalPreview_abc123", L"AsciiWall.LocalTest_abc123" };
+    for (size_t i = 0; i < ARRAYSIZE(local_families); i++) {
+        package_family = local_families[i];
+        assert(!store_update_supported());
+        assert(store_update_begin(owner, FALSE) == STORE_UPDATE_IDLE);
+        assert(store_update_begin(owner, TRUE) == STORE_UPDATE_IDLE);
+        assert(!s_owner && !s_last_attempt);
+    }
+    package_family = L"Publisher.AsciiWall_abc123";
+    assert(store_update_supported());
 
     ticks = 100;
     store_update_init();

@@ -45,8 +45,20 @@ struct AlchemyEffect {
 
 enum { MAX_EDGE = 1920, MAX_PIXELS = 1920 * 1200 };
 
+static const CLSID alchemy_id = {0x0aa02e8d, 0xf851, 0x4cb0, {0x9f, 0x64, 0xbb, 0xa9, 0xbe, 0x7a, 0x98, 0x3d}};
+
+BOOL legacy_visualizer_available(void) {
+    WCHAR id[39], key[64], path[MAX_PATH];
+    if (!StringFromGUID2(&alchemy_id, id, ARRAYSIZE(id))) return FALSE;
+    swprintf(key, ARRAYSIZE(key), L"CLSID\\%ls\\InprocServer32", id);
+    DWORD size = sizeof path;
+    if (RegGetValueW(HKEY_CLASSES_ROOT, key, NULL, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                     NULL, path, &size) != ERROR_SUCCESS) return FALSE;
+    DWORD attributes = GetFileAttributesW(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 static AlchemyEffect *alchemy_effect_create(void) {
-    static const CLSID alchemy = {0x0aa02e8d, 0xf851, 0x4cb0, {0x9f, 0x64, 0xbb, 0xa9, 0xbe, 0x7a, 0x98, 0x3d}};
     static const IID effects = {0xd3984c13, 0xc3cb, 0x48e2, {0x8b, 0xe5, 0x51, 0x68, 0x34, 0x0b, 0x4f, 0x35}};
     AlchemyEffect *visualizer = calloc(1, sizeof *visualizer);
     if (!visualizer) return NULL;
@@ -54,7 +66,7 @@ static AlchemyEffect *alchemy_effect_create(void) {
         free(visualizer);
         return NULL;
     }
-    if (FAILED(CoCreateInstance(&alchemy, NULL, CLSCTX_INPROC_SERVER, &effects,
+    if (FAILED(CoCreateInstance(&alchemy_id, NULL, CLSCTX_INPROC_SERVER, &effects,
                                 (void **)&visualizer->effect))) {
         alchemy_effect_destroy(visualizer);
         return NULL;
@@ -118,13 +130,12 @@ static void alchemy_effect_destroy(AlchemyEffect *visualizer) {
     CoUninitialize();
     free(visualizer);
 }
-
 /* Keep the legacy component and its process-wide caches out of the tray process.
    The worker writes only its requested slot. The tray presents the other slot
    until the completion event transfers ownership. */
 typedef struct {
     int width, height, slot;
-    BOOL preview, rendered;
+    BOOL rendered;
     volatile LONG quit;
     double time;
     LegacyAudio audio;
@@ -138,20 +149,12 @@ struct LegacyVisualizer {
     BOOL pending;
 };
 
-static BOOL render_sample(AlchemyEffect *effect) {
-    LegacyAudio demo = { .sample_rate = 44100, .playing = TRUE };
-    for (int frame = 0; frame < 32; ++frame) {
-        double pulse = 0.6 + 0.3 * sin(frame * 0.4);
-        for (int channel = 0; channel < 2; ++channel) {
-            for (int i = 0; i < LEGACY_AUDIO_BINS; ++i) {
-                demo.frequency[channel][i] = (BYTE)(210 * pulse / (1 + i * 0.11));
-                demo.waveform[channel][i] = (BYTE)(128 + 90 * pulse * sin(i * 0.034 + channel + frame * 0.3));
-            }
-        }
-        if (!alchemy_effect_frame(effect, &demo, frame / 30.0)) return FALSE;
-    }
-    return TRUE;
-}
+struct LegacyVisualizerStart {
+    volatile LONG references;
+    HANDLE worker;
+    int width, height;
+    LegacyVisualizer *visualizer;
+};
 
 static void soften_frame(DWORD *target, const DWORD *source, int width, int height) {
     size_t row_bytes = (size_t)width * sizeof *source;
@@ -201,13 +204,10 @@ int legacy_visualizer_worker(int argc, WCHAR **argv) {
         BOOL valid = width > 0 && width <= MAX_EDGE && height > 0 && height <= MAX_EDGE &&
             width * height <= MAX_PIXELS && (slot == 0 || slot == 1);
         transfer->rendered = valid && alchemy_effect_resize(effect, width, height) &&
-            (transfer->preview ? render_sample(effect) : alchemy_effect_frame(effect, &transfer->audio, transfer->time));
+            alchemy_effect_frame(effect, &transfer->audio, transfer->time);
         if (transfer->rendered) {
             GdiFlush();
-            if (transfer->preview)
-                memcpy(transfer->pixels[slot], effect->pixels, (size_t)width * height * sizeof(DWORD));
-            else
-                soften_frame(transfer->pixels[slot], effect->pixels, width, height);
+            soften_frame(transfer->pixels[slot], effect->pixels, width, height);
         }
         SetEvent(handles[2]);
     }
@@ -285,12 +285,11 @@ static void accept_frame(LegacyVisualizer *visualizer) {
     visualizer->pending = FALSE;
 }
 
-static BOOL submit_frame(LegacyVisualizer *visualizer, const LegacyAudio *audio, double time, BOOL preview) {
+static BOOL submit_frame(LegacyVisualizer *visualizer, const LegacyAudio *audio, double time) {
     AlchemyTransfer *transfer = visualizer->transfer;
     transfer->width = visualizer->width;
     transfer->height = visualizer->height;
     transfer->slot = visualizer->shown == 0 ? 1 : 0;
-    transfer->preview = preview;
     transfer->time = time;
     transfer->audio = audio ? *audio : (LegacyAudio){0};
     visualizer->pending = SetEvent(visualizer->request);
@@ -304,7 +303,66 @@ BOOL legacy_visualizer_frame(LegacyVisualizer *visualizer, const LegacyAudio *au
         accept_frame(visualizer);
         if (!visualizer->transfer->rendered) return FALSE;
     }
-    return submit_frame(visualizer, audio, time, FALSE);
+    return submit_frame(visualizer, audio, time);
+}
+
+BOOL legacy_visualizer_ready(const LegacyVisualizer *visualizer) {
+    return visualizer && visualizer->shown >= 0 && WaitForSingleObject(visualizer->process, 0) == WAIT_TIMEOUT;
+}
+
+static void release_start(LegacyVisualizerStart *start) {
+    if (InterlockedDecrement(&start->references) == 0) {
+        legacy_visualizer_destroy(start->visualizer);
+        free(start);
+    }
+}
+
+static DWORD WINAPI prepare_first_frame(LPVOID context) {
+    LegacyVisualizerStart *start = context;
+    LegacyVisualizer *visualizer = legacy_visualizer_create();
+    if (visualizer && legacy_visualizer_resize(visualizer, start->width, start->height) &&
+        submit_frame(visualizer, NULL, 0)) {
+        HANDLE wait[] = {visualizer->process, visualizer->ready};
+        if (WaitForMultipleObjects(ARRAYSIZE(wait), wait, FALSE, 1500) == WAIT_OBJECT_0 + 1) {
+            accept_frame(visualizer);
+            if (visualizer->shown >= 0) {
+                start->visualizer = visualizer;
+                visualizer = NULL;
+            }
+        }
+    }
+    legacy_visualizer_destroy(visualizer);
+    release_start(start);
+    return 0;
+}
+
+LegacyVisualizerStart *legacy_visualizer_start(int width, int height) {
+    LegacyVisualizerStart *start = calloc(1, sizeof *start);
+    if (!start) return NULL;
+    start->references = 2;
+    start->width = width;
+    start->height = height;
+    start->worker = CreateThread(NULL, 0, prepare_first_frame, start, 0, NULL);
+    if (start->worker) return start;
+    free(start);
+    return NULL;
+}
+
+void legacy_visualizer_cancel_start(LegacyVisualizerStart **request) {
+    LegacyVisualizerStart *start = *request;
+    if (!start) return;
+    *request = NULL;
+    CloseHandle(start->worker);
+    release_start(start);
+}
+
+BOOL legacy_visualizer_poll_start(LegacyVisualizerStart **request, LegacyVisualizer **visualizer) {
+    LegacyVisualizerStart *start = *request;
+    if (!start || WaitForSingleObject(start->worker, 0) != WAIT_OBJECT_0) return FALSE;
+    *visualizer = start->visualizer;
+    start->visualizer = NULL;
+    legacy_visualizer_cancel_start(request);
+    return TRUE;
 }
 
 void legacy_visualizer_present(const LegacyVisualizer *visualizer, HDC dc, int width, int height) {
@@ -346,30 +404,4 @@ void legacy_visualizer_destroy(LegacyVisualizer *visualizer) {
     if (visualizer->ready) CloseHandle(visualizer->ready);
     if (visualizer->mapping) CloseHandle(visualizer->mapping);
     free(visualizer);
-}
-
-HBITMAP legacy_visualizer_thumbnail(int width, int height) {
-    LegacyVisualizer *visualizer = legacy_visualizer_create();
-    if (!visualizer) return NULL;
-    HBITMAP image = NULL;
-    HANDLE wait[] = {visualizer->process, visualizer->ready};
-    if (legacy_visualizer_resize(visualizer, width, height) && submit_frame(visualizer, NULL, 0, TRUE) &&
-        WaitForMultipleObjects(ARRAYSIZE(wait), wait, FALSE, 1500) == WAIT_OBJECT_0 + 1) {
-        accept_frame(visualizer);
-        if (visualizer->shown >= 0) {
-            BITMAPINFO info = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = width,
-                .biHeight = -height, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
-            void *pixels;
-            HDC dc = CreateCompatibleDC(NULL);
-            if (dc) image = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, NULL, 0);
-            if (image) {
-                HGDIOBJ original = SelectObject(dc, image);
-                legacy_visualizer_present(visualizer, dc, width, height);
-                SelectObject(dc, original);
-            }
-            if (dc) DeleteDC(dc);
-        }
-    }
-    legacy_visualizer_destroy(visualizer);
-    return image;
 }

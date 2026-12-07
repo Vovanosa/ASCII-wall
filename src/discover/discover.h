@@ -4,7 +4,6 @@
 #include "../host/scene_runtime.h"
 
 enum { DISCOVER_THUMB_WIDTH = 320, DISCOVER_THUMB_HEIGHT = 184, DISCOVER_MAX_OPTIONS = 8 };
-enum { DISCOVER_BITMAP_WIDTH = 3 * DISCOVER_THUMB_WIDTH, DISCOVER_BITMAP_HEIGHT = 3 * DISCOVER_THUMB_HEIGHT };
 
 typedef struct {
     size_t entry;
@@ -31,5 +30,9 @@ BOOL discover_read_value(void *context, const WCHAR *key, double *value);
 BOOL discover_load(SceneRuntime *scene, size_t entry, RenderTarget target);
 HBITMAP discover_thumbnail(size_t entry);
 HBITMAP discover_variant_thumbnail(const DiscoverPreferences *preferences);
+void discover_paint_thumbnail(HDC dc, const RECT *bounds, HBITMAP thumbnail);
+void discover_new_world(void);
+ULONGLONG discover_world_generation(void);
+BOOL discover_world_creating(const SceneRuntime *scene);
 
 #endif

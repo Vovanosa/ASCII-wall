@@ -110,21 +110,20 @@ static ULONGLONG s_process_started;
 static ULONGLONG s_started;
 static ULONGLONG s_last_attempt;
 
-static BOOL has_package_identity(void) {
-    UINT32 length = 0;
-    return GetCurrentPackageFullName(&length, NULL) == ERROR_INSUFFICIENT_BUFFER;
-}
-
 void store_update_init(void) {
     s_process_started = GetTickCount64();
 }
 
 BOOL store_update_supported(void) {
-#ifdef ASCIIWALL_STORE_UPDATE_PREVIEW
-    return TRUE;
-#else
-    return has_package_identity();
-#endif
+    WCHAR family[128];
+    UINT32 length = ARRAYSIZE(family);
+    if (GetCurrentPackageFamilyName(&length, family) != ERROR_SUCCESS) return FALSE;
+    /* Local MSIX builds have package identity without a Store listing. */
+    const WCHAR *publisher = wcschr(family, L'_');
+    if (!publisher) return FALSE;
+    size_t name_length = publisher - family;
+    return CompareStringOrdinal(family, (int)name_length, L"AsciiWall.LocalPreview", -1, TRUE) != CSTR_EQUAL &&
+           CompareStringOrdinal(family, (int)name_length, L"AsciiWall.LocalTest", -1, TRUE) != CSTR_EQUAL;
 }
 
 static void load_last_attempt(void) {
@@ -186,10 +185,6 @@ StoreUpdateState store_update_begin(HWND owner, BOOL manual) {
         return STORE_UPDATE_CHECKING;
     }
     if (s_owner) return STORE_UPDATE_CHECKING;
-#ifdef ASCIIWALL_STORE_UPDATE_PREVIEW
-    /* Exercise the real Settings dialog without contacting the Store or recording a daily check. */
-    if (!has_package_identity()) return manual ? STORE_UPDATE_READY : STORE_UPDATE_IDLE;
-#endif
     if (!store_update_supported()) return STORE_UPDATE_IDLE;
     load_last_attempt();
     ULONGLONG now = current_file_time();
@@ -294,9 +289,6 @@ static void CALLBACK poll_transfer(HWND window, UINT message, UINT_PTR timer, DW
 }
 
 StoreUpdateState store_update_install(HWND owner) {
-#ifdef ASCIIWALL_STORE_UPDATE_PREVIEW
-    if (!has_package_identity()) return STORE_UPDATE_INSTALLED;
-#endif
     if (owner != s_owner || !s_packages || s_transfer_timer) return STORE_UPDATE_IDLE;
     /* Poll the Store operation on the UI thread, independently of the Settings window. */
     s_transfer_timer = SetTimer(NULL, 0, INSTALL_TIMER_MS, poll_transfer);

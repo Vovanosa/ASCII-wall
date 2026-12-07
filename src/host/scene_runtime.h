@@ -20,6 +20,7 @@ typedef struct {
     struct SceneSetting *settings;
     size_t setting_count;
     LiveSceneValues live;
+    double terrain_generation;
     BOOL running;
     char error[300];
 } SceneRuntime;

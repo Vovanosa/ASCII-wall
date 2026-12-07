@@ -2,7 +2,6 @@
 #include "discover.h"
 #include "resources.h"
 #include "../host/scene_runtime.h"
-#include "../host/legacy_visualizer.h"
 #include "../host/windows_paths.h"
 #include "../settings/settings_data.h"
 #include <stdint.h>
@@ -10,11 +9,8 @@
 typedef struct {
     const WCHAR *name, *description, *preferences;
     const WCHAR *search_terms;
-    int resource;
+    int resource, poster, first_variant;
     BOOL wallpaper;
-    double thumbnail_time;
-    int thumbnail_symbol_size;
-    RECT thumbnail_crop; /* Percent of the desktop-sized render. Empty uses the whole frame. */
     const DiscoverOption *options;
     size_t option_count;
 } DiscoverEntry;
@@ -59,8 +55,7 @@ static const DiscoverEntry entries[] = {
         .preferences = L"hanoi.ini",
         .resource = IDR_DISCOVER_HANOI,
         .wallpaper = TRUE,
-        .thumbnail_time = 0.9,
-        .thumbnail_crop = {7, 11, 93, 97},
+        .poster = IDB_DISCOVER_HANOI,
         .options = hanoi_options,
         .option_count = ARRAYSIZE(hanoi_options),
     },
@@ -71,8 +66,8 @@ static const DiscoverEntry entries[] = {
         .preferences = L"fractals.ini",
         .resource = IDR_DISCOVER_FRACTALS,
         .wallpaper = TRUE,
-        .thumbnail_time = 60,
-        .thumbnail_symbol_size = 24,
+        .poster = IDB_DISCOVER_FRACTALS,
+        .first_variant = IDB_FRACTAL_FIRST,
         .options = fractal_options,
         .option_count = ARRAYSIZE(fractal_options),
     },
@@ -83,8 +78,7 @@ static const DiscoverEntry entries[] = {
         .preferences = L"aquarium.ini",
         .resource = IDR_DISCOVER_AQUARIUM,
         .wallpaper = TRUE,
-        .thumbnail_time = 4,
-        .thumbnail_symbol_size = 48,
+        .poster = IDB_DISCOVER_AQUARIUM,
         .options = aquarium_options,
         .option_count = ARRAYSIZE(aquarium_options),
     },
@@ -95,8 +89,7 @@ static const DiscoverEntry entries[] = {
         .preferences = L"ants.ini",
         .resource = IDR_DISCOVER_ANTS,
         .wallpaper = TRUE,
-        .thumbnail_time = 14,
-        .thumbnail_symbol_size = 42,
+        .poster = IDB_DISCOVER_ANTS,
         .options = ant_options,
         .option_count = ARRAYSIZE(ant_options),
     },
@@ -107,19 +100,48 @@ static const DiscoverEntry entries[] = {
         .search_terms = L"neon grid android nexus retro glow trails lights",
         .resource = IDR_DISCOVER_NEON_GRID,
         .wallpaper = TRUE,
-        .thumbnail_time = 3.2,
-        .thumbnail_symbol_size = 24,
+        .poster = IDB_DISCOVER_NEON_GRID,
     },
     {
         .name = L"Windows Alchemy",
         .description = L"The original Alchemy effect from Windows Media Player Legacy, driven by your Windows audio output.",
         .search_terms = L"windows media player legacy alchemy visualization music sound",
         .resource = ID_DISCOVER_LEGACY_ALCHEMY,
+        .poster = IDB_DISCOVER_ALCHEMY,
+        .wallpaper = TRUE,
+    },
+    {
+        .name = L"Procedural World",
+        .description = L"Fly slowly along a changing river. About a year passes each second as bends migrate and old channels become lakes or dry out.",
+        .search_terms = L"terrain temperature hydrology rivers lakes landscape simulation",
+        .preferences = L"world.ini",
+        .resource = IDR_DISCOVER_WORLD,
+        .poster = IDB_DISCOVER_WORLD,
         .wallpaper = TRUE,
     },
 };
 
 _Static_assert(ARRAYSIZE(entries) == DISCOVER_CATALOG_SIZE, "Discover search capacity must match the catalog");
+
+static ULONGLONG world_generation;
+
+void discover_new_world(void) {
+    FILETIME now;
+    GetSystemTimePreciseAsFileTime(&now);
+    ULONGLONG ticks = ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
+    ULONGLONG micros = (ticks - min(ticks, 116444736000000000ULL)) / 10;
+    world_generation = max(world_generation + 1, micros);
+}
+
+ULONGLONG discover_world_generation(void) { return world_generation; }
+
+BOOL discover_world_creating(const SceneRuntime *scene) {
+    const DiscoverPreferences *preferences = scene->value_context;
+    if (scene->read_value != discover_read_value || !preferences ||
+        discover_wallpaper_id(preferences->entry) != IDR_DISCOVER_WORLD) return FALSE;
+    return scene->running && !scene->error[0] &&
+        (!scene->renderer->raster || scene->terrain_generation != (double)world_generation);
+}
 
 size_t discover_count(void) { return ARRAYSIZE(entries); }
 const WCHAR *discover_name(size_t entry) { return entries[entry].name; }
@@ -152,76 +174,50 @@ BOOL discover_load(SceneRuntime *scene, size_t entry, RenderTarget target) {
     return source && scene_load_source(scene, source, SizeofResource(module, info), target);
 }
 
-static HBITMAP render_thumbnail(size_t entry, DiscoverPreferences *preferences) {
-    if (entry >= discover_count()) return NULL;
-    const DiscoverEntry *experience = &entries[entry];
-    if (experience->resource == ID_DISCOVER_LEGACY_ALCHEMY)
-        return legacy_visualizer_thumbnail(DISCOVER_BITMAP_WIDTH, DISCOVER_BITMAP_HEIGHT);
-    // Sample the scene at a desktop-sized grid before sizing the cached thumbnail.
-    RECT bounds = {0, 0, 2 * DISCOVER_BITMAP_WIDTH, 2 * DISCOVER_BITMAP_HEIGHT};
-    CellRenderer renderer = {0};
-    SceneRuntime scene = { .renderer = &renderer, .value_context = preferences,
-        .read_value = preferences ? discover_read_value : NULL };
-    HDC screen = NULL, source_dc = NULL, image_dc = NULL;
-    HBITMAP source = NULL, image = NULL;
-    BOOL painted = FALSE;
-    if (!discover_load(&scene, entry, (RenderTarget){ .bounds = bounds, .work_area = bounds, .dpi = 96,
-            .symbol_size = experience->thumbnail_symbol_size }))
-        goto done;
-    screen = GetDC(NULL);
-    if (!screen) goto done;
-    source_dc = CreateCompatibleDC(screen);
-    image_dc = CreateCompatibleDC(screen);
-    if (!source_dc || !image_dc) goto done;
-    source = CreateCompatibleBitmap(screen, bounds.right, bounds.bottom);
-    image = CreateCompatibleBitmap(screen, DISCOVER_BITMAP_WIDTH, DISCOVER_BITMAP_HEIGHT);
-    if (!source || !image || !SelectObject(source_dc, source) || !SelectObject(image_dc, image) ||
-        !SelectObject(source_dc, renderer.font)) goto done;
-    const SceneInput input = {0};
-    double time = experience->thumbnail_time;
-    scene_frame(&scene, time, time, &input, FALSE);
-    renderer_present(&renderer, source_dc);
-    RECT crop = experience->thumbnail_crop;
-    if (IsRectEmpty(&crop)) crop = (RECT){0, 0, 100, 100};
-    int left = MulDiv(bounds.right, crop.left, 100), top = MulDiv(bounds.bottom, crop.top, 100);
-    int right = MulDiv(bounds.right, crop.right, 100), bottom = MulDiv(bounds.bottom, crop.bottom, 100);
-    SetStretchBltMode(image_dc, HALFTONE);
-    SetBrushOrgEx(image_dc, 0, 0, NULL);
-    painted = StretchBlt(image_dc, 0, 0, DISCOVER_BITMAP_WIDTH, DISCOVER_BITMAP_HEIGHT, source_dc,
-                         left, top, right - left, bottom - top, SRCCOPY);
-
-done:
-    if (source_dc) DeleteDC(source_dc);
-    if (image_dc) DeleteDC(image_dc);
-    if (source) DeleteObject(source);
-    if (!painted && image) {
-        DeleteObject(image);
-        image = NULL;
-    }
-    if (screen) ReleaseDC(NULL, screen);
-    scene_close(&scene);
-    renderer_destroy(&renderer);
-    return image;
+HBITMAP discover_thumbnail(size_t entry) {
+    if (entry >= discover_count() || !entries[entry].poster) return NULL;
+    return LoadBitmapW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(entries[entry].poster));
 }
 
-HBITMAP discover_thumbnail(size_t entry) {
-    return render_thumbnail(entry, NULL);
+void discover_paint_thumbnail(HDC dc, const RECT *bounds, HBITMAP thumbnail) {
+    BITMAP bitmap;
+    if (!thumbnail || !GetObjectW(thumbnail, sizeof bitmap, &bitmap)) {
+        FillRect(dc, bounds, GetSysColorBrush(COLOR_WINDOW));
+        return;
+    }
+    HDC image = CreateCompatibleDC(dc);
+    if (!image) return;
+    HGDIOBJ original = SelectObject(image, thumbnail);
+    if (original && original != HGDI_ERROR) {
+        int saved = SaveDC(dc);
+        if (saved) {
+            SetStretchBltMode(dc, HALFTONE);
+            SetBrushOrgEx(dc, 0, 0, NULL);
+        }
+        StretchBlt(dc, bounds->left, bounds->top, bounds->right - bounds->left,
+                   bounds->bottom - bounds->top, image, 0, 0, bitmap.bmWidth, bitmap.bmHeight, SRCCOPY);
+        if (saved) RestoreDC(dc, saved);
+        SelectObject(image, original);
+    }
+    DeleteDC(image);
 }
 
 HBITMAP discover_variant_thumbnail(const DiscoverPreferences *preferences) {
-    size_t entry = preferences->entry;
-    DiscoverPreferences preview = { .entry = entry };
-    size_t count;
-    const DiscoverOption *options = discover_options(entry, &count);
-    for (size_t i = 0; i < count && i < ARRAYSIZE(preview.values); i++)
-        preview.values[i] = options[i].choices ? preferences->values[i] : options[i].default_value;
-    return render_thumbnail(entry, &preview);
+    if (preferences->entry >= discover_count()) return NULL;
+    const DiscoverEntry *entry = &entries[preferences->entry];
+    int pattern = preferences->values[0];
+    if (!entry->first_variant || pattern < 1 || pattern > entry->options[0].max) return NULL;
+    return LoadBitmapW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(entry->first_variant + pattern - 1));
 }
 
 BOOL discover_read_value(void *context, const WCHAR *key, double *value) {
     const DiscoverPreferences *preferences = context;
     if (preferences->entry >= discover_count()) return FALSE;
     const DiscoverEntry *entry = &entries[preferences->entry];
+    if (entry->resource == IDR_DISCOVER_WORLD && !wcscmp(key, L"world_generation")) {
+        *value = (double)world_generation;
+        return TRUE;
+    }
     for (size_t i = 0; i < entry->option_count && i < ARRAYSIZE(preferences->values); i++) {
         if (wcscmp(entry->options[i].key, key)) continue;
         *value = preferences->values[i];

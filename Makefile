@@ -3,12 +3,11 @@ CC      := gcc
 VERSION ?= $(strip $(file <VERSION))
 COMMA   := ,
 APP_RESOURCE := build/app-$(VERSION).res.o
-DISCOVER_SCENES := $(addprefix src/discover/,hanoi.lua fractals.lua aquarium.lua ants.lua neon-grid.lua)
+PREVIEW_RESOURCE := build/discover-previews.res.o
+APP_RESOURCES := $(APP_RESOURCE) $(PREVIEW_RESOURCE)
+DISCOVER_SCENES := $(addprefix src/discover/,hanoi.lua fractals.lua aquarium.lua ants.lua neon-grid.lua world.lua)
 WINDOWS_API_FLAGS := -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00
 CFLAGS  := -O2 -Wall -DNDEBUG -Ilua -DASCIIWALL_VERSION=\"$(VERSION)\"
-ifeq ($(STORE_UPDATE_PREVIEW),1)
-CFLAGS += -DASCIIWALL_STORE_UPDATE_PREVIEW
-endif
 LDFLAGS := -s -static -mwindows -municode
 LIBS    := -luser32 -lgdi32 -ladvapi32 -lwtsapi32 -ldwmapi -lshell32 -lcomctl32 -lcomdlg32 -lwinhttp -lole32 -loleaut32
 LUA     := $(filter-out lua/lua.c lua/luac.c lua/onelua.c,$(wildcard lua/*.c))
@@ -25,9 +24,9 @@ all: dist/asciiwall.exe dist/asciiwall.scr
 
 FORCE:
 
-dist/asciiwall.exe: FORCE $(HOST) $(HOST_HEADERS) $(SETTINGS) $(SETTINGS_HEADERS) $(APP_RESOURCE) $(LUA)
+dist/asciiwall.exe: FORCE $(HOST) $(HOST_HEADERS) $(SETTINGS) $(SETTINGS_HEADERS) $(APP_RESOURCES) $(LUA)
 > @mkdir -p dist
-> $(CC) $(WINDOWS_API_FLAGS) $(CFLAGS) $(HOST) $(SETTINGS) $(APP_RESOURCE) $(LUA) -o $@ $(LDFLAGS) $(LIBS) $(STORE_LIBS)
+> $(CC) $(WINDOWS_API_FLAGS) $(CFLAGS) $(HOST) $(SETTINGS) $(APP_RESOURCES) $(LUA) -o $@ $(LDFLAGS) $(LIBS) $(STORE_LIBS)
 
 dist/asciiwall.scr: dist/asciiwall.exe
 > cp $< $@
@@ -36,12 +35,18 @@ $(APP_RESOURCE): src/app.rc src/app.manifest src/asciiwall.ico src/discover/reso
 > @mkdir -p build
 > windres -DASCIIWALL_VERSION=$(VERSION) -DASCIIWALL_VERSION_TUPLE=$(subst .,$(COMMA),$(VERSION)),0 src/app.rc -O coff -o $@
 
+# The preview bundle holds the RT_BITMAP entries keyed by src/discover/resources.h.
+$(PREVIEW_RESOURCE): src/discover/previews.res Makefile
+> @mkdir -p build
+> windres -J res -O coff -i $< -o $@
+
 test: build/lua-check.exe
 > ./build/lua-check.exe tests/scene.lua
 > ./build/lua-check.exe tests/hanoi.lua
 > ./build/lua-check.exe tests/fractals.lua
 > ./build/lua-check.exe tests/discover-nature.lua
 > ./build/lua-check.exe tests/neon-grid.lua
+> ./build/lua-check.exe tests/world.lua
 
 build/lua-check.exe: lua/lua.c $(LUA) $(wildcard lua/*.h)
 > @mkdir -p build
@@ -57,11 +62,11 @@ build/store-update-check.exe: tests/store_update.c src/settings/store_update.c s
 > @mkdir -p build
 > $(CC) $(WINDOWS_API_FLAGS) -O2 -Wall -municode tests/store_update.c -o $@ -luser32 -ladvapi32 $(STORE_LIBS)
 
-build/settings-check.exe: tests/settings.c src/settings/settings_ui.c $(SETTINGS_MODULES) $(SETTINGS_HEADERS) $(HOST_HEADERS) src/host/renderer.c src/host/scene_runtime.c $(APP_RESOURCE) $(LUA)
-> $(CC) $(WINDOWS_API_FLAGS) -O2 -Wall -Ilua -municode tests/settings.c $(SETTINGS_MODULES) src/host/renderer.c src/host/scene_runtime.c $(APP_RESOURCE) $(LUA) -o $@ $(LIBS) -loleacc -luuid
+build/settings-check.exe: tests/settings.c src/settings/settings_ui.c $(SETTINGS_MODULES) $(SETTINGS_HEADERS) $(HOST_HEADERS) src/host/renderer.c src/host/scene_runtime.c $(APP_RESOURCES) $(LUA)
+> $(CC) $(WINDOWS_API_FLAGS) -O2 -Wall -Ilua -municode tests/settings.c $(SETTINGS_MODULES) src/host/renderer.c src/host/scene_runtime.c $(APP_RESOURCES) $(LUA) -o $@ $(LIBS) -loleacc -luuid
 
-build/monitors-check.exe: tests/monitors.c $(HOST) $(HOST_HEADERS) $(SETTINGS) $(SETTINGS_HEADERS) $(APP_RESOURCE) $(LUA)
-> $(CC) $(WINDOWS_API_FLAGS) -O2 -Wall -Ilua -municode tests/monitors.c $(filter-out src/host/main.c,$(HOST)) $(SETTINGS) $(APP_RESOURCE) $(LUA) -o $@ $(LIBS) $(STORE_LIBS)
+build/monitors-check.exe: tests/monitors.c $(HOST) $(HOST_HEADERS) $(SETTINGS) $(SETTINGS_HEADERS) $(APP_RESOURCES) $(LUA)
+> $(CC) $(WINDOWS_API_FLAGS) -O2 -Wall -Ilua -municode tests/monitors.c $(filter-out src/host/main.c,$(HOST)) $(SETTINGS) $(APP_RESOURCES) $(LUA) -o $@ $(LIBS) $(STORE_LIBS)
 
 build/registration-check.exe: tests/registration.c src/host/windows_registration.c src/host/windows_registration.h src/host/windows_paths.h
 > @mkdir -p build

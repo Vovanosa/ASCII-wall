@@ -7,12 +7,17 @@ typedef void (*SettingsReloadFn)(void);
 typedef BOOL (*SettingsStartupFn)(BOOL enabled);
 typedef BOOL (*SettingsScreensaverFn)(BOOL enabled);
 typedef BOOL (*SettingsScreensaverStartFn)(void);
+struct LegacyVisualizer;
+typedef struct {
+    BOOL (*world_creating)(const WCHAR *display_identity);
+    void (*apply_alchemy)(struct LegacyVisualizer *visualizer);
+} SettingsDiscoverActions;
 
 BOOL settings_ui_init(HINSTANCE instance);
 HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
                       SettingsStartupFn set_startup, BOOL startup_enabled,
                       SettingsScreensaverFn set_screensaver, BOOL screensaver_enabled,
-                      SettingsScreensaverStartFn start_screensaver);
+                      SettingsScreensaverStartFn start_screensaver, const SettingsDiscoverActions *discover);
 void settings_ui_close(void);
 BOOL settings_ui_translate(MSG *message);
 
