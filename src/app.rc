@@ -13,6 +13,13 @@ IDR_DISCOVER_AQUARIUM RCDATA "src/discover/aquarium.lua"
 IDR_DISCOVER_ANTS RCDATA "src/discover/ants.lua"
 IDR_DISCOVER_NEON_GRID RCDATA "src/discover/neon-grid.lua"
 IDR_DISCOVER_WORLD RCDATA "src/discover/world.lua"
+IDR_WEATHER_COAST RCDATA "src/discover/weather-coast.bin"
+IDR_WEATHER_BORDERS RCDATA "src/discover/weather-borders.bin"
+IDR_WEATHER_REGIONS RCDATA "src/discover/weather-regions.bin"
+IDR_WEATHER_OVERVIEW_COAST RCDATA "src/discover/weather-overview-coast.bin"
+IDR_WEATHER_OVERVIEW_BORDERS RCDATA "src/discover/weather-overview-borders.bin"
+IDR_WEATHER_CITIES RCDATA "src/discover/weather-cities.bin"
+IDB_DISCOVER_WEATHER BITMAP "src/discover/weather-preview.bmp"
 
 IDD_STORE_UPDATE DIALOGEX 0, 0, 250, 62
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION

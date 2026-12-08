@@ -18,6 +18,7 @@ typedef struct {
 } DiscoverOption;
 
 size_t discover_count(void);
+BOOL discover_is_weather_map(size_t entry);
 const WCHAR *discover_name(size_t entry);
 const WCHAR *discover_description(size_t entry);
 const WCHAR *discover_search_terms(size_t entry);

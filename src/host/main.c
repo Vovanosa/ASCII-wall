@@ -24,6 +24,7 @@
 #include "legacy_visualizer.h"
 #include "../discover/discover.h"
 #include "../discover/resources.h"
+#include "../discover/weather_map.h"
 #include "monitors.h"
 #include "../settings/settings_ui.h"
 #include "../settings/store_update.h"
@@ -59,13 +60,14 @@ typedef struct WallpaperView {
     UINT dpi;
     int symbol_size;
     unsigned wallpaper_scene;
+    WeatherCamera weather_camera;
     DiscoverPreferences discover_preferences;
     CellRenderer renderer;
     LegacyVisualizer *legacy;
     SceneRuntime runtime;
     WCHAR profile[MONITOR_SECTION_LENGTH];
     LiveWeatherConfig weather;
-    BOOL pending_weather, weather_changed, loaded, covered, running, legacy_failed;
+    BOOL pending_weather, weather_changed, loaded, covered, running, legacy_failed, weather_map_active;
     ULONGLONG world_attempt;
     MouseInput mouse;
     LARGE_INTEGER previous_frame;
@@ -154,7 +156,9 @@ static int target_fps(void) {
 static void set_running(BOOL force) {
     BOOL run = FALSE, legacy_audio = FALSE;
     for (WallpaperView *view = g.views; view; view = view->next) {
-        BOOL active = view->window && !g.locked && !g.display_off && !view->covered;
+        BOOL visible = view->window && !g.locked && !g.display_off && !view->covered;
+        if (view->weather_map_active) weather_wallpaper_set_fps(view->window, visible ? target_fps() : 0);
+        BOOL active = visible && !view->weather_map_active;
         if (active && !view->running) {
             QueryPerformanceCounter(&view->previous_frame);
             view->renderer.full_redraw = TRUE;
@@ -226,22 +230,42 @@ static BOOL assign_alchemy(WallpaperView *view) {
     return TRUE;
 }
 
+static void release_cell_scene(WallpaperView *view) {
+    scene_close(&view->runtime);
+    if (view->renderer.font) {
+        HDC dc = GetDC(view->window);
+        if (dc) {
+            SelectObject(dc, GetStockObject(SYSTEM_FONT));
+            ReleaseDC(view->window, dc);
+        }
+    }
+    renderer_destroy(&view->renderer);
+}
+
 static void load_scene(WallpaperView *view) {
     if (!view->window) return;
     view->loaded = TRUE;
     unsigned scene = view->wallpaper_scene;
+    BOOL leaving_weather = view->weather_map_active && scene != ID_DISCOVER_WORLD_WEATHER;
+    if (leaving_weather) {
+        weather_map_close(view->window);
+        view->weather_map_active = FALSE;
+    }
+    if (scene == ID_DISCOVER_WORLD_WEATHER) {
+        release_alchemy(view);
+        if (weather_wallpaper_open(view->window, g.ini, view->weather_camera, view->dpi)) {
+            view->weather_map_active = TRUE;
+            release_cell_scene(view);
+            if (!IsWindowVisible(view->window)) ShowWindow(view->window, SW_SHOWNA);
+            set_running(FALSE);
+            return;
+        }
+        scene = 0;
+    }
     if (scene == IDR_DISCOVER_WORLD) view->world_attempt = discover_world_generation();
     if (scene == ID_DISCOVER_LEGACY_ALCHEMY) {
         if (!view->legacy_failed && assign_alchemy(view)) {
-            scene_close(&view->runtime);
-            if (view->renderer.font) {
-                HDC dc = GetDC(view->window);
-                if (dc) {
-                    SelectObject(dc, GetStockObject(SYSTEM_FONT));
-                    ReleaseDC(view->window, dc);
-                }
-            }
-            renderer_destroy(&view->renderer);
+            release_cell_scene(view);
             if (!IsWindowVisible(view->window)) ShowWindow(view->window, SW_SHOWNA);
             InvalidateRect(view->window, NULL, FALSE);
             set_running(FALSE);
@@ -269,6 +293,7 @@ static void load_scene(WallpaperView *view) {
     }
     if (!g.screen_saver && view->renderer.back && !IsWindowVisible(view->window))
         ShowWindow(view->window, SW_SHOWNA);
+    if (leaving_weather) set_running(FALSE);
 }
 
 static void update_live_scene(WallpaperView *view, time_t now) {
@@ -386,6 +411,8 @@ static void configure_live_conditions(BOOL same_scene, BOOL scene_file_changed) 
             view->pending_weather = FALSE;
             view->runtime.live = (LiveSceneValues){0};
             if (!view->loaded) load_scene(view);
+            else if (view->weather_map_active)
+                weather_wallpaper_open(view->window, g.ini, view->weather_camera, view->dpi);
             continue;
         }
         BOOL settings_changed = scene_settings_changed(&view->runtime, bundled);
@@ -501,6 +528,7 @@ static void close_wall(WallpaperView *view) {
     BOOL redraw = parent && IsWindowVisible(window) && GetWindowRect(window, &bounds);
     if (redraw) MapWindowPoints(NULL, parent, (POINT *)&bounds, 2);
     view->window = NULL;
+    view->weather_map_active = FALSE;
     DestroyWindow(window);
     if (redraw) RedrawWindow(parent, &bounds, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
@@ -632,6 +660,10 @@ static void resize_wallpaper(WallpaperView *view, DesktopDisplay display, int sy
     if (!resize) return;
     if (dpi) view->dpi = dpi;
     reset_mouse_input(view);
+    if (view->weather_map_active) {
+        weather_wallpaper_open(view->window, g.ini, view->weather_camera, view->dpi);
+        return;
+    }
     if (view->legacy) {
         if (g.alchemy_views == 1)
             legacy_visualizer_resize(view->legacy, bounds.right - bounds.left, bounds.bottom - bounds.top);
@@ -687,6 +719,11 @@ static void sync_wallpaper(void) {
         wcscpy(view->profile, section);
         unsigned wallpaper = profiles.shared ? profiles.wallpaper_scene : profile ? profile->wallpaper_scene : 0;
         if (discover_wallpaper_entry(wallpaper) == SIZE_MAX) wallpaper = 0;
+        if (wallpaper == ID_DISCOVER_WORLD_WEATHER) {
+            WCHAR weather_section[MONITOR_SECTION_LENGTH] = L"monitors";
+            if (!profiles.shared && profile) monitor_profile_section(profile->number, weather_section, FALSE);
+            view->weather_camera = weather_camera_read(g.ini, weather_section);
+        }
         if (wallpaper != view->wallpaper_scene) {
             view->wallpaper_scene = wallpaper;
             view->loaded = FALSE;
@@ -994,6 +1031,7 @@ static LRESULT CALLBACK wall_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_DESTROY:
         if (h == view->window) {
+            view->weather_map_active = FALSE;
             view->window = NULL;
             reset_mouse_input(view);
             set_running(FALSE);

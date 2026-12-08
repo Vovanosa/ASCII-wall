@@ -31,6 +31,7 @@
 #include "live_weather_page.h"
 #include "../discover/discover.h"
 #include "../discover/resources.h"
+#include "../discover/weather_map.h"
 #include "../host/legacy_visualizer.h"
 
 #ifndef ASCIIWALL_VERSION
@@ -63,6 +64,14 @@
 #define ID_DISCOVER_NEW_WORLD 557
 #define ID_DISCOVER_OPTION 560
 #define ID_DISCOVER_CARD 570
+#define ID_WEATHER_MAP 574
+#define ID_WEATHER_ZOOM_IN 575
+#define ID_WEATHER_ZOOM_OUT 576
+#define ID_WEATHER_RESET 577
+#define ID_WEATHER_REFRESH 578
+#define ID_WEATHER_SET 579
+#define ID_WEATHER_RESTORE 580
+#define ID_WEATHER_LAYER 581
 #define MONITOR_ROWS 4
 #define MONITOR_REFRESH_TIMER 3
 #define MONITOR_IDENTIFY_TIMER 4
@@ -142,7 +151,7 @@ static const WCHAR *s_page_hints[PAGE_COUNT] = {
     L"Control embers and ground glow. Type values or drag sliders; values are clamped.",
     L"Hold left mouse to gather snow; click snowy trees to shake them. Tune effects below.",
     L"Choose a scene and symbol size for each display. Smaller symbols fit more detail.",
-    L"Explore animated puzzles and experiments."
+    L"Explore animated puzzles, experiments, and the world weather map."
 };
 enum { PRESET_CLASSIC, PRESET_QUIET_NIGHT, PRESET_SNOWSTORM, PRESET_WINTER_SUNSET,
        PRESET_SPRING_SHOWER, PRESET_SPRING_AFTERNOON, PRESET_SUMMER_DAY, PRESET_SUMMER_RAIN,
@@ -190,6 +199,7 @@ typedef struct {
 static struct {
     HWND cards[DISCOVER_PAGE_SIZE], previous, next, page_number;
     HWND image, title, description, back, wallpaper, restore, target, new_world, world_status;
+    HWND weather_map, weather_status, weather_reading, weather_buttons[4], weather_set, weather_restore, weather_layer;
     HWND tooltip, tooltip_target;
     HWND labels[DISCOVER_MAX_OPTIONS], sliders[DISCOVER_MAX_OPTIONS];
     HWND choices[DISCOVER_MAX_OPTIONS], values[DISCOVER_MAX_OPTIONS];
@@ -721,6 +731,25 @@ static void cancel_alchemy_start(void) {
     s_alchemy.save_draft = FALSE;
 }
 
+static WeatherCamera saved_weather_camera(void) {
+    WeatherCamera camera = { .zoom = 1 };
+    MonitorProfiles stored;
+    if (!monitor_profiles_read(s_ini, &stored)) return camera;
+    if (stored.shared) {
+        camera = weather_camera_read(s_ini, L"monitors");
+    } else if (s_monitors.selected < s_monitors.active_count) {
+        const WCHAR *identity = s_monitors.rows[s_monitors.selected].display.identity;
+        const MonitorProfile *profile = monitor_profile_find(&stored, identity);
+        if (profile) {
+            WCHAR section[MONITOR_SECTION_LENGTH];
+            monitor_profile_section(profile->number, section, FALSE);
+            camera = weather_camera_read(s_ini, section);
+        }
+    }
+    monitor_profiles_free(&stored);
+    return camera;
+}
+
 static void show_discover_controls(BOOL visible) {
     BOOL gallery = visible && !s_discover.detail;
     BOOL detail = visible && s_discover.detail;
@@ -754,10 +783,26 @@ static void show_discover_controls(BOOL visible) {
         SetWindowTextW(s_discover.page_number, label);
     }
     int show = detail ? SW_SHOW : SW_HIDE;
-    ShowWindow(s_discover.image, show);
-    ShowWindow(s_discover.title, show);
-    ShowWindow(s_discover.description, show);
+    BOOL weather = detail && discover_is_weather_map(s_discover.entry);
+    int preview = detail && !weather ? SW_SHOW : SW_HIDE;
+    ShowWindow(s_discover.image, preview);
+    ShowWindow(s_discover.title, preview);
+    ShowWindow(s_discover.description, preview);
     ShowWindow(s_discover.back, show);
+    if (weather) {
+        WeatherCamera camera;
+        if (!weather_map_camera(s_discover.weather_map, &camera)) camera = saved_weather_camera();
+        if (!weather_map_open(s_discover.weather_map, s_discover.weather_status, s_discover.weather_reading, s_ini, camera))
+            SetWindowTextW(s_discover.weather_status, L"Could not open the weather map.");
+        SendMessageW(s_discover.weather_layer, CB_SETCURSEL, camera.layer, 0);
+    } else weather_map_close(s_discover.weather_map);
+    int weather_show = weather ? SW_SHOW : SW_HIDE;
+    ShowWindow(s_discover.weather_map, weather_show);
+    ShowWindow(s_discover.weather_status, weather_show);
+    ShowWindow(s_discover.weather_reading, weather_show);
+    ShowWindow(s_discover.weather_layer, weather_show);
+    for (size_t i = 0; i < ARRAYSIZE(s_discover.weather_buttons); i++)
+        ShowWindow(s_discover.weather_buttons[i], weather_show);
     BOOL world_detail = detail && discover_wallpaper_id(s_discover.entry) == IDR_DISCOVER_WORLD;
     ShowWindow(s_discover.new_world, world_detail ? SW_SHOW : SW_HIDE);
     show_world_status(world_detail);
@@ -781,8 +826,12 @@ static void show_discover_controls(BOOL visible) {
     BOOL starting = alchemy_detail && s_alchemy.start && !s_alchemy.save_draft;
     EnableWindow(s_discover.wallpaper, available && !starting);
     SetWindowTextW(s_discover.wallpaper, starting ? L"Starting Alchemy\x2026" : L"Set wallpaper");
-    ShowWindow(s_discover.wallpaper, can_set ? SW_SHOW : SW_HIDE);
-    ShowWindow(s_discover.target, can_set ? SW_SHOW : SW_HIDE);
+    ShowWindow(s_discover.wallpaper, can_set && !weather ? SW_SHOW : SW_HIDE);
+    ShowWindow(s_discover.target, can_set && !weather ? SW_SHOW : SW_HIDE);
+    ShowWindow(s_discover.weather_set, weather_show);
+    WeatherCamera camera;
+    EnableWindow(s_discover.weather_set, weather && can_set && weather_map_camera(s_discover.weather_map, &camera));
+    BOOL assigned = FALSE;
     if (can_set) {
         const MonitorRow *row = &s_monitors.rows[s_monitors.selected];
         WCHAR label[180];
@@ -791,11 +840,10 @@ static void show_discover_controls(BOOL visible) {
         else swprintf(label, ARRAYSIZE(label), L"Wallpaper on %ls", row->display.name);
         SetWindowTextW(s_discover.target, label);
         unsigned assigned_wallpaper = s_monitors.saved_share ? s_monitors.saved_shared_wallpaper : row->saved_wallpaper;
-        BOOL assigned = discover_wallpaper_entry(assigned_wallpaper) != SIZE_MAX;
-        ShowWindow(s_discover.restore, assigned ? SW_SHOW : SW_HIDE);
-    } else {
-        ShowWindow(s_discover.restore, SW_HIDE);
+        assigned = discover_wallpaper_entry(assigned_wallpaper) != SIZE_MAX;
     }
+    ShowWindow(s_discover.restore, assigned && !weather ? SW_SHOW : SW_HIDE);
+    ShowWindow(s_discover.weather_restore, assigned && weather ? SW_SHOW : SW_HIDE);
 }
 
 static void open_discover_entry(size_t entry) {
@@ -805,6 +853,10 @@ static void open_discover_entry(size_t entry) {
     s_discover.detail = TRUE;
     SetWindowTextW(s_discover.title, discover_name(entry));
     SetWindowTextW(s_discover.description, discover_description(entry));
+    if (discover_is_weather_map(entry)) {
+        SetWindowTextW(s_heading, discover_name(entry));
+        show_page_hint(discover_description(entry));
+    }
     configure_discover_options();
     show_discover_controls(TRUE);
     refresh_discover_variant();
@@ -813,6 +865,8 @@ static void open_discover_entry(size_t entry) {
 
 static void back_to_discover_gallery(void) {
     s_discover.detail = FALSE;
+    set_page_heading(PAGE_DISCOVER);
+    show_page_hint(page_hint(PAGE_DISCOVER));
     release_discover_variant();
     show_discover_controls(TRUE);
     SetFocus(s_discover.cards[s_discover.entry % DISCOVER_PAGE_SIZE]);
@@ -948,11 +1002,8 @@ static void initialize_search_targets(void) {
     }
     if (s_monitors.active_count == 1)
         add_search_target(L"symbol_size font size", L"Symbol size", PAGE_SCREEN, -1, ID_SINGLE_SYMBOL_SIZE);
-    for (size_t i = 0; i < discover_count(); i++) {
-        unsigned wallpaper = discover_wallpaper_id(i);
-        if (wallpaper)
-            add_search_target(discover_search_terms(i), discover_name(i), PAGE_DISCOVER, -1, (int)wallpaper);
-    }
+    for (size_t i = 0; i < discover_count(); i++)
+        add_search_target(discover_search_terms(i), discover_name(i), PAGE_DISCOVER, -1, (int)i);
     if (s_auto_update) add_search_target(settings_automatic_updates_key, s_auto_update_label, PAGE_SCREEN, -1, ID_AUTO_UPDATE);
 }
 
@@ -1024,8 +1075,10 @@ static void open_search_target(int target_index) {
     SearchTarget *target = &s_search_targets[target_index];
     show_page(target->page);
     if (target->page == PAGE_DISCOVER) {
-        open_discover_entry(discover_wallpaper_entry((unsigned)target->command_id));
-        if (IsWindowVisible(s_discover.wallpaper) && IsWindowEnabled(s_discover.wallpaper))
+        open_discover_entry((size_t)target->command_id);
+        if (IsWindowVisible(s_discover.weather_set) && IsWindowEnabled(s_discover.weather_set))
+            SetFocus(s_discover.weather_set);
+        else if (IsWindowVisible(s_discover.wallpaper) && IsWindowEnabled(s_discover.wallpaper))
             SetFocus(s_discover.wallpaper);
         return;
     }
@@ -1357,7 +1410,8 @@ static void save_settings_with_alchemy(LegacyVisualizer *prepared) {
     BOOL saved = (!s_monitors.count || edits) &&
         settings_save_monitor_drafts(s_ini, &s_monitors.shared, s_monitors.shared_choices, edits, count,
             s_monitors.share == s_monitors.saved_share ? -1 : s_monitors.share,
-            s_monitors.shared_wallpaper == s_monitors.saved_shared_wallpaper ? -1 : (int)s_monitors.shared_wallpaper);
+            s_monitors.shared_wallpaper == s_monitors.saved_shared_wallpaper ? -1 : (int)s_monitors.shared_wallpaper,
+            NULL);
     free(edits);
     if (!saved) {
         legacy_visualizer_destroy(prepared);
@@ -1839,7 +1893,7 @@ typedef struct {
 } ChildLayout;
 
 static ChildLayout s_children[4 * SETTING_COUNT + 126 + 2 * MONITOR_ROWS +
-                             4 * DISCOVER_MAX_OPTIONS + DISCOVER_PAGE_SIZE + 3];
+                             4 * DISCOVER_MAX_OPTIONS + DISCOVER_PAGE_SIZE + 14];
 static int s_child_count;
 
 static BOOL create_child(HWND parent, HWND *out, DWORD exstyle, const WCHAR *klass,
@@ -2242,7 +2296,13 @@ static BOOL apply_discover_wallpaper(unsigned wallpaper, LegacyVisualizer *prepa
         !monitor_display_enabled(&stored, &row->display));
     if (edit.enabled_changed) edit.profile.enabled = 1;
     edit.wallpaper_changed = !stored.shared && wallpaper != (profile ? profile->wallpaper_scene : 0);
-    if (edit.enabled_changed || edit.wallpaper_changed) {
+    WeatherCamera camera;
+    BOOL save_camera = wallpaper == ID_DISCOVER_WORLD_WEATHER &&
+        weather_map_camera(s_discover.weather_map, &camera);
+    edit.weather_view_changed = save_camera && !stored.shared;
+    if (edit.weather_view_changed) edit.weather_view = camera;
+    BOOL update_display = edit.enabled_changed || edit.wallpaper_changed || edit.weather_view_changed;
+    if (update_display) {
         wcscpy(edit.profile.identity, row->display.identity);
         wcscpy(edit.profile.name, row->display.name);
     }
@@ -2255,7 +2315,7 @@ static BOOL apply_discover_wallpaper(unsigned wallpaper, LegacyVisualizer *prepa
     BOOL shared_mode = stored.shared;
     int shared = shared_mode && wallpaper != stored.wallpaper_scene ? (int)wallpaper : -1;
     BOOL saved = settings_save_monitor_drafts(s_ini, &persisted, choices, &edit,
-        edit.enabled_changed || edit.wallpaper_changed ? 1 : 0, -1, shared);
+        update_display ? 1 : 0, -1, shared, save_camera && shared_mode ? &camera : NULL);
     monitor_profiles_free(&stored);
     if (!saved) {
         MessageBoxW(s_window, L"Could not set the wallpaper.", L"AsciiWall", MB_OK | MB_ICONERROR);
@@ -2549,6 +2609,31 @@ static BOOL build_discover_controls(HWND h) {
             532, 151, 221, 39, -1)) return FALSE;
     s_children[s_child_count - 1].font = FONT_HEADING;
     SendMessageW(s_discover.title, WM_SETFONT, (WPARAM)s_fonts[FONT_HEADING], FALSE);
+    HWND weather_layer_label;
+    if (!create_accessible_label(h, &weather_layer_label, L"Weather layer") ||
+        !create_child(h, &s_discover.weather_layer, 0, WC_COMBOBOXW, L"",
+            combo, 557, 82, 197, 138, ID_WEATHER_LAYER) ||
+        !create_child(h, &s_discover.weather_map, 0, L"STATIC", L"World Weather map",
+            tab | SS_NOTIFY, 190, 149, WEATHER_MAP_WIDTH, 191, ID_WEATHER_MAP) ||
+        !create_child(h, &s_discover.weather_status, 0, L"STATIC", L"", WS_CHILD | SS_NOPREFIX,
+            190, 379, 564, 19, -1) ||
+        !create_child(h, &s_discover.weather_reading, 0, L"STATIC", L"", WS_CHILD | SS_NOPREFIX,
+            190, 397, 345, 19, -1) ||
+        !create_child(h, &s_discover.weather_buttons[WEATHER_MAP_ZOOM_IN], 0, L"BUTTON", L"Zoom in",
+            tab, 316, 347, 69, 28, ID_WEATHER_ZOOM_IN) ||
+        !create_child(h, &s_discover.weather_buttons[WEATHER_MAP_ZOOM_OUT], 0, L"BUTTON", L"Zoom out",
+            tab, 392, 347, 78, 28, ID_WEATHER_ZOOM_OUT) ||
+        !create_child(h, &s_discover.weather_buttons[WEATHER_MAP_RESET], 0, L"BUTTON", L"World view",
+            tab, 477, 347, 87, 28, ID_WEATHER_RESET) ||
+        !create_child(h, &s_discover.weather_buttons[WEATHER_MAP_REFRESH], 0, L"BUTTON", L"Refresh",
+            tab, 571, 347, 69, 28, ID_WEATHER_REFRESH) ||
+        !create_child(h, &s_discover.weather_set, 0, L"BUTTON", L"Set wallpaper",
+            tab, 647, 347, 107, 28, ID_WEATHER_SET) ||
+        !create_child(h, &s_discover.weather_restore, 0, L"BUTTON", L"Restore regular wallpaper",
+            tab, 548, 393, 206, 24, ID_WEATHER_RESTORE)) return FALSE;
+    SendMessageW(s_discover.weather_layer, CB_ADDSTRING, 0, (LPARAM)L"Temperature");
+    SendMessageW(s_discover.weather_layer, CB_ADDSTRING, 0, (LPARAM)L"Wind speed");
+    SendMessageW(s_discover.weather_layer, CB_ADDSTRING, 0, (LPARAM)L"Temperature + wind");
     s_discover.tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
         WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
         h, NULL, GetModuleHandleW(NULL), NULL);
@@ -3015,6 +3100,23 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             back_to_discover_gallery();
             return 0;
         }
+        if (s_current_page == PAGE_DISCOVER && s_discover.detail && notification == CBN_SELCHANGE &&
+            id == ID_WEATHER_LAYER && (HWND)l == s_discover.weather_layer) {
+            LRESULT layer = SendMessageW(s_discover.weather_layer, CB_GETCURSEL, 0, 0);
+            if (layer >= 0 && layer < WEATHER_LAYER_COUNT)
+                weather_map_set_layer(s_discover.weather_map, (WeatherLayer)layer);
+            return 0;
+        }
+        if (s_current_page == PAGE_DISCOVER && s_discover.detail && notification == BN_CLICKED &&
+            id >= ID_WEATHER_ZOOM_IN && id <= ID_WEATHER_REFRESH) {
+            weather_map_command(s_discover.weather_map, id - ID_WEATHER_ZOOM_IN);
+            return 0;
+        }
+        if (s_current_page == PAGE_DISCOVER && s_discover.detail && notification == BN_CLICKED &&
+            (id == ID_WEATHER_SET || id == ID_WEATHER_RESTORE) && discover_is_weather_map(s_discover.entry)) {
+            set_discover_wallpaper(id == ID_WEATHER_SET ? ID_DISCOVER_WORLD_WEATHER : 0);
+            return 0;
+        }
         if (s_current_category == CATEGORY_DISCOVER && notification == BN_CLICKED &&
             (id == ID_DISCOVER_PREVIOUS || id == ID_DISCOVER_NEXT)) {
             if (id == ID_DISCOVER_PREVIOUS && s_discover.page) s_discover.page--;
@@ -3299,6 +3401,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         KillTimer(h, LIVE_PAGE_TIMER);
         KillTimer(h, MONITOR_REFRESH_TIMER);
         KillTimer(h, DISCOVER_WORLD_TIMER);
+        weather_map_close(s_discover.weather_map);
         cancel_alchemy_start();
         live_city_search_cancel(&s_live_page.worker);
         store_update_cancel(h);
@@ -3403,7 +3506,8 @@ BOOL settings_ui_translate(MSG *message) {
         if (message->wParam == VK_RETURN && s_current_category == CATEGORY_DISCOVER) {
             int id = GetDlgCtrlID(message->hwnd);
             if (id == ID_DISCOVER_BACK || id == ID_DISCOVER_PREVIOUS || id == ID_DISCOVER_NEXT || id == ID_DISCOVER_NEW_WORLD ||
-                (id >= ID_DISCOVER_CARD && id < ID_DISCOVER_CARD + DISCOVER_PAGE_SIZE)) {
+                (id >= ID_DISCOVER_CARD && id < ID_DISCOVER_CARD + DISCOVER_PAGE_SIZE) ||
+                (id >= ID_WEATHER_ZOOM_IN && id <= ID_WEATHER_RESTORE)) {
                 SendMessageW(message->hwnd, BM_CLICK, 0, 0);
                 return TRUE;
             }

@@ -12,7 +12,7 @@ The screenshots below show the **0.2.5** build from this repository. Check the d
 
 ## Discover
 
-Open **AsciiWall Settings** from the tray, select **Discover**, and open a card. Choose **Set wallpaper** to start the scene or **Restore regular wallpaper** to return to your usual AsciiWall scene. Desktop interaction uses the mouse while your icons remain clickable.
+Open **AsciiWall Settings** from the tray, select **Discover**, and open a card. On wallpaper cards, choose **Set wallpaper** to start the scene or **Restore regular wallpaper** to return to your usual AsciiWall scene. Desktop interaction uses the mouse while your icons remain clickable.
 
 ![AsciiWall Settings showing Discover cards for Tower of Hanoi, Fractal Drawing, and ASCII Aquarium, with a second gallery page available](docs/media/discover-gallery.jpg)
 
@@ -44,6 +44,14 @@ A throwback to early Android live wallpapers. Pulses cycle through 17 colors, tr
 Run the original Alchemy effect from Windows Media Player Legacy as a full-color wallpaper that reacts to your default Windows audio output. Its yellow title shows a tooltip about higher RAM use and the required Windows libraries. If the card is unavailable, enable **Windows Media Player Legacy** in Windows Optional Features.
 
 The Discover preview uses a sample signal. The wallpaper analyzes audio in memory, and its renderer exits when you switch away from Windows Alchemy.
+
+### World Weather
+
+Open **Discover → World Weather** and choose **Temperature**, **Wind speed**, or **Temperature + wind**. Wind speed shows wind values in km/h. Temperature + wind keeps temperature colors and city readings and adds moving strokes that show wind direction. The strokes animate in Settings and on the wallpaper. Drag or use the arrow keys to pan, and scroll or use the zoom buttons to move closer. **World view** resets the framing.
+
+Choose **Set wallpaper** to save the framing and layer for the display selected under **Monitors**, or for all enabled displays in shared mode. **Restore regular wallpaper** switches back. AsciiWall checks every 15 minutes for GFS fields valid closer to the current time. Views share the data for their selected layers and a station update about every 30 minutes.
+
+City labels use airport station readings within about 20 km and up to 90 minutes old. A tilde (\~) marks a model estimate from the global 1° grid. The map displays the model's UTC valid time and keeps the last downloaded grid available offline. Coastlines, country borders, and first-level regional boundaries come from Natural Earth. The bundled city names and coordinates are adapted from the GeoNames `cities5000` extract under Creative Commons Attribution. [NOAA GFS open data](https://registry.opendata.aws/noaa-gfs-bdp-pds/) · [NOAA airport observations](https://aviationweather.gov/data/api/#cache) · [Natural Earth regional boundaries](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-1-states-provinces/) · [GeoNames data and license](https://www.geonames.org/export/)
 
 ## Install and get started
 

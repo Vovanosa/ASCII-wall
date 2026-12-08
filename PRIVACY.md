@@ -10,4 +10,6 @@ When you search for a city in **Live conditions**, AsciiWall sends the search te
 
 When the **Windows Alchemy** wallpaper is visible, AsciiWall analyzes sound from the default Windows audio output in memory to animate the scene. The visualizer does not use a microphone, save audio, or send audio over the network. Audio capture stops when Windows Alchemy pauses or becomes inactive.
 
+When you open **Discover → World Weather** or use it as wallpaper, AsciiWall can download global model data from NOAA's public archive on Amazon S3 and airport observations from NOAA's Aviation Weather Center. Those services can see your public IP address. Map position, zoom, pointer coordinates, and city lookups stay on your PC. AsciiWall stores the most recent downloaded grids and station reports in weather cache files beside your settings. [Amazon Web Services privacy notice](https://aws.amazon.com/privacy/)
+
 You can delete AsciiWall’s local settings, weather cache, and preset files from your Windows user profile. For questions, contact the maintainer through the [AsciiWall support page](https://github.com/Vovanosa/ASCII-wall/issues).

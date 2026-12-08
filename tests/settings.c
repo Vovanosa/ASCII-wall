@@ -6,6 +6,7 @@
 #include "../src/host/monitors.h"
 #include "../src/host/legacy_visualizer.h"
 #include "../src/discover/discover.h"
+#include "../src/discover/weather_data.h"
 
 static RECT test_work_area;
 static size_t test_display_count;
@@ -901,7 +902,7 @@ int wmain(int argc, WCHAR **argv) {
     SettingsDraft shared;
     SettingsChoices choices = settings_read_draft(ini, &shared);
     settings_remember_draft(&shared, choices);
-    assert(settings_save_monitor_drafts(ini, &shared, choices, &new_display, 1, -1, -1));
+    assert(settings_save_monitor_drafts(ini, &shared, choices, &new_display, 1, -1, -1, NULL));
     assert(monitor_profiles_read(ini, &monitors));
     assert(!monitor_profile_find(&monitors, L"fixture:left"));
     const MonitorProfile *replacement = monitor_profile_find(&monitors, L"fixture:replacement");
@@ -1145,7 +1146,8 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     SendMessageW(s_discover.next, BM_CLICK, 0, 0);
     check_accessible_name(s_discover.cards[0], L"Procedural World");
-    assert(!IsWindowVisible(s_discover.cards[1]) && !IsWindowEnabled(s_discover.next));
+    check_accessible_name(s_discover.cards[1], L"World Weather");
+    assert(!IsWindowVisible(s_discover.cards[2]) && !IsWindowEnabled(s_discover.next));
     SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
     assert(s_discover.detail && s_discover.entry == 6);
     HBITMAP old_world = cached_discover_thumbnail(6);
@@ -1192,6 +1194,100 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     assert(!IsWindowVisible(s_discover.new_world) && !IsWindowVisible(s_discover.world_status));
     s_discover_actions.world_creating = NULL;
+    /* A fresh cached model cycle exercises the Settings map offline. */
+    static WeatherGrid weather_grid;
+    uint64_t weather_ticks = weather_now();
+    weather_grid.valid_time = weather_grid_target_time(weather_ticks);
+    for (int row = 0; row < WEATHER_LATITUDES; row++)
+        for (int column = 0; column < WEATHER_LONGITUDES; column++)
+            weather_grid.values[row][column] = 1234;
+    weather_grid_save(&weather_grid, directory, WEATHER_TEMPERATURE);
+    for (int row = 0; row < WEATHER_LATITUDES; row++)
+        for (int column = 0; column < WEATHER_LONGITUDES; column++)
+            weather_grid.values[row][column] = 1870;
+    weather_grid_save(&weather_grid, directory, WEATHER_WIND_SPEED);
+    static WeatherDirections directions;
+    directions.valid_time = weather_grid.valid_time;
+    memset(directions.bearing, 32, sizeof directions.bearing);
+    weather_directions_save(&directions, directory);
+    static WeatherObservations observations;
+    observations.checked_time = weather_ticks;
+    observations.count = 1;
+    observations.stations[0] = (WeatherStation){
+        (uint32_t)(weather_ticks / 600000000ULL), 4769, 2635, 200, 1852, INT16_MIN, 220
+    };
+    weather_observations_save(&observations, directory);
+    double observed;
+    assert(weather_station_temperature(&observations, weather_ticks, 26.25, 47.63, &observed) && observed == 2);
+    assert(!weather_station_temperature(&observations, weather_ticks + 2 * 36000000000ULL, 26.25, 47.63, &observed));
+    assert(!weather_station_temperature(&observations, weather_ticks, 26.25, 47.13, &observed));
+    int bearing;
+    assert(weather_station_value(&observations, weather_ticks, WEATHER_WIND_SPEED,
+                                 26.25, 47.63, &observed, &bearing) && observed == 18.52 && bearing == 40);
+    SendMessageW(s_discover.cards[1], BM_CLICK, 0, 0);
+    assert(IsWindowVisible(s_discover.weather_map) && !IsWindowVisible(s_discover.wallpaper));
+    assert(SendMessageW(s_discover.weather_layer, CB_GETCOUNT, 0, 0) == 3);
+    WCHAR mixed_label[32];
+    assert(SendMessageW(s_discover.weather_layer, CB_GETLBTEXTLEN, WEATHER_TEMPERATURE_WIND, 0) <
+           ARRAYSIZE(mixed_label));
+    SendMessageW(s_discover.weather_layer, CB_GETLBTEXT, WEATHER_TEMPERATURE_WIND, (LPARAM)mixed_label);
+    assert(!wcscmp(mixed_label, L"Temperature + wind"));
+    assert(IsWindowVisible(s_discover.weather_set) && IsWindowEnabled(s_discover.weather_set));
+    assert(!IsWindowVisible(s_discover.image) && cached_discover_thumbnail(7));
+    int weather_reload_count = reloads;
+    SendMessageW(s_discover.weather_buttons[WEATHER_MAP_RESET], BM_CLICK, 0, 0);
+    WCHAR original_reading[96], reading[96];
+    GetWindowTextW(s_discover.weather_reading, original_reading, ARRAYSIZE(original_reading));
+    assert(wcsstr(original_reading, L"12.3"));
+    SendMessageW(s_discover.weather_layer, CB_SETCURSEL, WEATHER_WIND_SPEED, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_WEATHER_LAYER, CBN_SELCHANGE), (LPARAM)s_discover.weather_layer);
+    GetWindowTextW(s_discover.weather_reading, reading, ARRAYSIZE(reading));
+    assert(wcsstr(reading, L"18.7 km/h"));
+    SendMessageW(s_discover.weather_layer, CB_SETCURSEL, WEATHER_TEMPERATURE_WIND, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_WEATHER_LAYER, CBN_SELCHANGE), (LPARAM)s_discover.weather_layer);
+    GetWindowTextW(s_discover.weather_reading, reading, ARRAYSIZE(reading));
+    assert(!wcscmp(reading, original_reading));
+    SendMessageW(s_discover.weather_layer, CB_SETCURSEL, WEATHER_TEMPERATURE, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_WEATHER_LAYER, CBN_SELCHANGE), (LPARAM)s_discover.weather_layer);
+    SendMessageW(s_discover.weather_buttons[WEATHER_MAP_ZOOM_IN], BM_CLICK, 0, 0);
+    SendMessageW(s_discover.weather_map, WM_KEYDOWN, VK_RIGHT, 0);
+    GetWindowTextW(s_discover.weather_reading, reading, ARRAYSIZE(reading));
+    assert(wcscmp(reading, original_reading));
+    WCHAR east_reading[96];
+    wcscpy(east_reading, reading);
+    SendMessageW(s_discover.weather_map, WM_KEYDOWN, VK_UP, 0);
+    GetWindowTextW(s_discover.weather_reading, reading, ARRAYSIZE(reading));
+    assert(wcscmp(reading, east_reading));
+    SendMessageW(s_discover.weather_buttons[WEATHER_MAP_RESET], BM_CLICK, 0, 0);
+    GetWindowTextW(s_discover.weather_reading, reading, ARRAYSIZE(reading));
+    assert(!wcscmp(reading, original_reading));
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    assert(!IsWindowVisible(s_discover.weather_map) && reloads == weather_reload_count);
+    SetWindowTextW(s_search_edit, L"global NOAA temperature");
+    assert(s_search_match_count > 0);
+    open_search_target(s_search_matches[0]);
+    assert(IsWindowVisible(s_discover.weather_map) && s_discover.entry == 7);
+    SendMessageW(s_discover.weather_buttons[WEATHER_MAP_ZOOM_IN], BM_CLICK, 0, 0);
+    SendMessageW(s_discover.weather_map, WM_KEYDOWN, VK_RIGHT, 0);
+    weather_map_set_layer(s_discover.weather_map, WEATHER_TEMPERATURE_WIND);
+    WeatherCamera picked;
+    assert(weather_map_camera(s_discover.weather_map, &picked));
+    SendMessageW(s_discover.weather_set, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == ID_DISCOVER_WORLD_WEATHER);
+    assert(IsWindowVisible(s_discover.weather_restore) && reloads == weather_reload_count + 1);
+    WeatherCamera shared_weather = weather_camera_read(ini, L"monitors");
+    assert(fabs(shared_weather.zoom - picked.zoom) < 0.001 &&
+           fabs(shared_weather.longitude - picked.longitude) < 0.001 && shared_weather.longitude != 0 &&
+           shared_weather.layer == WEATHER_TEMPERATURE_WIND);
+    SendMessageW(s_discover.weather_map, WM_KEYDOWN, VK_LEFT, 0);
+    SendMessageW(s_discover.weather_set, BM_CLICK, 0, 0);
+    assert(fabs(weather_camera_read(ini, L"monitors").longitude) < 0.001);
+    SendMessageW(s_discover.weather_restore, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 1, ini) == 0);
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    WCHAR map_cache[MAX_PATH];
+    assert(swprintf(map_cache, ARRAYSIZE(map_cache), L"%ls\\world-temperature.cache", directory) > 0);
+
     size_t visited_posters = test_poster_loads, alchemy_checks = test_alchemy_checks;
     int wall_reloads = reloads;
     for (int i = 0; i < 10; i++) {
@@ -1214,6 +1310,44 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_save, BM_CLICK, 0, 0);
     SendMessageW(s_monitors.current[1], BM_CLICK, 0, 0);
     show_page(PAGE_DISCOVER);
+    open_discover_entry(7);
+    assert(monitor_profiles_read(ini, &monitors) && !monitor_profile_find(&monitors, L"fixture:left"));
+    monitor_profiles_free(&monitors);
+    SendMessageW(s_discover.weather_buttons[WEATHER_MAP_ZOOM_IN], BM_CLICK, 0, 0);
+    SendMessageW(s_discover.weather_set, BM_CLICK, 0, 0);
+    assert(monitor_profiles_read(ini, &monitors) && !monitors.shared && !monitors.wallpaper_scene);
+    left = monitor_profile_find(&monitors, L"fixture:left");
+    assert(left && left->wallpaper_scene == ID_DISCOVER_WORLD_WEATHER);
+    WCHAR left_section[MONITOR_SECTION_LENGTH];
+    monitor_profile_section(left->number, left_section, FALSE);
+    assert(weather_camera_read(ini, left_section).zoom == 1.5);
+    monitor_profiles_free(&monitors);
+    SendMessageW(s_discover.weather_buttons[WEATHER_MAP_ZOOM_IN], BM_CLICK, 0, 0);
+    SendMessageW(s_discover.weather_map, WM_KEYDOWN, VK_RIGHT, 0);
+    SendMessageW(s_discover.weather_layer, CB_SETCURSEL, WEATHER_TEMPERATURE_WIND, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_WEATHER_LAYER, CBN_SELCHANGE), (LPARAM)s_discover.weather_layer);
+    assert(weather_map_camera(s_discover.weather_map, &picked));
+    SendMessageW(s_discover.weather_set, BM_CLICK, 0, 0);
+    WeatherCamera updated_weather = weather_camera_read(ini, left_section);
+    assert(updated_weather.zoom == 2.25 && updated_weather.layer == WEATHER_TEMPERATURE_WIND &&
+           updated_weather.longitude != 0 && fabs(updated_weather.longitude - picked.longitude) < 0.001);
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    open_discover_entry(7);
+    assert(weather_map_camera(s_discover.weather_map, &picked));
+    assert(picked.zoom == updated_weather.zoom && picked.longitude == updated_weather.longitude &&
+           picked.latitude == updated_weather.latitude && picked.layer == updated_weather.layer);
+    SendMessageW(s_discover.weather_restore, BM_CLICK, 0, 0);
+    assert(DeleteFileW(map_cache));
+    const WCHAR *wind_caches[] = { L"world-wind.cache", L"world-wind-direction.cache" };
+    for (size_t i = 0; i < ARRAYSIZE(wind_caches); i++) {
+        assert(swprintf(map_cache, ARRAYSIZE(map_cache), L"%ls\\%ls", directory, wind_caches[i]) > 0);
+        assert(DeleteFileW(map_cache));
+    }
+    assert(swprintf(map_cache, ARRAYSIZE(map_cache), L"%ls\\world-stations.cache", directory) > 0);
+    assert(DeleteFileW(map_cache));
+    show_page(PAGE_DISCOVER);
+    s_discover.page = 0;
+    show_discover_controls(TRUE);
     SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
     SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
     assert(monitor_profiles_read(ini, &monitors) && !monitors.shared && !monitors.wallpaper_scene);
@@ -1241,7 +1375,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(left && left->wallpaper_scene == ID_DISCOVER_LEGACY_ALCHEMY);
     monitor_profiles_free(&monitors);
     settings_ui_close();
-    test_discover_count = 8;
+    test_discover_count = 9;
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     show_page(PAGE_DISCOVER);
     assert(IsWindowVisible(s_discover.next) && IsWindowEnabled(s_discover.next));
@@ -1249,13 +1383,13 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_discover.next, BM_CLICK, 0, 0);
     check_accessible_name(s_discover.cards[0], L"Ant Trails");
     SendMessageW(s_discover.next, BM_CLICK, 0, 0);
-    assert(s_discover.page == 2 && !IsWindowEnabled(s_discover.next) && !IsWindowVisible(s_discover.cards[2]));
-    check_accessible_name(s_discover.cards[1], L"Experiment 8");
-    assert(!cached_discover_thumbnail(7));
-    SendMessageW(s_discover.cards[1], BM_CLICK, 0, 0);
-    assert(s_discover.detail && s_discover.entry == 7 && !IsWindowVisible(s_discover.next));
+    assert(s_discover.page == 2 && !IsWindowEnabled(s_discover.next) && IsWindowVisible(s_discover.cards[2]));
+    check_accessible_name(s_discover.cards[2], L"Experiment 9");
+    assert(!cached_discover_thumbnail(8));
+    SendMessageW(s_discover.cards[2], BM_CLICK, 0, 0);
+    assert(s_discover.detail && s_discover.entry == 8 && !IsWindowVisible(s_discover.next));
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
-    assert(!s_discover.detail && s_discover.page == 2 && IsWindowVisible(s_discover.cards[1]));
+    assert(!s_discover.detail && s_discover.page == 2 && IsWindowVisible(s_discover.cards[2]));
     SendMessageW(s_discover.previous, BM_CLICK, 0, 0);
     assert(s_discover.page == 1 && IsWindowVisible(s_discover.cards[2]));
     settings_ui_close();

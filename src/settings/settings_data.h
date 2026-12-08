@@ -4,6 +4,7 @@
 #include <windows.h>
 #include "../host/live_weather.h"
 #include "../host/monitors.h"
+#include "../discover/weather_map.h"
 
 enum {
     PAGE_PRESETS, PAGE_SCREEN, PAGE_SCREENSAVER, PAGE_LOOK, PAGE_LIVE, PAGE_SIZE, PAGE_SKY, PAGE_STARS, PAGE_WEATHER, PAGE_FIRE,
@@ -46,6 +47,8 @@ typedef struct {
     SettingsDraft draft;
     SettingsChoices choices;
     BOOL enabled_changed, symbol_size_changed, wallpaper_changed, scene_changed;
+    BOOL weather_view_changed;
+    WeatherCamera weather_view;
     unsigned reassign, replace_profile;
 } MonitorSettingsDraft;
 
@@ -60,7 +63,7 @@ BOOL settings_draft_changed(const SettingsDraft *draft, SettingsChoices choices)
 BOOL settings_save_draft(const WCHAR *ini, const SettingsDraft *draft, SettingsChoices choices);
 BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared, SettingsChoices choices,
                                   const MonitorSettingsDraft *monitors, size_t count, int shared_mode,
-                                  int shared_wallpaper);
+                                  int shared_wallpaper, const WeatherCamera *shared_weather_view);
 BOOL settings_file_directory(const WCHAR *file, WCHAR *directory);
 
 #endif

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include "../src/discover/weather_data.h"
 #include <stdio.h>
 #include <windows.h>
 #include "../src/host/monitors.h"
@@ -529,6 +530,63 @@ int wmain(int argc, WCHAR **argv) {
     assert(!portrait->wallpaper_scene && !portrait->legacy && !g.audio && scene_marker(portrait) == 30);
     assert(primary->runtime.lua == primary_lua);
     assert(DeleteFileW(hanoi_ini) && DeleteFileW(fractals_ini) && RemoveDirectoryW(discover_dir));
+
+    static WeatherGrid weather_grid;
+    uint64_t ticks = weather_now();
+    weather_grid.valid_time = weather_grid_target_time(ticks);
+    weather_grid_save(&weather_grid, config, WEATHER_TEMPERATURE);
+    weather_grid_save(&weather_grid, config, WEATHER_WIND_SPEED);
+    static WeatherDirections directions;
+    directions.valid_time = weather_grid.valid_time;
+    weather_directions_save(&directions, config);
+    static WeatherObservations observations;
+    observations.checked_time = ticks;
+    observations.count = 1;
+    observations.stations[0] = (WeatherStation){ (uint32_t)(ticks / 600000000ULL), 4769, 2635, 200 };
+    weather_observations_save(&observations, config);
+    WeatherCamera camera = { 26.251, 47.636, 28.5, WEATHER_WIND_SPEED }, displayed;
+    profile.wallpaper_scene = ID_DISCOVER_WORLD_WEATHER;
+    assert(monitor_profile_write(g.ini, &profile) && weather_camera_write(g.ini, L"monitor.1", camera));
+    reload_saved_ini();
+    assert(portrait->weather_map_active && weather_map_camera(portrait->window, &displayed));
+    assert(displayed.zoom == camera.zoom && displayed.latitude == camera.latitude &&
+           displayed.longitude == camera.longitude && displayed.layer == WEATHER_WIND_SPEED);
+    /* Older settings used the third slot for gusts. Keep the saved framing. */
+    assert(WritePrivateProfileStringW(L"monitor.1", L"weather_view", L"26251 47636 28500 2", g.ini));
+    reload_saved_ini();
+    assert(weather_map_camera(portrait->window, &displayed) && displayed.zoom == camera.zoom &&
+           displayed.latitude == camera.latitude && displayed.longitude == camera.longitude &&
+           displayed.layer == WEATHER_TEMPERATURE_WIND);
+    assert(!portrait->running && !portrait->runtime.lua && !portrait->renderer.back &&
+           primary->running && primary->runtime.lua == primary_lua);
+    HWND map_window = portrait->window;
+    camera.longitude += 1;
+    camera.layer = WEATHER_TEMPERATURE;
+    assert(weather_camera_write(g.ini, L"monitor.1", camera));
+    reload_saved_ini();
+    assert(portrait->window == map_window && weather_map_camera(map_window, &displayed) &&
+           displayed.longitude == camera.longitude && displayed.layer == WEATHER_TEMPERATURE);
+    WCHAR weather_id[12];
+    swprintf(weather_id, ARRAYSIZE(weather_id), L"%u", ID_DISCOVER_WORLD_WEATHER);
+    assert(WritePrivateProfileStringW(L"monitors", L"shared", L"1", g.ini));
+    assert(WritePrivateProfileStringW(L"monitors", L"wallpaper_scene", weather_id, g.ini));
+    camera.layer = WEATHER_TEMPERATURE_WIND;
+    assert(weather_camera_write(g.ini, L"monitors", camera));
+    reload_saved_ini();
+    assert(primary->weather_map_active && portrait->weather_map_active && !g.running);
+    assert(weather_map_camera(primary->window, &displayed) && displayed.longitude == camera.longitude &&
+           displayed.layer == WEATHER_TEMPERATURE_WIND);
+    assert(weather_map_camera(portrait->window, &displayed) && displayed.longitude == camera.longitude &&
+           displayed.layer == WEATHER_TEMPERATURE_WIND);
+    assert(WritePrivateProfileStringW(L"monitors", L"wallpaper_scene", L"0", g.ini));
+    reload_saved_ini();
+    assert(!primary->weather_map_active && !portrait->weather_map_active &&
+           primary->runtime.lua && portrait->runtime.lua && g.running);
+    WCHAR map_cache[MAX_PATH];
+    assert(join_path(map_cache, ARRAYSIZE(map_cache), config, L"world-temperature.cache") && DeleteFileW(map_cache));
+    assert(join_path(map_cache, ARRAYSIZE(map_cache), config, L"world-wind.cache") && DeleteFileW(map_cache));
+    assert(join_path(map_cache, ARRAYSIZE(map_cache), config, L"world-wind-direction.cache") && DeleteFileW(map_cache));
+    assert(join_path(map_cache, ARRAYSIZE(map_cache), config, L"world-stations.cache") && DeleteFileW(map_cache));
 
     if (alchemy_available) {
         WCHAR wallpaper_id[12];

@@ -233,7 +233,7 @@ static BOOL write_monitor_settings(const WCHAR *path, const MonitorSettingsDraft
     for (size_t i = 0; written && i < count; i++) {
         const MonitorSettingsDraft *edit = &monitors[i];
         if (!edit->enabled_changed && !edit->symbol_size_changed && !edit->wallpaper_changed && !edit->scene_changed &&
-            !edit->reassign) continue;
+            !edit->weather_view_changed && !edit->reassign) continue;
         const MonitorProfile *existing = monitor_profile_find(&stored, edit->profile.identity);
         MonitorProfile profile = edit->profile;
         if (edit->reassign) {
@@ -261,6 +261,11 @@ static BOOL write_monitor_settings(const WCHAR *path, const MonitorSettingsDraft
         if (existing && !edit->symbol_size_changed) profile.symbol_size = existing->symbol_size;
         if (existing && !edit->wallpaper_changed) profile.wallpaper_scene = existing->wallpaper_scene;
         written = monitor_profile_write(path, &profile);
+        if (written && edit->weather_view_changed) {
+            WCHAR section[MONITOR_SECTION_LENGTH];
+            monitor_profile_section(profile.number, section, FALSE);
+            written = weather_camera_write(path, section, edit->weather_view);
+        }
         if (written && edit->scene_changed) {
             WCHAR section[MONITOR_SECTION_LENGTH];
             monitor_profile_section(profile.number, section, TRUE);
@@ -275,13 +280,14 @@ static BOOL write_monitor_settings(const WCHAR *path, const MonitorSettingsDraft
 }
 
 BOOL settings_save_draft(const WCHAR *ini, const SettingsDraft *draft, SettingsChoices choices) {
-    return settings_save_monitor_drafts(ini, draft, choices, NULL, 0, -1, -1);
+    return settings_save_monitor_drafts(ini, draft, choices, NULL, 0, -1, -1, NULL);
 }
 
 BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared, SettingsChoices choices,
                                   const MonitorSettingsDraft *monitors, size_t count, int shared_mode,
-                                  int shared_wallpaper) {
-    if (!settings_draft_changed(shared, choices) && !count && shared_mode < 0 && shared_wallpaper < 0) return TRUE;
+                                  int shared_wallpaper, const WeatherCamera *shared_weather_view) {
+    if (!settings_draft_changed(shared, choices) && !count && shared_mode < 0 &&
+        shared_wallpaper < 0 && !shared_weather_view) return TRUE;
     WCHAR directory[MAX_PATH], temporary[MAX_PATH];
     if (!settings_file_directory(ini, directory) || !GetTempFileNameW(directory, L"awi", 0, temporary))
         return FALSE;
@@ -293,6 +299,7 @@ BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared,
                                                          shared_mode ? L"1" : L"0", temporary))
         && (shared_wallpaper < 0 || write_ini_choice(temporary, L"monitors", L"wallpaper_scene",
                                                      shared_wallpaper, -1))
+        && (!shared_weather_view || weather_camera_write(temporary, L"monitors", *shared_weather_view))
         && (!count || write_monitor_settings(temporary, monitors, count));
     WritePrivateProfileStringW(NULL, NULL, NULL, temporary);
     if (written) written = MoveFileExW(temporary, ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);

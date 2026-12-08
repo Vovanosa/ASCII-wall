@@ -119,6 +119,14 @@ static const DiscoverEntry entries[] = {
         .poster = IDB_DISCOVER_WORLD,
         .wallpaper = TRUE,
     },
+    {
+        .name = L"World Weather",
+        .description = L"Explore near-surface temperatures and winds around the globe.",
+        .search_terms = L"world weather temperature wind forecast global globe map heat NOAA GFS",
+        .resource = ID_DISCOVER_WORLD_WEATHER,
+        .wallpaper = TRUE,
+        .poster = IDB_DISCOVER_WEATHER,
+    },
 };
 
 _Static_assert(ARRAYSIZE(entries) == DISCOVER_CATALOG_SIZE, "Discover search capacity must match the catalog");
@@ -144,6 +152,9 @@ BOOL discover_world_creating(const SceneRuntime *scene) {
 }
 
 size_t discover_count(void) { return ARRAYSIZE(entries); }
+BOOL discover_is_weather_map(size_t entry) {
+    return discover_wallpaper_id(entry) == ID_DISCOVER_WORLD_WEATHER;
+}
 const WCHAR *discover_name(size_t entry) { return entries[entry].name; }
 const WCHAR *discover_description(size_t entry) { return entries[entry].description; }
 const WCHAR *discover_search_terms(size_t entry) {

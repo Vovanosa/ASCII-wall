@@ -98,6 +98,21 @@ Windows Media Player Legacy feature. It reacts to your default Windows audio
 output. Hover over the yellow title for details about its high RAM use and
 Windows libraries. Its gallery preview uses a sample signal.
 
+World Weather displays global NOAA GFS temperatures and winds. Wind speed
+shows values in km/h. Temperature + wind shows temperature colors and city
+readings with moving wind strokes in Settings and on the wallpaper.
+Drag or use the arrow keys
+to pan, scroll or use the zoom buttons to look closer, and choose World view to
+reset. City labels use recent nearby airport measurements where available.
+A tilde (~) marks an estimate from the NOAA GFS model. At closer zoom,
+thinner lines mark regional boundaries. City names and coordinates are adapted
+from GeoNames (geonames.org), and coastlines and boundaries come from Natural
+Earth (naturalearthdata.com).
+Choose Set wallpaper to keep your current framing and layer on the selected display or
+all enabled displays in shared mode. The map uses the NOAA GFS forecast time
+closest to the current time and updates airport readings about every 30 minutes
+while in use. The last downloaded grids are available offline.
+
 Set wallpaper uses the saved sharing mode and the current display selected in
 Monitors. Choose Restore regular wallpaper in Discover to switch back immediately.
 Changes to an experience's options apply to every display using that experience.
