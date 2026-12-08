@@ -1,6 +1,6 @@
 # AsciiWall
 
-AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. Keep an animated ASCII campfire on your desktop, or open **Discover** to explore interactive scenes and a full-color music visualizer.
+AsciiWall is a free, open-source live wallpaper and screensaver for Windows x64. Put an interactive ASCII campfire behind your desktop icons, or open **Discover** to explore eight wallpapers, including a 3D puzzle, an aquarium, a procedural landscape, and a live weather map.
 
 <a href="https://get.microsoft.com/installer/download/9NH80RSL0XN7?referrer=appbadge">
   <img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Download AsciiWall from the Microsoft Store">
@@ -8,11 +8,11 @@ AsciiWall is a lightweight live wallpaper and screensaver for Windows x64. Keep 
 
 [**Download from GitHub Releases**](https://github.com/Vovanosa/ASCII-wall/releases/latest)
 
-The screenshots below show the **0.2.5** build from this repository. Check the download pages for the builds currently available.
+[![AsciiWall showcase with winter, summer, and autumn campfires, Tower of Hanoi rotating, an aquarium bubbling, ants foraging, Neon Grid pulses, and temperature and wind over Europe](docs/media/asciiwall-showcase-1080p.gif)](docs/media/asciiwall-showcase-1080p.gif)
 
 ## Discover
 
-Open **AsciiWall Settings** from the tray, select **Discover**, and open a card. On wallpaper cards, choose **Set wallpaper** to start the scene or **Restore regular wallpaper** to return to your usual AsciiWall scene. Desktop interaction uses the mouse while your icons remain clickable.
+Open **AsciiWall Settings** from the tray, select **Discover**, and open a card. **Set wallpaper** applies the scene immediately to all enabled displays in shared mode or to the selected display in individual mode. **Restore regular wallpaper** switches the target back to your usual scene. You can interact with the wallpaper while your desktop icons remain clickable.
 
 ![AsciiWall Settings showing Discover cards for Tower of Hanoi, Fractal Drawing, and ASCII Aquarium, with a second gallery page available](docs/media/discover-gallery.jpg)
 
@@ -43,13 +43,19 @@ A throwback to early Android live wallpapers. Pulses cycle through 17 colors, tr
 
 Run the original Alchemy effect from Windows Media Player Legacy as a full-color wallpaper that reacts to your default Windows audio output. Its yellow title shows a tooltip about higher RAM use and the required Windows libraries. If the card is unavailable, enable **Windows Media Player Legacy** in Windows Optional Features.
 
-The Discover preview uses a sample signal. The wallpaper analyzes audio in memory, and its renderer exits when you switch away from Windows Alchemy.
+The Discover preview uses a sample signal. The wallpaper analyzes audio locally in memory. Its renderer exits once no display is using Windows Alchemy.
+
+### Procedural World (beta)
+
+Fly over a generated landscape with rivers, forests, and changing regional climates. Rivers flow downhill, and migrating bends can leave oxbow lakes that become wetlands or dry out. About one simulated year passes each second.
+
+Choose **New world** to generate another landscape. Settings shows the generation status, and the current flyover keeps playing until the replacement is ready.
 
 ### World Weather
 
-Open **Discover → World Weather** and choose **Temperature**, **Wind speed**, or **Temperature + wind**. Wind speed shows wind values in km/h. Temperature + wind keeps temperature colors and city readings and adds moving strokes that show wind direction. The strokes animate in Settings and on the wallpaper. Drag or use the arrow keys to pan, and scroll or use the zoom buttons to move closer. **World view** resets the framing.
+Open **Discover → World Weather** and choose **Temperature**, **Wind speed**, or **Temperature + wind**. Wind speed shows values in km/h. Temperature + wind keeps the temperature colors and city readings and adds moving strokes that show wind direction, both in Settings and on the wallpaper. Drag or use the arrow keys to pan, and scroll or use the zoom buttons to zoom. **World view** resets the framing, and **Refresh** requests new data.
 
-Choose **Set wallpaper** to save the framing and layer for the display selected under **Monitors**, or for all enabled displays in shared mode. **Restore regular wallpaper** switches back. AsciiWall checks every 15 minutes for GFS fields valid closer to the current time. Views share the data for their selected layers and a station update about every 30 minutes.
+**Set wallpaper** saves the map center, zoom, and layer with the wallpaper assignment. Reopening World Weather restores the view saved for that display or the shared view. While the map is in use, AsciiWall checks every 15 minutes for GFS forecast fields closer to the current time and refreshes the shared station data about every 30 minutes.
 
 City labels use airport station readings within about 20 km and up to 90 minutes old. A tilde (\~) marks a model estimate from the global 1° grid. The map displays the model's UTC valid time and keeps the last downloaded grid available offline. Coastlines, country borders, and first-level regional boundaries come from Natural Earth. The bundled city names and coordinates are adapted from the GeoNames `cities5000` extract under Creative Commons Attribution. [NOAA GFS open data](https://registry.opendata.aws/noaa-gfs-bdp-pds/) · [NOAA airport observations](https://aviationweather.gov/data/api/#cache) · [Natural Earth regional boundaries](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-1-states-provinces/) · [GeoNames data and license](https://www.geonames.org/export/)
 
@@ -63,21 +69,19 @@ Open **AsciiWall Settings** from the tray or Start menu. Choose a look under **P
 
 ## Campfire, seasons, and presets
 
-![Animated winter campfire with snowfall and a tree shedding snow](docs/media/campfire-demo.gif)
-
-The campfire has four seasons and ten built-in presets. In **Scene → Season and Weather**, choose **Day**, **Sunset**, or **Night**. Add snow in winter or rain in the other seasons, then adjust the fire, sky, clouds, and precipitation in Settings.
+The campfire has four seasons and ten built-in presets. In **Scene → Season and Weather**, choose **Day**, **Sunset**, or **Night**. Add snow in winter or rain in the other seasons. Adjust the fire, trees, and precipitation, or use **Sky** to add a moon, drifting clouds, and shooting stars.
 
 | Winter | Spring | Summer | Autumn |
 | --- | --- | --- | --- |
 | [![Snowstorm preset](docs/media/scene-snowstorm.png)](docs/media/scene-snowstorm.png) | [![Spring Shower preset](docs/media/scene-spring-shower.png)](docs/media/scene-spring-shower.png) | [![Summer Day preset](docs/media/scene-summer-day.png)](docs/media/scene-summer-day.png) | [![Autumn Glow preset](docs/media/scene-autumn-glow.png)](docs/media/scene-autumn-glow.png) |
 
-Hold the mouse button on the winter desktop to gather snow. Click snowy trees or autumn trees to shake loose snow or leaves. Moving the pointer near the fire stirs it.
+Hold the left mouse button during snowfall to gather flakes, then release to let them fall. Click snowy winter trees or autumn trees to shake loose snow or leaves. Move the pointer near the fire to stir it or across the ground to leave trails.
 
-Press **Ctrl+F** to find settings. **Save preset** keeps a custom look in a shareable `.awpreset` file, and **Open file** previews what an imported preset changes.
+Press **Ctrl+F** to find settings and Discover wallpapers. Choose **Save preset** to export a custom look as a shareable `.awpreset` file, or **Open file** to preview an import. **Save** applies your Settings changes.
 
 ## Live Conditions
 
-Under **Scene → Live Conditions**, choose a city and decide whether the campfire should follow its weather, season, time of day, cloud cover, or wind. Conditions refresh about every 15 minutes. The screensaver can reuse cached conditions, and manual settings work offline.
+Under **Scene → Live Conditions**, enable **Use Live Conditions**, choose a city, and select which effects should follow it. You can follow weather, season, time of day, cloud cover, and wind independently. Conditions refresh about every 15 minutes. The screensaver can reuse cached conditions, and manual settings work offline.
 
 ![Live Conditions in Settings with Bucharest and five selectable effects](docs/media/settings-live-conditions.png)
 
@@ -85,15 +89,19 @@ Under **Scene → Live Conditions**, choose a city and decide whether the campfi
 
 ## Displays, startup, and screensaver
 
-- **Monitors** controls which displays show AsciiWall, whether displays share a scene, and how large the characters look on each display.
-- **System → Screen** controls wallpaper playback, plugged-in and battery frame rates, and Windows startup. Wallpaper animation pauses when another window covers the desktop work area.
-- **System → Screensaver** lets you preview the screensaver or set it for your Windows account. Windows handles the idle timeout and sign-in options.
+- **Monitors** controls which displays use AsciiWall, whether they share a scene, and their individual **Symbol size**. Use **Identify** to match the rows to your displays. AsciiWall remembers display settings across reconnects. **Reassign settings** moves a disconnected display’s profile to a connected display.
+- **System → Screen** controls wallpaper enablement, plugged-in and battery frame rates, and Windows startup. With one display, **Symbol size** appears here. Animation pauses when a window covers the display’s work area, when Windows locks, or when the display turns off.
+- **System → Screensaver** lets you preview the shared regular scene or set AsciiWall as your account’s screensaver. The full-screen saver uses the primary display. Windows handles the idle timeout and sign-in options.
 
-Settings are stored in `%APPDATA%\AsciiWall\settings.ini`. In the Store edition, select the version number in Settings to check for updates. **System → Screen** also controls automatic update checks.
+Settings are stored in `%APPDATA%\AsciiWall\settings.ini`. To load a custom Lua file as the regular wallpaper, set `scene` under `[engine]`. Relative paths resolve from AsciiWall’s executable directory. [Bundled campfire scene](dist/scenes/campfire.lua)
+
+## Microsoft Store updates
+
+Select the version number in Settings to check manually. **System → Screen → Check for and install updates automatically** is on by default and checks when Settings opens, at most once every 24 hours. If Microsoft Store allows silent installation, AsciiWall shows a short notice and can reopen Settings after restarting. Save or discard pending edits before checking again if an update is waiting.
 
 ## Build from source
 
-Build on Windows x64 from a [w64devkit](https://github.com/skeeto/w64devkit) shell.
+AsciiWall uses C, Win32, GDI, and bundled Lua 5.5.1. Build on Windows x64 from a [w64devkit](https://github.com/skeeto/w64devkit) shell.
 
 ```text
 make
