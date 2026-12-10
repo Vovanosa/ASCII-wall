@@ -2,6 +2,7 @@
 #define ASCIIWALL_DISCOVER_H
 
 #include "../host/scene_runtime.h"
+#include "resources.h"
 
 enum { DISCOVER_THUMB_WIDTH = 320, DISCOVER_THUMB_HEIGHT = 184, DISCOVER_MAX_OPTIONS = 8 };
 
@@ -9,6 +10,15 @@ typedef struct {
     size_t entry;
     int values[DISCOVER_MAX_OPTIONS];
 } DiscoverPreferences;
+
+typedef struct {
+    DiscoverPreferences saved, edited;
+    BOOL loaded;
+} DiscoverPreferenceDraft;
+
+typedef struct {
+    DiscoverPreferenceDraft entries[DISCOVER_CATALOG_SIZE];
+} DiscoverDrafts;
 
 typedef struct {
     const WCHAR *key, *label;
@@ -26,7 +36,8 @@ unsigned discover_wallpaper_id(size_t entry);
 size_t discover_wallpaper_entry(unsigned id);
 const DiscoverOption *discover_options(size_t entry, size_t *count);
 void discover_read_preferences(DiscoverPreferences *preferences, size_t entry, const WCHAR *settings_ini);
-BOOL discover_save_option(const WCHAR *settings_ini, size_t entry, size_t option, int value);
+BOOL discover_drafts_changed(const DiscoverDrafts *drafts);
+BOOL discover_write_drafts(const WCHAR *ini, const DiscoverDrafts *drafts);
 BOOL discover_read_value(void *context, const WCHAR *key, double *value);
 BOOL discover_load(SceneRuntime *scene, size_t entry, RenderTarget target);
 HBITMAP discover_thumbnail(size_t entry);

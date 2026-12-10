@@ -114,9 +114,11 @@ closest to the current time and updates airport readings about every 30 minutes
 while in use. The last downloaded grids are available offline.
 
 Set wallpaper uses the saved sharing mode and the current display selected in
-Monitors. Choose Restore regular wallpaper in Discover to switch back immediately.
-Changes to an experience's options apply to every display using that experience.
-Each experience saves its own options in %APPDATA%\AsciiWall\Discover.
+Monitors. Discover stays active while you edit regular scene settings or choose a
+preset. Save restores the regular wallpaper for the scene you edited. Use Restore
+regular wallpaper in Discover to switch back immediately.
+Save applies changes to an experience's tuning on every display using it, and
+Cancel discards edits that haven't been saved.
 
 SCREENSAVER
 System > Screensaver can select AsciiWall for this Windows account or start it now.

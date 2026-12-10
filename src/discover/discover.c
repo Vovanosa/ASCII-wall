@@ -4,10 +4,12 @@
 #include "../host/scene_runtime.h"
 #include "../host/windows_paths.h"
 #include "../settings/settings_data.h"
+#include <limits.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef struct {
-    const WCHAR *name, *description, *preferences;
+    const WCHAR *name, *description, *settings_key;
     const WCHAR *search_terms;
     int resource, poster, first_variant;
     BOOL wallpaper;
@@ -52,7 +54,7 @@ static const DiscoverEntry entries[] = {
     {
         .name = L"Tower of Hanoi",
         .description = L"Left-drag anywhere on the desktop to orbit and tilt. Scroll to turn sideways.",
-        .preferences = L"hanoi.ini",
+        .settings_key = L"hanoi",
         .resource = IDR_DISCOVER_HANOI,
         .wallpaper = TRUE,
         .poster = IDB_DISCOVER_HANOI,
@@ -63,7 +65,7 @@ static const DiscoverEntry entries[] = {
         .name = L"Fractal Drawing",
         .description = L"Watch ten fractals appear dot by dot. Pick a pattern or cycle through them all.",
         .search_terms = L"triangle fern carpet dragon snowflake tree Vicsek Hexaflake L\u00e9vy Levy C Curve Cantor Dust",
-        .preferences = L"fractals.ini",
+        .settings_key = L"fractals",
         .resource = IDR_DISCOVER_FRACTALS,
         .wallpaper = TRUE,
         .poster = IDB_DISCOVER_FRACTALS,
@@ -75,7 +77,7 @@ static const DiscoverEntry entries[] = {
         .name = L"ASCII Aquarium",
         .description = L"Watch fish drift through a planted tank. Click or drag on the desktop to feed them.",
         .search_terms = L"fish freshwater feeding food density planted tank",
-        .preferences = L"aquarium.ini",
+        .settings_key = L"aquarium",
         .resource = IDR_DISCOVER_AQUARIUM,
         .wallpaper = TRUE,
         .poster = IDB_DISCOVER_AQUARIUM,
@@ -86,7 +88,7 @@ static const DiscoverEntry entries[] = {
         .name = L"Ant Trails",
         .description = L"Two rival colonies steal crumbs and carry leaves in pairs. Left-click or drag to add food.",
         .search_terms = L"ants colony food crumbs pheromone forest",
-        .preferences = L"ants.ini",
+        .settings_key = L"ants",
         .resource = IDR_DISCOVER_ANTS,
         .wallpaper = TRUE,
         .poster = IDB_DISCOVER_ANTS,
@@ -96,7 +98,6 @@ static const DiscoverEntry entries[] = {
     {
         .name = L"Neon Grid",
         .description = L"A throwback to early Android live wallpapers. Click or drag to launch pulses.",
-        .preferences = L"neon-grid.ini",
         .search_terms = L"neon grid android nexus retro glow trails lights",
         .resource = IDR_DISCOVER_NEON_GRID,
         .wallpaper = TRUE,
@@ -114,7 +115,6 @@ static const DiscoverEntry entries[] = {
         .name = L"Procedural World",
         .description = L"Fly slowly along a changing river. About a year passes each second as bends migrate and old channels become lakes or dry out.",
         .search_terms = L"terrain temperature hydrology rivers lakes landscape simulation",
-        .preferences = L"world.ini",
         .resource = IDR_DISCOVER_WORLD,
         .poster = IDB_DISCOVER_WORLD,
         .wallpaper = TRUE,
@@ -237,12 +237,16 @@ BOOL discover_read_value(void *context, const WCHAR *key, double *value) {
     return FALSE;
 }
 
-static BOOL preferences_path(const WCHAR *settings_ini, const DiscoverEntry *entry,
-                             WCHAR directory[MAX_PATH], WCHAR ini[MAX_PATH]) {
-    WCHAR config[MAX_PATH];
+static BOOL legacy_preferences_path(const WCHAR *settings_ini, const DiscoverEntry *entry, WCHAR ini[MAX_PATH]) {
+    WCHAR config[MAX_PATH], directory[MAX_PATH], file[48];
+    swprintf(file, ARRAYSIZE(file), L"%ls.ini", entry->settings_key);
     return settings_file_directory(settings_ini, config) &&
         join_path(directory, MAX_PATH, config, L"Discover") &&
-        join_path(ini, MAX_PATH, directory, entry->preferences);
+        join_path(ini, MAX_PATH, directory, file);
+}
+
+static BOOL valid_option_value(const DiscoverOption *option, int value) {
+    return value >= option->min && value <= option->max && (value - option->min) % option->step == 0;
 }
 
 void discover_read_preferences(DiscoverPreferences *preferences, size_t index, const WCHAR *settings_ini) {
@@ -250,26 +254,45 @@ void discover_read_preferences(DiscoverPreferences *preferences, size_t index, c
     if (index >= discover_count()) return;
     const DiscoverEntry *entry = &entries[index];
     if (!entry->option_count) return;
-    WCHAR directory[MAX_PATH], ini[MAX_PATH];
-    BOOL readable = preferences_path(settings_ini, entry, directory, ini);
+    WCHAR section[48], legacy_ini[MAX_PATH];
+    swprintf(section, ARRAYSIZE(section), L"discover.%ls", entry->settings_key);
+    BOOL has_legacy_path = legacy_preferences_path(settings_ini, entry, legacy_ini);
     for (size_t i = 0; i < entry->option_count && i < ARRAYSIZE(preferences->values); i++) {
         const DiscoverOption *option = &entry->options[i];
-        int value = readable ? (int)GetPrivateProfileIntW(L"options", option->key, option->default_value, ini)
-            : option->default_value;
-        preferences->values[i] = value >= option->min && value <= option->max &&
-            (value - option->min) % option->step == 0 ? value : option->default_value;
+        int value = (int)GetPrivateProfileIntW(section, option->key, INT_MIN, settings_ini);
+        if (value == INT_MIN && has_legacy_path)
+            value = (int)GetPrivateProfileIntW(L"options", option->key, option->default_value, legacy_ini);
+        preferences->values[i] = valid_option_value(option, value) ? value : option->default_value;
     }
 }
 
-BOOL discover_save_option(const WCHAR *settings_ini, size_t index, size_t option_index, int value) {
-    size_t count;
-    const DiscoverOption *options = discover_options(index, &count);
-    if (!options || option_index >= count) return FALSE;
-    const DiscoverOption *option = &options[option_index];
-    if (value < option->min || value > option->max || (value - option->min) % option->step) return FALSE;
-    WCHAR directory[MAX_PATH], ini[MAX_PATH], text[16];
-    if (!preferences_path(settings_ini, &entries[index], directory, ini) ||
-        (!CreateDirectoryW(directory, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)) return FALSE;
-    swprintf(text, ARRAYSIZE(text), L"%d", value);
-    return WritePrivateProfileStringW(L"options", option->key, text, ini);
+static BOOL preferences_changed(const DiscoverPreferenceDraft *draft) {
+    return draft->loaded && memcmp(draft->edited.values, draft->saved.values, sizeof draft->edited.values) != 0;
+}
+
+BOOL discover_drafts_changed(const DiscoverDrafts *drafts) {
+    if (!drafts) return FALSE;
+    for (size_t entry = 0; entry < discover_count(); entry++)
+        if (preferences_changed(&drafts->entries[entry])) return TRUE;
+    return FALSE;
+}
+
+BOOL discover_write_drafts(const WCHAR *ini, const DiscoverDrafts *drafts) {
+    if (!drafts) return TRUE;
+    for (size_t entry = 0; entry < discover_count(); entry++) {
+        const DiscoverPreferenceDraft *draft = &drafts->entries[entry];
+        if (!preferences_changed(draft) || !entries[entry].option_count) continue;
+        WCHAR section[48];
+        swprintf(section, ARRAYSIZE(section), L"discover.%ls", entries[entry].settings_key);
+        for (size_t i = 0; i < entries[entry].option_count; i++) {
+            int value = draft->edited.values[i];
+            if (value == draft->saved.values[i]) continue;
+            const DiscoverOption *option = &entries[entry].options[i];
+            if (!valid_option_value(option, value)) return FALSE;
+            WCHAR text[16];
+            swprintf(text, ARRAYSIZE(text), L"%d", value);
+            if (!WritePrivateProfileStringW(section, option->key, text, ini)) return FALSE;
+        }
+    }
+    return TRUE;
 }

@@ -236,6 +236,48 @@ static void check_accessible_name(HWND control, const WCHAR *expected) {
     IAccessible_Release(accessible);
 }
 
+static void check_version_focus_frame(void) {
+    RECT bounds;
+    assert(GetClientRect(s_store_version, &bounds));
+    HDC screen = GetDC(s_window);
+    HDC normal = CreateCompatibleDC(screen), focused = CreateCompatibleDC(screen);
+    HBITMAP normal_image = CreateCompatibleBitmap(screen, bounds.right, bounds.bottom);
+    HBITMAP focused_image = CreateCompatibleBitmap(screen, bounds.right, bounds.bottom);
+    assert(screen && normal && focused && normal_image && focused_image);
+    HGDIOBJ normal_original = SelectObject(normal, normal_image);
+    HGDIOBJ focused_original = SelectObject(focused, focused_image);
+    DRAWITEMSTRUCT item = { .CtlType = ODT_BUTTON, .CtlID = ID_STORE_CHECK, .hDC = normal, .rcItem = bounds };
+    assert(draw_button(&item));
+    item.hDC = focused;
+    item.itemState = ODS_FOCUS;
+    assert(draw_button(&item));
+
+    COLORREF background = GetPixel(normal, 0, 0);
+    int text_left = bounds.right, text_right = -1, frame_left = bounds.right, frame_right = -1;
+    for (int y = 0; y < bounds.bottom; y++) {
+        for (int x = 0; x < bounds.right; x++) {
+            COLORREF plain = GetPixel(normal, x, y);
+            if (plain != background) {
+                text_left = min(text_left, x);
+                text_right = max(text_right, x);
+            }
+            if (plain != GetPixel(focused, x, y)) {
+                frame_left = min(frame_left, x);
+                frame_right = max(frame_right, x);
+            }
+        }
+    }
+    assert(frame_left < text_left && text_left <= text_right && text_right < frame_right);
+    assert(abs((text_left - frame_left) - (frame_right - text_right)) <= px(3));
+    SelectObject(focused, focused_original);
+    SelectObject(normal, normal_original);
+    DeleteObject(focused_image);
+    DeleteObject(normal_image);
+    DeleteDC(focused);
+    DeleteDC(normal);
+    ReleaseDC(s_window, screen);
+}
+
 int wmain(int argc, WCHAR **argv) {
     int alchemy_worker = legacy_visualizer_worker(argc, argv);
     if (alchemy_worker >= 0) return alchemy_worker;
@@ -260,6 +302,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetNextDlgTabItem(s_window, s_store_version, FALSE) == s_nav[0]);
     check_accessible_name(s_search_edit, L"Search settings");
     check_accessible_name(s_store_version, L"vdev. Check for updates");
+    check_version_focus_frame();
     WCHAR tooltip[80];
     TOOLINFOW tool = { .cbSize = sizeof tool, .hwnd = s_window, .uId = (UINT_PTR)s_store_version, .lpszText = tooltip };
     assert(s_store_tooltip);
@@ -902,7 +945,7 @@ int wmain(int argc, WCHAR **argv) {
     SettingsDraft shared;
     SettingsChoices choices = settings_read_draft(ini, &shared);
     settings_remember_draft(&shared, choices);
-    assert(settings_save_monitor_drafts(ini, &shared, choices, &new_display, 1, -1, -1, NULL));
+    assert(settings_save_monitor_drafts(ini, &shared, choices, &new_display, 1, -1, -1, NULL, NULL));
     assert(monitor_profiles_read(ini, &monitors));
     assert(!monitor_profile_find(&monitors, L"fixture:left"));
     const MonitorProfile *replacement = monitor_profile_find(&monitors, L"fixture:replacement");
@@ -919,6 +962,13 @@ int wmain(int argc, WCHAR **argv) {
     set_control_value(power_fps, previous_fps == 13 ? 14 : 13);
     update_draft_status(NULL);
     assert(IsWindowEnabled(s_save));
+    WCHAR discover_dir[MAX_PATH], hanoi_ini[MAX_PATH], fractals_ini[MAX_PATH];
+    assert(swprintf(discover_dir, ARRAYSIZE(discover_dir), L"%ls\\Discover", directory) > 0);
+    assert(CreateDirectoryW(discover_dir, NULL));
+    assert(swprintf(hanoi_ini, ARRAYSIZE(hanoi_ini), L"%ls\\hanoi.ini", discover_dir) > 0);
+    assert(WritePrivateProfileStringW(L"options", L"speed", L"125", hanoi_ini));
+    assert(swprintf(fractals_ini, ARRAYSIZE(fractals_ini), L"%ls\\fractals.ini", discover_dir) > 0);
+    assert(WritePrivateProfileStringW(L"options", L"speed", L"500", fractals_ini));
     SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
     assert(s_current_page == PAGE_DISCOVER && IsWindowVisible(s_discover.cards[0]));
     assert(!IsWindowVisible(s_discover.wallpaper) && IsWindowEnabled(s_discover.next));
@@ -940,54 +990,83 @@ int wmain(int argc, WCHAR **argv) {
     assert(SendMessageW(rings, TBM_GETPOS, 0, 0) == 2);
     assert(SendMessageW(rings, TBM_GETRANGEMIN, 0, 0) == 0);
     assert(SendMessageW(rings, TBM_GETRANGEMAX, 0, 0) == 7);
-    assert(SendMessageW(speed, TBM_GETPOS, 0, 0) == 2);
+    assert(SendMessageW(speed, TBM_GETPOS, 0, 0) == 3);
     assert(SendMessageW(speed, TBM_GETRANGEMIN, 0, 0) == 0);
     assert(SendMessageW(speed, TBM_GETRANGEMAX, 0, 0) == 18);
     assert(SendMessageW(speed, TBM_GETLINESIZE, 0, 0) == 1);
     assert(SendMessageW(speed, TBM_GETPAGESIZE, 0, 0) == 1);
     WCHAR percent[16];
     GetWindowTextW(s_discover.values[1], percent, ARRAYSIZE(percent));
-    assert(!wcscmp(percent, L"100%"));
+    assert(!wcscmp(percent, L"125%"));
+    int reload_before_speed = reloads;
     SendMessageW(rings, TBM_SETPOS, TRUE, 7);
     SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)rings);
-    WCHAR discover_dir[MAX_PATH], hanoi_ini[MAX_PATH];
-    assert(swprintf(discover_dir, ARRAYSIZE(discover_dir), L"%ls\\Discover", directory) > 0);
-    assert(swprintf(hanoi_ini, ARRAYSIZE(hanoi_ini), L"%ls\\hanoi.ini", discover_dir) > 0);
-    assert(GetPrivateProfileIntW(L"options", L"rings", 0, hanoi_ini) == 10);
+    assert(GetPrivateProfileIntW(L"discover.hanoi", L"rings", 5, ini) == 5);
     SetFocus(speed);
     SendMessageW(speed, WM_KEYDOWN, VK_RIGHT, 0);
     SendMessageW(speed, WM_KEYUP, VK_RIGHT, 0);
-    assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 125);
+    assert(s_discover.drafts.entries[0].edited.values[1] == 150);
     SendMessageW(speed, WM_KEYDOWN, VK_HOME, 0);
     SendMessageW(speed, WM_KEYUP, VK_HOME, 0);
-    assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 50);
+    assert(s_discover.drafts.entries[0].edited.values[1] == 50);
     SendMessageW(speed, TBM_SETPOS, TRUE, 18);
     SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_THUMBTRACK, 0), (LPARAM)speed);
     GetWindowTextW(s_discover.values[1], percent, ARRAYSIZE(percent));
     assert(!wcscmp(percent, L"500%"));
-    assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 50);
-    int reload_before_speed = reloads;
+    assert(s_discover.drafts.entries[0].edited.values[1] == 50);
     SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)speed);
-    assert(reloads == reload_before_speed + 1);
-    assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 500);
-    assert(GetPrivateProfileIntW(L"options", L"rings", 0, ini) == 0);
+    assert(reloads == reload_before_speed && IsWindowEnabled(s_save));
+    assert(GetPrivateProfileIntW(L"discover.hanoi", L"speed", 0, ini) == 0);
 
     int previous_reloads = reloads;
     SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
     assert(s_current_page == PAGE_DISCOVER && reloads == previous_reloads + 1);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(0));
+    assert(GetPrivateProfileIntW(L"discover.hanoi", L"speed", 0, ini) == 0);
     assert(GetPrivateProfileIntW(L"engine", L"fps", 15, ini) == previous_fps && IsWindowEnabled(s_save));
     assert(IsWindowVisible(s_discover.restore) && !FindWindowW(L"AsciiWall.Discover", NULL));
+    SendMessageW(s_nav[CATEGORY_GENERAL], BM_CLICK, 0, 0);
+    SendMessageW(s_nav[CATEGORY_SCENE], BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_LOOK && reloads == previous_reloads + 1);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == IDR_DISCOVER_HANOI);
+    assert(!IsWindowVisible(s_discover.restore) && !IsWindowVisible(s_discover.cards[0]));
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(reloads == previous_reloads + 2 && !IsWindowEnabled(s_save));
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == IDR_DISCOVER_HANOI);
+    assert(GetPrivateProfileIntW(L"engine", L"fps", 15, ini) == (previous_fps == 13 ? 14 : 13));
+    assert(GetPrivateProfileIntW(L"discover.hanoi", L"speed", 0, ini) == 500);
+    assert(GetPrivateProfileIntW(L"discover.hanoi", L"rings", 0, ini) == 10);
+    assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 125);
+    SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
+    SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
+    SendMessageW(rings, TBM_SETPOS, TRUE, 6);
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)rings);
+    SendMessageW(s_nav[CATEGORY_PRESETS], BM_CLICK, 0, 0);
+    SendMessageW(s_preset_buttons[PRESET_SPRING_SHOWER], BM_CLICK, 0, 0);
+    assert(reloads == previous_reloads + 2 && IsWindowEnabled(s_save));
+    assert(draft(L"season") == SEASON_SPRING && GetPrivateProfileIntW(L"scene", L"season", 0, ini) == SEASON_WINTER);
     SendMessageW(s_cancel, BM_CLICK, 0, 0);
-    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(0));
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == IDR_DISCOVER_HANOI);
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    assert(s_current_page == PAGE_PRESETS && draft(L"season") == SEASON_WINTER);
+    SendMessageW(s_preset_buttons[PRESET_SPRING_SHOWER], BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == IDR_DISCOVER_HANOI);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(reloads == previous_reloads + 3 && !IsWindowEnabled(s_save));
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 1, ini) == 0);
+    assert(GetPrivateProfileIntW(L"scene", L"season", 0, ini) == SEASON_SPRING);
     show_page(PAGE_DISCOVER);
     SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
     assert(SendMessageW(s_discover.sliders[0], TBM_GETPOS, 0, 0) == 7);
     assert(SendMessageW(s_discover.sliders[1], TBM_GETPOS, 0, 0) == 18);
-    SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
-    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == 0);
     assert(!IsWindowVisible(s_discover.restore));
+    SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
+    SendMessageW(s_nav[CATEGORY_PRESETS], BM_CLICK, 0, 0);
+    SendMessageW(s_preset_buttons[PRESET_SPRING_SHOWER], BM_CLICK, 0, 0);
+    assert(!settings_scene_draft_changed(&s_monitors.shared, s_monitors.shared_choices));
+    assert(IsWindowEnabled(s_save) && GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == IDR_DISCOVER_HANOI);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 1, ini) == 0);
 
     SetWindowTextW(s_search_edit, L"discover fern");
     assert(s_current_category == CATEGORY_SEARCH && s_search_match_count == 1);
@@ -1003,7 +1082,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(SendMessageW(fractal, CB_GETCURSEL, 0, 0) == 0);
     assert(SendMessageW(fractal_speed, TBM_GETPOS, 0, 0) == 99);
     assert(SendMessageW(fractal_speed, TBM_GETRANGEMAX, 0, 0) == 199);
-    WCHAR fractal_name[32], fractals_ini[MAX_PATH];
+    WCHAR fractal_name[32];
     assert(SendMessageW(fractal, CB_GETLBTEXT, 0, (LPARAM)fractal_name) > 0 && !wcscmp(fractal_name, L"All"));
     assert(SendMessageW(fractal, CB_GETLBTEXT, 2, (LPARAM)fractal_name) > 0 && !wcscmp(fractal_name, L"Barnsley Fern"));
     const WCHAR *additional_patterns[] = {
@@ -1015,8 +1094,7 @@ int wmain(int argc, WCHAR **argv) {
     }
     SendMessageW(fractal, CB_SETCURSEL, 2, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
-    assert(swprintf(fractals_ini, ARRAYSIZE(fractals_ini), L"%ls\\fractals.ini", discover_dir) > 0);
-    assert(GetPrivateProfileIntW(L"options", L"fractal", 0, fractals_ini) == 2);
+    assert(GetPrivateProfileIntW(L"discover.fractals", L"fractal", 0, ini) == 0);
     assert(s_discover.variant && GetObjectW(s_discover.variant, sizeof preview, &preview) == sizeof preview);
     for (int pattern = 1; pattern <= 10; pattern++) {
         DiscoverPreferences preferences = { .entry = 1, .values = {pattern, 100} };
@@ -1028,17 +1106,16 @@ int wmain(int argc, WCHAR **argv) {
     SetFocus(fractal_speed);
     SendMessageW(fractal_speed, WM_KEYDOWN, VK_HOME, 0);
     SendMessageW(fractal_speed, WM_KEYUP, VK_HOME, 0);
-    assert(GetPrivateProfileIntW(L"options", L"speed", 0, fractals_ini) == 1);
+    assert(s_discover.drafts.entries[1].edited.values[1] == 1);
     SendMessageW(fractal_speed, WM_KEYDOWN, VK_RIGHT, 0);
     SendMessageW(fractal_speed, WM_KEYUP, VK_RIGHT, 0);
-    assert(GetPrivateProfileIntW(L"options", L"speed", 0, fractals_ini) == 2);
+    assert(s_discover.drafts.entries[1].edited.values[1] == 2);
     SendMessageW(fractal_speed, WM_KEYDOWN, VK_END, 0);
     SendMessageW(fractal_speed, WM_KEYUP, VK_END, 0);
-    assert(GetPrivateProfileIntW(L"options", L"speed", 0, fractals_ini) == 200);
+    assert(s_discover.drafts.entries[1].edited.values[1] == 200);
     SendMessageW(fractal_speed, TBM_SETPOS, TRUE, 124);
     SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)fractal_speed);
-    assert(GetPrivateProfileIntW(L"options", L"speed", 0, fractals_ini) == 125);
-    assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 500);
+    assert(GetPrivateProfileIntW(L"discover.fractals", L"speed", 0, ini) == 0);
     SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(1));
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
@@ -1048,18 +1125,26 @@ int wmain(int argc, WCHAR **argv) {
     assert(SendMessageW(fractal_speed, TBM_GETPOS, 0, 0) == 124);
     SendMessageW(fractal, CB_SETCURSEL, 10, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
-    assert(GetPrivateProfileIntW(L"options", L"fractal", 0, fractals_ini) == 10 && s_discover.variant);
+    assert(s_discover.drafts.entries[1].edited.values[0] == 10 && s_discover.variant);
     SendMessageW(fractal, CB_SETCURSEL, 0, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
-    assert(GetPrivateProfileIntW(L"options", L"fractal", -1, fractals_ini) == 0 && !s_discover.variant);
-    SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
-    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == 0);
-    assert(WritePrivateProfileStringW(L"options", L"speed", L"500", fractals_ini));
-    DiscoverPreferences old_fractal_preferences;
-    discover_read_preferences(&old_fractal_preferences, 1, ini);
-    assert(old_fractal_preferences.values[0] == 0 && old_fractal_preferences.values[1] == 100);
+    assert(s_discover.drafts.entries[1].edited.values[0] == 0 && !s_discover.variant);
+    SetWindowTextW(s_search_edit, L"fire width");
+    assert(s_search_match_count == 1);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(1));
+    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_FIRE && GetFocus() == s_controls[setting_index(L"fire_width")].value_hwnd);
+    SetWindowTextW(GetFocus(), L"1.5");
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(1));
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 1, ini) == 0);
+    GetPrivateProfileStringW(L"scene", L"fire_width", L"", raw, ARRAYSIZE(raw), ini);
+    assert(!wcscmp(raw, L"1.50"));
+    DiscoverPreferences fractal_preferences;
+    discover_read_preferences(&fractal_preferences, 1, ini);
+    assert(fractal_preferences.values[0] == 0 && fractal_preferences.values[1] == 125);
 
-    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+    SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
     check_accessible_name(s_discover.cards[2], L"ASCII Aquarium");
     SendMessageW(s_discover.cards[2], BM_CLICK, 0, 0);
     assert(s_discover.detail && s_discover.entry == 2);
@@ -1068,9 +1153,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(SendMessageW(population, TBM_GETPOS, 0, 0) == 4);
     SendMessageW(population, TBM_SETPOS, TRUE, 7);
     SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)population);
-    WCHAR aquarium_ini[MAX_PATH], ants_ini[MAX_PATH];
-    assert(swprintf(aquarium_ini, ARRAYSIZE(aquarium_ini), L"%ls\\aquarium.ini", discover_dir) > 0);
-    assert(GetPrivateProfileIntW(L"options", L"fish", 0, aquarium_ini) == 36);
+    assert(GetPrivateProfileIntW(L"discover.aquarium", L"fish", 0, ini) == 0);
     assert(GetObjectW(cached_discover_thumbnail(2), sizeof preview, &preview) == sizeof preview);
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     SendMessageW(s_discover.next, BM_CLICK, 0, 0);
@@ -1084,8 +1167,10 @@ int wmain(int argc, WCHAR **argv) {
     assert(SendMessageW(population, TBM_GETPOS, 0, 0) == 2);
     SendMessageW(population, TBM_SETPOS, TRUE, 8);
     SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)population);
-    assert(swprintf(ants_ini, ARRAYSIZE(ants_ini), L"%ls\\ants.ini", discover_dir) > 0);
-    assert(GetPrivateProfileIntW(L"options", L"colony", 0, ants_ini) == 88);
+    assert(GetPrivateProfileIntW(L"discover.ants", L"colony", 0, ini) == 0);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"discover.aquarium", L"fish", 0, ini) == 36);
+    assert(GetPrivateProfileIntW(L"discover.ants", L"colony", 0, ini) == 88);
     SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(3));
     SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
@@ -1172,7 +1257,8 @@ int wmain(int argc, WCHAR **argv) {
     MSG recreate = { .hwnd = s_discover.new_world, .message = WM_KEYDOWN, .wParam = VK_RETURN };
     assert(settings_ui_translate(&recreate));
     double generation;
-    assert(discover_read_value(&s_discover.preferences, L"world_generation", &generation) && generation > 0);
+    DiscoverPreferences world_preferences = { .entry = s_discover.entry };
+    assert(discover_read_value(&world_preferences, L"world_generation", &generation) && generation > 0);
     assert(cached_discover_thumbnail(6) == old_world);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == 0);
     s_discover_actions.world_creating = fixture_world_creating;
@@ -1308,6 +1394,11 @@ int wmain(int argc, WCHAR **argv) {
     show_page(PAGE_MONITORS);
     SendMessageW(s_monitors.share_button, BM_CLICK, 0, 0);
     SendMessageW(s_save, BM_CLICK, 0, 0);
+    SendMessageW(s_monitors.current[2], BM_CLICK, 0, 0);
+    SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
+    SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
+    SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
+    SendMessageW(s_nav[CATEGORY_MONITORS], BM_CLICK, 0, 0);
     SendMessageW(s_monitors.current[1], BM_CLICK, 0, 0);
     show_page(PAGE_DISCOVER);
     open_discover_entry(7);
@@ -1336,7 +1427,19 @@ int wmain(int argc, WCHAR **argv) {
     assert(weather_map_camera(s_discover.weather_map, &picked));
     assert(picked.zoom == updated_weather.zoom && picked.longitude == updated_weather.longitude &&
            picked.latitude == updated_weather.latitude && picked.layer == updated_weather.layer);
-    SendMessageW(s_discover.weather_restore, BM_CLICK, 0, 0);
+    SendMessageW(s_nav[CATEGORY_INTERACTION], BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_INTERACTION && !IsWindowVisible(s_discover.weather_map));
+    SendMessageW(s_ground_trace_permanent, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(left_section, L"wallpaper_scene", 0, ini) == ID_DISCOVER_WORLD_WEATHER);
+    SendMessageW(s_nav[CATEGORY_MONITORS], BM_CLICK, 0, 0);
+    SendMessageW(s_monitors.current[2], BM_CLICK, 0, 0);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(monitor_profiles_read(ini, &monitors) && !monitors.shared);
+    left = monitor_profile_find(&monitors, L"fixture:left");
+    const MonitorProfile *portrait = monitor_profile_find(&monitors, L"fixture:portrait");
+    assert(left && !left->wallpaper_scene && portrait && portrait->wallpaper_scene == IDR_DISCOVER_HANOI);
+    monitor_profiles_free(&monitors);
+    SendMessageW(s_monitors.current[1], BM_CLICK, 0, 0);
     assert(DeleteFileW(map_cache));
     const WCHAR *wind_caches[] = { L"world-wind.cache", L"world-wind-direction.cache" };
     for (size_t i = 0; i < ARRAYSIZE(wind_caches); i++) {
@@ -1357,6 +1460,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(laptop && !laptop->wallpaper_scene);
     monitor_profiles_free(&monitors);
     show_page(PAGE_MONITORS);
+    set_control_value(setting_index(L"fire_width"), 2);
     set_wallpaper_draft(ID_DISCOVER_LEGACY_ALCHEMY);
     test_alchemy_success = FALSE;
     SendMessageW(s_save, BM_CLICK, 0, 0);
@@ -1395,8 +1499,7 @@ int wmain(int argc, WCHAR **argv) {
     settings_ui_close();
     test_discover_count = 0;
     test_display_count = 0;
-    assert(DeleteFileW(hanoi_ini) && DeleteFileW(fractals_ini));
-    assert(DeleteFileW(aquarium_ini) && DeleteFileW(ants_ini) && RemoveDirectoryW(discover_dir));
+    assert(DeleteFileW(hanoi_ini) && DeleteFileW(fractals_ini) && RemoveDirectoryW(discover_dir));
     WCHAR weather_cache[MAX_PATH];
     assert(swprintf(weather_cache, ARRAYSIZE(weather_cache), L"%ls\\weather.cache", directory) > 0);
     assert(DeleteFileW(weather_cache));

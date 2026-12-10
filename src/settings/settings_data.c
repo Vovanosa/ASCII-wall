@@ -137,15 +137,27 @@ static BOOL value_changed(const SettingDefinition *definition, const SettingValu
     return wcstod(text, NULL) != value->saved_raw;
 }
 
-BOOL settings_draft_changed(const SettingsDraft *draft, SettingsChoices choices) {
+static BOOL draft_changed(const SettingsDraft *draft, SettingsChoices choices, BOOL scene_only) {
     const SettingsChoices *saved = &draft->saved_choices;
     if (!live_weather_same(&draft->live, &draft->saved_live)) return TRUE;
-    if (choices.size != saved->size || choices.wallpaper != saved->wallpaper || choices.mouse != saved->mouse
-        || choices.permanent_trails != saved->permanent_trails || choices.lights != saved->lights
-        || choices.automatic_updates != saved->automatic_updates) return TRUE;
-    for (int i = 0; i < SETTING_COUNT; i++)
-        if (value_changed(&settings_definitions[i], &draft->values[i])) return TRUE;
+    if (choices.size != saved->size || choices.permanent_trails != saved->permanent_trails ||
+        choices.lights != saved->lights) return TRUE;
+    if (!scene_only && (choices.wallpaper != saved->wallpaper || choices.automatic_updates != saved->automatic_updates ||
+        choices.mouse != saved->mouse)) return TRUE;
+    for (int i = 0; i < SETTING_COUNT; i++) {
+        const SettingDefinition *definition = &settings_definitions[i];
+        if ((!scene_only || scene_section(definition->section)) && value_changed(definition, &draft->values[i]))
+            return TRUE;
+    }
     return FALSE;
+}
+
+BOOL settings_draft_changed(const SettingsDraft *draft, SettingsChoices choices) {
+    return draft_changed(draft, choices, FALSE);
+}
+
+BOOL settings_scene_draft_changed(const SettingsDraft *draft, SettingsChoices choices) {
+    return draft_changed(draft, choices, TRUE);
 }
 
 BOOL settings_file_directory(const WCHAR *file, WCHAR *directory) {
@@ -280,14 +292,15 @@ static BOOL write_monitor_settings(const WCHAR *path, const MonitorSettingsDraft
 }
 
 BOOL settings_save_draft(const WCHAR *ini, const SettingsDraft *draft, SettingsChoices choices) {
-    return settings_save_monitor_drafts(ini, draft, choices, NULL, 0, -1, -1, NULL);
+    return settings_save_monitor_drafts(ini, draft, choices, NULL, 0, -1, -1, NULL, NULL);
 }
 
 BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared, SettingsChoices choices,
                                   const MonitorSettingsDraft *monitors, size_t count, int shared_mode,
-                                  int shared_wallpaper, const WeatherCamera *shared_weather_view) {
+                                  int shared_wallpaper, const WeatherCamera *shared_weather_view,
+                                  const DiscoverDrafts *discover) {
     if (!settings_draft_changed(shared, choices) && !count && shared_mode < 0 &&
-        shared_wallpaper < 0 && !shared_weather_view) return TRUE;
+        shared_wallpaper < 0 && !shared_weather_view && !discover_drafts_changed(discover)) return TRUE;
     WCHAR directory[MAX_PATH], temporary[MAX_PATH];
     if (!settings_file_directory(ini, directory) || !GetTempFileNameW(directory, L"awi", 0, temporary))
         return FALSE;
@@ -300,7 +313,8 @@ BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared,
         && (shared_wallpaper < 0 || write_ini_choice(temporary, L"monitors", L"wallpaper_scene",
                                                      shared_wallpaper, -1))
         && (!shared_weather_view || weather_camera_write(temporary, L"monitors", *shared_weather_view))
-        && (!count || write_monitor_settings(temporary, monitors, count));
+        && (!count || write_monitor_settings(temporary, monitors, count))
+        && discover_write_drafts(temporary, discover);
     WritePrivateProfileStringW(NULL, NULL, NULL, temporary);
     if (written) written = MoveFileExW(temporary, ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     if (!written) DeleteFileW(temporary);

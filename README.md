@@ -12,7 +12,9 @@ AsciiWall is a free, open-source live wallpaper and screensaver for Windows x64.
 
 ## Discover
 
-Open **AsciiWall Settings** from the tray, select **Discover**, and open a card. **Set wallpaper** applies the scene immediately to all enabled displays in shared mode or to the selected display in individual mode. **Restore regular wallpaper** switches the target back to your usual scene. You can interact with the wallpaper while your desktop icons remain clickable.
+Open **AsciiWall Settings** from the tray, select **Discover**, and open a card. **Set wallpaper** applies the Discover scene immediately to all enabled displays in shared mode or to the display selected under **Monitors** in individual mode. If you change a regular scene or choose a preset, Discover stays active until you select **Save**. Saving restores the regular wallpaper for the shared scene or the individual display whose scene you edited. You can also use **Restore regular wallpaper** in Discover to switch back immediately. Your desktop icons remain clickable while you interact with the wallpaper.
+
+Use **Save** to apply Discover tuning such as rings, speed, and fish density. The saved tuning applies to every display using that experience. **Cancel** discards tuning changes you haven't saved.
 
 ![AsciiWall Settings showing Discover cards for Tower of Hanoi, Fractal Drawing, and ASCII Aquarium, with a second gallery page available](docs/media/discover-gallery.jpg)
 

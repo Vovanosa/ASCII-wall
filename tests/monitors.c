@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <windows.h>
 #include "../src/host/monitors.h"
+#include "../src/settings/settings_data.h"
 
 static HWND shell_manager;
 static size_t display_count = 2;
@@ -411,14 +412,20 @@ int wmain(int argc, WCHAR **argv) {
     assert(portrait->window == portrait_window && primary->runtime.lua == primary_lua);
     portrait_lua = portrait->runtime.lua;
     scene_frame(&portrait->runtime, 1, 1, &input, FALSE);
-    assert(discover_save_option(g.ini, 1, 1, 200));
+    DiscoverDrafts discover_drafts = {0};
+    DiscoverPreferenceDraft *fractal_draft = &discover_drafts.entries[1];
+    fractal_draft->loaded = TRUE;
+    fractal_draft->saved = fractal_draft->edited = portrait->discover_preferences;
+    fractal_draft->edited.values[1] = 200;
+    SettingsDraft settings;
+    SettingsChoices choices = settings_read_draft(g.ini, &settings);
+    settings_remember_draft(&settings, choices);
+    assert(settings_save_monitor_drafts(g.ini, &settings, choices, NULL, 0, -1, -1, NULL, &discover_drafts));
     check_reload();
     scene_frame(&portrait->runtime, 2, 1, &input, FALSE);
     assert(discover_read_value(&portrait->discover_preferences, L"speed", &speed) && speed == 200);
     assert(portrait->runtime.running && portrait->runtime.lua == portrait_lua && portrait->window == portrait_window);
     assert(primary->runtime.lua == primary_lua);
-    WCHAR fractals_ini[MAX_PATH];
-    assert(join_path(fractals_ini, ARRAYSIZE(fractals_ini), discover_dir, L"fractals.ini"));
 
     for (size_t entry = 2; entry <= 3; entry++) {
         profile.wallpaper_scene = discover_wallpaper_id(entry);
@@ -529,7 +536,7 @@ int wmain(int argc, WCHAR **argv) {
     reload_saved_ini();
     assert(!portrait->wallpaper_scene && !portrait->legacy && !g.audio && scene_marker(portrait) == 30);
     assert(primary->runtime.lua == primary_lua);
-    assert(DeleteFileW(hanoi_ini) && DeleteFileW(fractals_ini) && RemoveDirectoryW(discover_dir));
+    assert(DeleteFileW(hanoi_ini) && RemoveDirectoryW(discover_dir));
 
     static WeatherGrid weather_grid;
     uint64_t ticks = weather_now();

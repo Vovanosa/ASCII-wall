@@ -42,6 +42,8 @@ BOOL settings_draw_button(SettingsAppearance theme, const DRAWITEMSTRUCT *item,
                           SettingsButton button) {
     if (item->CtlType != ODT_BUTTON) return FALSE;
     RECT bounds = item->rcItem;
+    RECT focus = bounds;
+    InflateRect(&focus, -px(theme.dpi, 4), -px(theme.dpi, 4));
     HDC dc = item->hDC;
     int saved = SaveDC(dc);
     BOOL pressed = (item->itemState & ODS_SELECTED) != 0;
@@ -100,8 +102,18 @@ BOOL settings_draw_button(SettingsAppearance theme, const DRAWITEMSTRUCT *item,
         COLORREF bg = theme.high_contrast ? GetSysColor(COLOR_WINDOW) : RGB(20, 30, 44);
         COLORREF fg = theme.high_contrast ? settings_foreground(theme.high_contrast) : RGB(205, 216, 228);
         fill_color(dc, &bounds, bg);
-        draw_label(dc, theme.fonts[FONT_LINK], bounds, button.label, fg,
+        int padding = px(theme.dpi, 4);
+        RECT label = bounds;
+        InflateRect(&label, -2 * padding, 0);
+        draw_label(dc, theme.fonts[FONT_LINK], label, button.label, fg,
                    DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        if (item->itemState & ODS_FOCUS) {
+            RECT measured = {0};
+            DrawTextW(dc, button.label, -1, &measured, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            int top = label.top + (label.bottom - label.top - measured.bottom) / 2;
+            focus = (RECT){ label.left - padding, top - padding,
+                min(label.left + measured.right, label.right) + padding, top + measured.bottom + padding };
+        }
     } else if (button.kind == SETTINGS_SAVE_BUTTON) {
         COLORREF bg = disabled ? RGB(227, 232, 239) : pressed ? RGB(112, 52, 24) : RGB(143, 64, 26);
         COLORREF fg = disabled ? RGB(76, 91, 109) : RGB(255, 255, 255);
@@ -115,10 +127,7 @@ BOOL settings_draw_button(SettingsAppearance theme, const DRAWITEMSTRUCT *item,
         RestoreDC(dc, saved);
         return FALSE;
     }
-    if (item->itemState & ODS_FOCUS) {
-        InflateRect(&bounds, -px(theme.dpi, 4), -px(theme.dpi, 4));
-        DrawFocusRect(dc, &bounds);
-    }
+    if (item->itemState & ODS_FOCUS) DrawFocusRect(dc, &focus);
     RestoreDC(dc, saved);
     return TRUE;
 }

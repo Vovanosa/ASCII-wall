@@ -206,7 +206,7 @@ static struct {
     DiscoverPoster *posters;
     HBITMAP variant;
     size_t entry, page, poster_count;
-    DiscoverPreferences preferences;
+    DiscoverDrafts drafts;
     BOOL detail;
 } s_discover;
 
@@ -613,9 +613,15 @@ static void show_discover_option_value(size_t index, const DiscoverOption *optio
 }
 
 static void configure_discover_options(void) {
-    discover_read_preferences(&s_discover.preferences, s_discover.entry, s_ini);
     size_t count;
     const DiscoverOption *options = discover_options(s_discover.entry, &count);
+    if (!count) return;
+    DiscoverPreferenceDraft *draft = &s_discover.drafts.entries[s_discover.entry];
+    if (!draft->loaded) {
+        discover_read_preferences(&draft->saved, s_discover.entry, s_ini);
+        draft->edited = draft->saved;
+        draft->loaded = TRUE;
+    }
     for (size_t i = 0; i < count; i++) {
         const DiscoverOption *option = &options[i];
         SetWindowTextW(s_discover.labels[i], option->label);
@@ -642,7 +648,7 @@ static void configure_discover_options(void) {
                 SendMessageW(choice, CB_ADDSTRING, 0, (LPARAM)text);
             }
         }
-        show_discover_option_value(i, option, s_discover.preferences.values[i]);
+        show_discover_option_value(i, option, draft->edited.values[i]);
     }
 }
 
@@ -660,8 +666,9 @@ static void refresh_discover_variant(void) {
     size_t count;
     const DiscoverOption *options = discover_options(s_discover.entry, &count);
     for (size_t i = 0; i < count; i++) {
-        if (options[i].choices && s_discover.preferences.values[i] != options[i].default_value) {
-            s_discover.variant = discover_variant_thumbnail(&s_discover.preferences);
+        const DiscoverPreferences *edited = &s_discover.drafts.entries[s_discover.entry].edited;
+        if (options[i].choices && edited->values[i] != options[i].default_value) {
+            s_discover.variant = discover_variant_thumbnail(edited);
             break;
         }
     }
@@ -1136,7 +1143,7 @@ static BOOL individual_changed(const MonitorRow *row) {
     if (!row->initialized) return FALSE;
     SettingsDraft draft = row->edit.draft;
     draft.live.city = draft.saved_live.city;
-    return settings_draft_changed(&draft, row->edit.choices);
+    return settings_scene_draft_changed(&draft, row->edit.choices);
 }
 
 static void keep_current_draft(void) {
@@ -1323,7 +1330,8 @@ static void update_draft_status(const WCHAR *message) {
     if (!s_status) return;
     if (s_alchemy.save_draft) cancel_alchemy_start();
     keep_current_draft();
-    BOOL dirty = monitor_drafts_changed() || checked(s_run_at_startup) != s_startup_enabled
+    BOOL dirty = monitor_drafts_changed() || discover_drafts_changed(&s_discover.drafts) ||
+        checked(s_run_at_startup) != s_startup_enabled
         || checked(s_screensaver_enabled) != s_screensaver_initial;
     SetWindowTextW(s_status, message ? message : dirty ? L"Unsaved changes" : L"");
     EnableWindow(s_save, dirty);
@@ -1361,15 +1369,23 @@ static void reload_with_alchemy(LegacyVisualizer *visualizer) {
     }
 }
 
-static BOOL saving_alchemy(void) {
+static unsigned individual_wallpaper_for_save(const MonitorRow *row, BOOL scene_changed) {
+    unsigned wallpaper = row->edit.profile.wallpaper_scene;
+    if (!s_monitors.share && !row->edit.wallpaper_changed && scene_changed &&
+        discover_wallpaper_entry(wallpaper) != SIZE_MAX) return 0;
+    return wallpaper;
+}
+
+static BOOL saving_alchemy(unsigned shared_wallpaper) {
     BOOL enabling_wallpaper = s_monitors.shared_choices.wallpaper && !s_monitors.shared.saved_choices.wallpaper;
     BOOL changed_sharing = s_monitors.share != s_monitors.saved_share;
-    if (s_monitors.share && s_monitors.shared_wallpaper != ID_DISCOVER_LEGACY_ALCHEMY) return FALSE;
+    if (s_monitors.share && shared_wallpaper != ID_DISCOVER_LEGACY_ALCHEMY) return FALSE;
     if (s_monitors.share && (enabling_wallpaper || changed_sharing ||
-        s_monitors.shared_wallpaper != s_monitors.saved_shared_wallpaper)) return TRUE;
+        shared_wallpaper != s_monitors.saved_shared_wallpaper)) return TRUE;
     for (size_t i = 0; i < s_monitors.count; i++) {
         const MonitorRow *row = &s_monitors.rows[i];
-        if (!s_monitors.share && row->edit.profile.wallpaper_scene != ID_DISCOVER_LEGACY_ALCHEMY) continue;
+        if (!s_monitors.share && individual_wallpaper_for_save(row, individual_changed(row)) != ID_DISCOVER_LEGACY_ALCHEMY)
+            continue;
         if (row->edit.enabled_changed && row->edit.profile.enabled == 1) return TRUE;
         if (!s_monitors.share && (enabling_wallpaper || changed_sharing || row->edit.wallpaper_changed ||
             row->edit.reassign)) return TRUE;
@@ -1385,7 +1401,12 @@ static void save_settings_with_alchemy(LegacyVisualizer *prepared) {
         commit_value_edit(focused_index);
     update_effect_dependencies();
     keep_current_draft();
-    if (!prepared && saving_alchemy()) {
+    unsigned shared_wallpaper = s_monitors.shared_wallpaper;
+    if (s_monitors.share && shared_wallpaper == s_monitors.saved_shared_wallpaper &&
+        discover_wallpaper_entry(shared_wallpaper) != SIZE_MAX &&
+        settings_scene_draft_changed(&s_monitors.shared, s_monitors.shared_choices))
+        shared_wallpaper = 0;
+    if (!prepared && saving_alchemy(shared_wallpaper)) {
         const DesktopDisplay *display = s_monitors.selected < s_monitors.active_count
             ? &s_monitors.rows[s_monitors.selected].display : NULL;
         if (start_alchemy(display, TRUE)) {
@@ -1404,14 +1425,17 @@ static void save_settings_with_alchemy(LegacyVisualizer *prepared) {
         if (!row->edit.enabled_changed && !row->edit.symbol_size_changed && !row->edit.wallpaper_changed &&
             !row->edit.reassign && !changed)
             continue;
-        edits[count] = row->edit;
-        edits[count++].scene_changed = changed;
+        MonitorSettingsDraft *edit = &edits[count++];
+        *edit = row->edit;
+        edit->scene_changed = changed;
+        edit->profile.wallpaper_scene = individual_wallpaper_for_save(row, changed);
+        edit->wallpaper_changed |= edit->profile.wallpaper_scene != row->edit.profile.wallpaper_scene;
     }
     BOOL saved = (!s_monitors.count || edits) &&
         settings_save_monitor_drafts(s_ini, &s_monitors.shared, s_monitors.shared_choices, edits, count,
             s_monitors.share == s_monitors.saved_share ? -1 : s_monitors.share,
-            s_monitors.shared_wallpaper == s_monitors.saved_shared_wallpaper ? -1 : (int)s_monitors.shared_wallpaper,
-            NULL);
+            shared_wallpaper == s_monitors.saved_shared_wallpaper ? -1 : (int)shared_wallpaper,
+            NULL, &s_discover.drafts);
     free(edits);
     if (!saved) {
         legacy_visualizer_destroy(prepared);
@@ -1439,8 +1463,16 @@ static void save_settings_with_alchemy(LegacyVisualizer *prepared) {
     s_monitors.shared = s_draft;
     s_monitors.shared_choices = draft_choices();
     refresh_monitor_rows(FALSE);
+    s_discover.drafts = (DiscoverDrafts){0};
     show_monitor_controls(s_current_page == PAGE_MONITORS && s_current_category != CATEGORY_SEARCH);
     if (s_current_category == CATEGORY_SEARCH) update_search_results();
+    else if (s_current_category == CATEGORY_DISCOVER) {
+        if (s_discover.detail) {
+            configure_discover_options();
+            refresh_discover_variant();
+        }
+        show_discover_controls(TRUE);
+    }
     else refresh_scene_page();
     if (was_auto_update && !s_draft.saved_choices.automatic_updates && !s_manual_update) store_update_cancel(s_window);
     update_draft_status(startup_saved && screensaver_saved ? L"Saved" : NULL);
@@ -1694,6 +1726,20 @@ static const struct {
     [PRESET_AUTUMN_DRIZZLE] = {L"Autumn Drizzle", L"Light rain at sunset", SEASON_AUTUMN, WEATHER_RAIN, TIME_SUNSET, 5, FALSE, {s_autumn_drizzle}},
 };
 
+static void stage_regular_preset_wallpaper(void) {
+    if (s_monitors.share) {
+        if (s_monitors.shared_wallpaper == s_monitors.saved_shared_wallpaper &&
+            discover_wallpaper_entry(s_monitors.shared_wallpaper) != SIZE_MAX)
+            s_monitors.shared_wallpaper = 0;
+    } else if (s_monitors.editing < s_monitors.count) {
+        MonitorRow *row = &s_monitors.rows[s_monitors.editing];
+        if (!row->edit.wallpaper_changed && discover_wallpaper_entry(row->edit.profile.wallpaper_scene) != SIZE_MAX) {
+            row->edit.profile.wallpaper_scene = 0;
+            row->edit.wallpaper_changed = TRUE;
+        }
+    }
+}
+
 static void apply_scene_preset(int preset) {
     set_control_value(SETTING_SEASON, s_scene_presets[preset].season);
     set_control_value(SETTING_WEATHER, s_scene_presets[preset].weather);
@@ -1712,6 +1758,7 @@ static void apply_scene_preset(int preset) {
     clear_preset_selection();
     s_selected_preset = preset;
     InvalidateRect(s_preset_buttons[preset], NULL, TRUE);
+    stage_regular_preset_wallpaper();
     update_draft_status(NULL);
 }
 
@@ -1768,6 +1815,7 @@ static void apply_preset_draft(const PresetDraft *draft) {
     refresh_scene_page();
     update_effect_dependencies();
     clear_preset_selection();
+    stage_regular_preset_wallpaper();
     update_draft_status(NULL);
 }
 
@@ -2315,7 +2363,7 @@ static BOOL apply_discover_wallpaper(unsigned wallpaper, LegacyVisualizer *prepa
     BOOL shared_mode = stored.shared;
     int shared = shared_mode && wallpaper != stored.wallpaper_scene ? (int)wallpaper : -1;
     BOOL saved = settings_save_monitor_drafts(s_ini, &persisted, choices, &edit,
-        update_display ? 1 : 0, -1, shared, save_camera && shared_mode ? &camera : NULL);
+        update_display ? 1 : 0, -1, shared, save_camera && shared_mode ? &camera : NULL, NULL);
     monitor_profiles_free(&stored);
     if (!saved) {
         MessageBoxW(s_window, L"Could not set the wallpaper.", L"AsciiWall", MB_OK | MB_ICONERROR);
@@ -2383,15 +2431,13 @@ static void poll_alchemy_start(void) {
 static void change_discover_option(size_t index, int value) {
     size_t count;
     const DiscoverOption *options = discover_options(s_discover.entry, &count);
-    if (index >= count || value == s_discover.preferences.values[index]) return;
-    if (discover_save_option(s_ini, s_discover.entry, index, value)) {
-        s_discover.preferences.values[index] = value;
-        if (s_reload) s_reload();
-        if (options[index].choices) refresh_discover_variant();
-    } else {
-        MessageBoxW(s_window, L"Could not save this Discover setting.", L"AsciiWall", MB_OK | MB_ICONERROR);
-    }
-    show_discover_option_value(index, &options[index], s_discover.preferences.values[index]);
+    if (index >= count) return;
+    DiscoverPreferences *edited = &s_discover.drafts.entries[s_discover.entry].edited;
+    if (value == edited->values[index]) return;
+    edited->values[index] = value;
+    if (options[index].choices) refresh_discover_variant();
+    show_discover_option_value(index, &options[index], value);
+    update_draft_status(NULL);
 }
 
 static void set_symbol_size_draft(size_t index, HWND control) {

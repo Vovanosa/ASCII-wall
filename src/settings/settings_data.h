@@ -5,6 +5,7 @@
 #include "../host/live_weather.h"
 #include "../host/monitors.h"
 #include "../discover/weather_map.h"
+#include "../discover/discover.h"
 
 enum {
     PAGE_PRESETS, PAGE_SCREEN, PAGE_SCREENSAVER, PAGE_LOOK, PAGE_LIVE, PAGE_SIZE, PAGE_SKY, PAGE_STARS, PAGE_WEATHER, PAGE_FIRE,
@@ -60,10 +61,12 @@ SettingsChoices settings_read_draft(const WCHAR *ini, SettingsDraft *draft);
 SettingsChoices settings_read_scene_draft(const WCHAR *ini, const WCHAR *profile, SettingsDraft *draft);
 void settings_remember_draft(SettingsDraft *draft, SettingsChoices choices);
 BOOL settings_draft_changed(const SettingsDraft *draft, SettingsChoices choices);
+BOOL settings_scene_draft_changed(const SettingsDraft *draft, SettingsChoices choices);
 BOOL settings_save_draft(const WCHAR *ini, const SettingsDraft *draft, SettingsChoices choices);
 BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared, SettingsChoices choices,
                                   const MonitorSettingsDraft *monitors, size_t count, int shared_mode,
-                                  int shared_wallpaper, const WeatherCamera *shared_weather_view);
+                                  int shared_wallpaper, const WeatherCamera *shared_weather_view,
+                                  const DiscoverDrafts *discover);
 BOOL settings_file_directory(const WCHAR *file, WCHAR *directory);
 
 #endif
