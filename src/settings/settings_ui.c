@@ -16,6 +16,7 @@
 #include <oleacc.h>
 #include <commctrl.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,6 +111,9 @@
 #define ID_LIVE_SEARCH 132
 #define ID_LIVE_RESULTS 133
 #define ID_LIVE_FOLLOW 134
+#define ID_ABOUT_REVIEW 145
+#define ID_ABOUT_GITHUB 146
+#define ID_ABOUT_CONTACT 147
 #define LIVE_PAGE_TIMER 2
 #define ID_TRACK_BASE 200
 #define ID_VALUE_BASE 300
@@ -131,7 +135,7 @@ static SettingsDraft s_draft;
 
 static const WCHAR *s_pages[PAGE_COUNT] = {
     L"Presets", L"Screen", L"Screensaver", L"Season and Weather", L"Live Conditions", L"Size", L"Sky", L"Stars", L"Precipitation", L"Fire",
-    L"Trees and Lights", L"Ground and Effects", L"Interaction", L"Monitors", L"Discover"
+    L"Trees and Lights", L"Ground and Effects", L"Interaction", L"Monitors", L"Discover", L"About"
 };
 static const WCHAR *s_categories[CATEGORY_COUNT] = {
     L"Presets", L"Scene", L"Interaction", L"System", L"Monitors", L"Discover"
@@ -151,7 +155,8 @@ static const WCHAR *s_page_hints[PAGE_COUNT] = {
     L"Control embers and ground glow. Type values or drag sliders; values are clamped.",
     L"Hold left mouse to gather snow; click snowy trees to shake them. Tune effects below.",
     L"Choose a scene and symbol size for each display. Smaller symbols fit more detail.",
-    L"Explore animated puzzles, experiments, and the world weather map."
+    L"Explore animated puzzles, experiments, and the world weather map.",
+    L""
 };
 enum { PRESET_CLASSIC, PRESET_QUIET_NIGHT, PRESET_SNOWSTORM, PRESET_WINTER_SUNSET,
        PRESET_SPRING_SHOWER, PRESET_SPRING_AFTERNOON, PRESET_SUMMER_DAY, PRESET_SUMMER_RAIN,
@@ -221,6 +226,8 @@ static HWND s_nav[CATEGORY_COUNT], s_preset_buttons[PRESET_COUNT];
 static HWND s_heading, s_save, s_cancel, s_randomize, s_reset, s_status;
 static HWND s_wallpaper_enabled, s_run_at_startup, s_screensaver_enabled;
 static HWND s_start_screensaver, s_screensaver_hint, s_hint;
+static HWND s_about_name, s_about_intro, s_about_support, s_about_feedback;
+static HWND s_about_review, s_about_github, s_about_contact;
 static HWND s_mouse_interactions, s_ground_trace_permanent;
 static HWND s_search_edit, s_search_previous, s_search_next, s_search_page_label;
 static HWND s_store_version, s_store_tooltip, s_auto_update;
@@ -251,7 +258,7 @@ static const WCHAR s_auto_update_label[] = L"Check for and install updates autom
 static const WCHAR s_store_deferred[] = L"Microsoft Store couldn't install the update automatically right now.";
 static HWND s_store_notice;
 // Eight built-in actions, up to three monitor controls, and automatic updates.
-enum { SEARCH_EXTRA_COUNT = 12 + DISCOVER_CATALOG_SIZE };
+enum { SEARCH_EXTRA_COUNT = 13 + DISCOVER_CATALOG_SIZE };
 static SearchTarget s_search_targets[SETTING_COUNT + SEARCH_EXTRA_COUNT];
 static int s_search_target_count;
 static int s_search_matches[SETTING_COUNT + SEARCH_EXTRA_COUNT];
@@ -482,7 +489,7 @@ static int category_for_page(int page) {
     if (page == PAGE_PRESETS) return CATEGORY_PRESETS;
     if (page == PAGE_MONITORS) return CATEGORY_MONITORS;
     if (page == PAGE_DISCOVER) return CATEGORY_DISCOVER;
-    if (page == PAGE_SCREEN || page == PAGE_SCREENSAVER) return CATEGORY_GENERAL;
+    if (page == PAGE_SCREEN || page == PAGE_SCREENSAVER || page == PAGE_ABOUT) return CATEGORY_GENERAL;
     if (page >= PAGE_LOOK && page <= PAGE_GROUND) return CATEGORY_SCENE;
     return CATEGORY_INTERACTION;
 }
@@ -903,6 +910,14 @@ static void show_page_controls(int page) {
     ShowWindow(s_screensaver_enabled, page == PAGE_SCREENSAVER ? SW_SHOW : SW_HIDE);
     ShowWindow(s_start_screensaver, page == PAGE_SCREENSAVER ? SW_SHOW : SW_HIDE);
     ShowWindow(s_screensaver_hint, page == PAGE_SCREENSAVER ? SW_SHOW : SW_HIDE);
+    int about = page == PAGE_ABOUT ? SW_SHOW : SW_HIDE;
+    ShowWindow(s_about_name, about);
+    ShowWindow(s_about_intro, about);
+    ShowWindow(s_about_support, about);
+    ShowWindow(s_about_review, about);
+    ShowWindow(s_about_github, about);
+    ShowWindow(s_about_feedback, about);
+    ShowWindow(s_about_contact, about);
     ShowWindow(s_mouse_interactions, page == PAGE_INTERACTION ? SW_SHOW : SW_HIDE);
     ShowWindow(s_ground_trace_permanent, page == PAGE_INTERACTION ? SW_SHOW : SW_HIDE);
     ShowWindow(s_size_label, page == PAGE_SIZE ? SW_SHOW : SW_HIDE);
@@ -993,7 +1008,8 @@ static void initialize_search_targets(void) {
         {L"screensaver", L"Use AsciiWall as this account's screensaver", PAGE_SCREENSAVER, ID_SCREENSAVER_ENABLED},
         {L"mouse_interactions", L"Enable mouse interactions", PAGE_INTERACTION, ID_MOUSE_INTERACTIONS},
         {L"ground_trace_permanent", L"Keep ground trails until the scene reloads", PAGE_INTERACTION, ID_GROUND_TRACE_PERMANENT},
-        {L"size", L"Scene size preset (Small, Medium, Large)", PAGE_SIZE, ID_SIZE_COMBO}
+        {L"size", L"Scene size preset (Small, Medium, Large)", PAGE_SIZE, ID_SIZE_COMBO},
+        {L"about author creator contact Volodymyr Mykhailiuk", L"About the author", PAGE_ABOUT, ID_ABOUT_CONTACT}
     };
     s_search_target_count = 0;
     for (int i = 0; i < SETTING_COUNT; i++)
@@ -1940,7 +1956,7 @@ typedef struct {
     int x, y, width, height, font;
 } ChildLayout;
 
-static ChildLayout s_children[4 * SETTING_COUNT + 126 + 2 * MONITOR_ROWS +
+static ChildLayout s_children[4 * SETTING_COUNT + 133 + 2 * MONITOR_ROWS +
                              4 * DISCOVER_MAX_OPTIONS + DISCOVER_PAGE_SIZE + 14];
 static int s_child_count;
 
@@ -2842,6 +2858,25 @@ static BOOL build_controls(HWND h) {
     if (s_store_version && !create_child(h, &s_auto_update, 0, L"BUTTON", s_auto_update_label,
             check, 190, 342, 400, 30, ID_AUTO_UPDATE)) return FALSE;
 
+    if (!create_child(h, &s_about_name, 0, L"STATIC", L"Hi, I\u2019m Volodymyr Mykhailiuk", WS_CHILD | SS_LEFT,
+            190, 139, 564, 29, 0)) return FALSE;
+    s_children[s_child_count - 1].font = FONT_HEADING;
+    if (!create_child(h, &s_about_intro, 0, L"STATIC",
+            L"I built AsciiWall for fun. It started with a little campfire behind my desktop icons and grew into a collection of scenes you can watch, play with, and make your own. Thanks for giving it a home on your desktop!",
+            WS_CHILD | SS_LEFT, 190, 178, 548, 62, 0) ||
+        !create_child(h, &s_about_support, 0, L"STATIC",
+            L"If you\u2019ve enjoyed AsciiWall, a Store review or a GitHub star helps others find it.",
+            WS_CHILD | SS_LEFT, 190, 248, 548, 34, 0) ||
+        !create_child(h, &s_about_review, 0, L"BUTTON", L"Review on Microsoft Store", tab,
+            190, 284, 218, 32, ID_ABOUT_REVIEW) ||
+        !create_child(h, &s_about_github, 0, L"BUTTON", L"Star on GitHub", tab,
+            420, 284, 160, 32, ID_ABOUT_GITHUB) ||
+        !create_child(h, &s_about_feedback, 0, L"STATIC",
+            L"Found a bug or have an idea for a new scene? I\u2019d love to hear from you.",
+            WS_CHILD | SS_LEFT, 190, 333, 548, 30, 0) ||
+        !create_child(h, &s_about_contact, 0, L"BUTTON", L"Contact me", tab,
+            190, 366, 160, 32, ID_ABOUT_CONTACT)) return FALSE;
+
     SendMessageW(s_run_at_startup, BM_SETCHECK, s_startup_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(s_screensaver_enabled, BM_SETCHECK, s_screensaver_initial ? BST_CHECKED : BST_UNCHECKED, 0);
 
@@ -3375,6 +3410,22 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (notification != BN_CLICKED) return 0;
         switch (id) {
         case ID_SAVE: save_settings(); return 0;
+        case ID_ABOUT_REVIEW:
+        case ID_ABOUT_GITHUB:
+        case ID_ABOUT_CONTACT: {
+            static const WCHAR *const links[] = {
+                L"ms-windows-store://review/?ProductId=9NH80RSL0XN7",
+                L"https://github.com/Vovanosa/ASCII-wall",
+                L"https://github.com/Vovanosa/ASCII-wall/blob/main/ABOUT.md"
+            };
+            INT_PTR result = (INT_PTR)ShellExecuteW(h, L"open", links[id - ID_ABOUT_REVIEW],
+                                                   NULL, NULL, SW_SHOWNORMAL);
+            if (result <= 32 && id == ID_ABOUT_REVIEW)
+                result = (INT_PTR)ShellExecuteW(h, L"open", L"https://apps.microsoft.com/detail/9NH80RSL0XN7",
+                                               NULL, NULL, SW_SHOWNORMAL);
+            if (result <= 32) show_page_hint(L"Could not open the link.");
+            return 0;
+        }
         case ID_CUSTOM_SAVE: browse_preset_file(TRUE); return 0;
         case ID_CUSTOM_OPEN: browse_preset_file(FALSE); return 0;
         case ID_CUSTOM_LOAD: use_custom_preset(); return 0;

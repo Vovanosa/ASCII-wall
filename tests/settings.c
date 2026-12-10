@@ -1,8 +1,10 @@
 #define COBJMACROS
 #include <assert.h>
 #include <stdio.h>
+#include <wchar.h>
 #include <windows.h>
 #include <commctrl.h>
+#include <shellapi.h>
 #include "../src/host/monitors.h"
 #include "../src/host/legacy_visualizer.h"
 #include "../src/discover/discover.h"
@@ -88,6 +90,17 @@ static BOOL monitor_info(HMONITOR monitor, LPMONITORINFO info) {
 }
 
 static HRESULT WINAPI test_store_dialog(const TASKDIALOGCONFIG *dialog, int *choice, int *radio, BOOL *verified);
+static const WCHAR *opened_about_link;
+static BOOL test_store_link_unavailable;
+
+static HINSTANCE WINAPI fixture_open_about_link(HWND window, const WCHAR *verb, const WCHAR *url,
+                                               const WCHAR *args, const WCHAR *directory, int show) {
+    assert(window && !wcscmp(verb, L"open") && !args && !directory && show == SW_SHOWNORMAL);
+    opened_about_link = url;
+    return (HINSTANCE)(INT_PTR)(test_store_link_unavailable && !wcsncmp(url, L"ms-windows-store:", 17) ? 31 : 33);
+}
+
+#define ShellExecuteW fixture_open_about_link
 #define TaskDialogIndirect test_store_dialog
 #define GetMonitorInfoW monitor_info
 #define desktop_displays_read test_displays
@@ -101,6 +114,7 @@ static HRESULT WINAPI test_store_dialog(const TASKDIALOGCONFIG *dialog, int *cho
 #define legacy_visualizer_poll_start fixture_alchemy_poll
 #define legacy_visualizer_destroy fixture_alchemy_destroy
 #include "../src/settings/settings_ui.c"
+#undef ShellExecuteW
 #undef legacy_visualizer_destroy
 #undef legacy_visualizer_poll_start
 #undef legacy_visualizer_cancel_start
@@ -298,6 +312,30 @@ int wmain(int argc, WCHAR **argv) {
     assert(settings_ui_init(GetModuleHandleW(NULL)));
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     assert(s_window && s_current_page == PAGE_PRESETS && !IsWindowEnabled(s_save));
+    SendMessageW(s_nav[CATEGORY_GENERAL], BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_SCREEN);
+    SendMessageW(s_subtab, CB_SETCURSEL, category_index_for_page(PAGE_ABOUT), 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_SUBTAB, CBN_SELCHANGE), (LPARAM)s_subtab);
+    assert(s_current_page == PAGE_ABOUT && IsWindowVisible(s_about_name) && IsWindowVisible(s_about_intro));
+    assert(IsWindowVisible(s_about_review) && IsWindowVisible(s_about_github) && IsWindowVisible(s_about_contact));
+    assert(!IsWindowEnabled(s_save));
+    check_accessible_name(s_about_contact, L"Contact me");
+    SendMessageW(s_about_review, BM_CLICK, 0, 0);
+    assert(!wcscmp(opened_about_link, L"ms-windows-store://review/?ProductId=9NH80RSL0XN7"));
+    test_store_link_unavailable = TRUE;
+    SendMessageW(s_about_review, BM_CLICK, 0, 0);
+    assert(!wcscmp(opened_about_link, L"https://apps.microsoft.com/detail/9NH80RSL0XN7"));
+    test_store_link_unavailable = FALSE;
+    SendMessageW(s_about_github, BM_CLICK, 0, 0);
+    assert(!wcscmp(opened_about_link, L"https://github.com/Vovanosa/ASCII-wall"));
+    SendMessageW(s_about_contact, BM_CLICK, 0, 0);
+    assert(!wcscmp(opened_about_link, L"https://github.com/Vovanosa/ASCII-wall/blob/main/ABOUT.md"));
+    SetWindowTextW(s_search_edit, L"Volodymyr");
+    assert(s_search_match_count == 1 && !IsWindowVisible(s_about_contact));
+    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_ABOUT && GetFocus() == s_about_contact);
+    SendMessageW(s_nav[CATEGORY_PRESETS], BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_PRESETS && !IsWindowVisible(s_about_contact));
     assert(GetNextDlgTabItem(s_window, s_search_edit, FALSE) == s_store_version);
     assert(GetNextDlgTabItem(s_window, s_store_version, FALSE) == s_nav[0]);
     check_accessible_name(s_search_edit, L"Search settings");
