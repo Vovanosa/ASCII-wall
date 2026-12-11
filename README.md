@@ -1,6 +1,6 @@
 # AsciiWall
 
-AsciiWall is a free, open-source live wallpaper and screensaver for Windows x64. Put an interactive ASCII campfire behind your desktop icons, or open **Discover** to explore eight wallpapers, including a 3D puzzle, an aquarium, a procedural landscape, and a live weather map.
+AsciiWall is a free, open-source live wallpaper and screensaver for Windows x64. Put an interactive ASCII campfire behind your desktop icons, or open **Discover** to explore wallpapers including a 3D puzzle, a freshwater aquarium, glowing deep-sea jellyfish, and a live weather map.
 
 <a href="https://get.microsoft.com/installer/download/9NH80RSL0XN7?referrer=appbadge">
   <img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Download AsciiWall from the Microsoft Store">
@@ -40,6 +40,12 @@ Sierpiński Triangle, Barnsley Fern, Sierpiński Carpet, Heighway Dragon, Koch S
 [![Glowing yellow, pink, green, and blue trails turn at right angles across a dark tile grid](docs/media/discover-neon-grid.png)](docs/media/discover-neon-grid.png)
 
 A throwback to early Android live wallpapers. Pulses cycle through 17 colors, tracing right angles across the grid as they fade. Click to launch a pair or drag to launch a stream.
+
+### Deep Sea
+
+Moon jellies glide past in the foreground while small lantern jellies and long-tentacled ribbon jellies swim farther out. Click the desktop to light up nearby plankton or drag to send a current through the water.
+
+Use **Horizontal drift** and **Vertical drift** to set the current along each axis. Negative values move left or up, positive values move right or down, and zero removes the current along that axis. Higher **Plankton density** adds particles and enlarges both click and spontaneous blooms.
 
 ### Windows Alchemy
 

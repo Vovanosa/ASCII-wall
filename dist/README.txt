@@ -93,6 +93,15 @@ Neon Grid is a throwback to early Android live wallpapers. Glowing square
 pulses cross a dark tiled background, leaving colored trails that fade behind
 them. Click to launch a pair of pulses or drag to launch a stream.
 
+In Deep Sea, moon jellies glide past in the foreground while lantern and
+ribbon jellies swim farther out. Click the desktop to light up nearby
+plankton or drag to send a current through the water.
+Horizontal drift and Vertical drift set the current speed along each axis.
+Negative values move left or up, positive values move right or down, and
+zero removes the current along that axis.
+Higher Plankton density adds particles and makes click and spontaneous blooms
+larger.
+
 Windows Alchemy runs the original full-color Alchemy effect from the optional
 Windows Media Player Legacy feature. It reacts to your default Windows audio
 output. Hover over the yellow title for details about its high RAM use and

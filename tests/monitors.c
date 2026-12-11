@@ -445,10 +445,70 @@ int wmain(int argc, WCHAR **argv) {
         assert(portrait->runtime.running && !portrait->runtime.error[0]);
     }
 
+    profile.wallpaper_scene = IDR_DISCOVER_DEEP_SEA;
+    assert(monitor_profile_write(g.ini, &profile));
+    reload_saved_ini();
+    assert(portrait->wallpaper_scene == IDR_DISCOVER_DEEP_SEA && portrait->runtime.running);
+    assert(portrait->window == portrait_window && primary->runtime.lua == primary_lua);
+    scene_frame(&portrait->runtime, 0, 0, &input, FALSE);
+    scene_frame(&portrait->runtime, 1, 1.0 / 15, &input, FALSE);
+    assert(portrait->runtime.running && !portrait->runtime.error[0]);
+    assert(portrait->renderer.glow && !primary->renderer.glow);
+    assert(!portrait->renderer.raster && !portrait->renderer.tiles && !portrait->renderer.overlays);
+    {
+        HDC screen = GetDC(NULL);
+        HDC dc = CreateCompatibleDC(screen);
+        HBITMAP image = CreateCompatibleBitmap(screen, portrait->renderer.target_width,
+                                              portrait->renderer.target_height);
+        assert(screen && dc && image && SelectObject(dc, image) && SelectObject(dc, portrait->renderer.font));
+        renderer_present(&portrait->renderer, dc);
+        assert(!portrait->renderer.full_redraw);
+        const COLORREF marker = RGB(255, 0, 127);
+        COLORREF corner = GetPixel(dc, 2, 2);
+        assert(SetPixelV(dc, 2, 2, marker));
+        scene_frame(&portrait->runtime, 1.0 + 1.0 / 15, 1.0 / 15, &input, FALSE);
+        renderer_present(&portrait->renderer, dc);
+        assert(GetPixel(dc, 2, 2) == marker);
+        assert(SetPixelV(dc, 2, 2, corner));
+
+        HDC reference = CreateCompatibleDC(screen);
+        HBITMAP full = CreateCompatibleBitmap(screen, portrait->renderer.target_width,
+                                             portrait->renderer.target_height);
+        assert(reference && full && SelectObject(reference, full));
+        portrait->renderer.full_redraw = TRUE;
+        renderer_present(&portrait->renderer, reference);
+        for (int y = 0; y < portrait->renderer.target_height; y += 7) {
+            for (int x = 0; x < portrait->renderer.target_width; x += 7)
+                assert(GetPixel(dc, x, y) == GetPixel(reference, x, y));
+        }
+        DeleteDC(reference);
+        DeleteObject(full);
+        DeleteDC(dc);
+        DeleteObject(image);
+        ReleaseDC(NULL, screen);
+    }
+
+    portrait_lua = portrait->runtime.lua;
+    assert(WritePrivateProfileStringW(L"discover.deep_sea", L"drift_direction", L"1", g.ini));
+    reload_saved_ini();
+    double drift, density;
+    assert(discover_read_value(&portrait->discover_preferences, L"vertical_drift", &drift) && drift == 25);
+    assert(WritePrivateProfileStringW(L"discover.deep_sea", L"vertical_drift", L"-50", g.ini));
+    assert(WritePrivateProfileStringW(L"discover.deep_sea", L"horizontal_drift", L"-25", g.ini));
+    assert(WritePrivateProfileStringW(L"discover.deep_sea", L"plankton_density", L"300", g.ini));
+    reload_saved_ini();
+    assert(portrait->runtime.lua == portrait_lua && portrait->window == portrait_window);
+    assert(discover_read_value(&portrait->discover_preferences, L"horizontal_drift", &drift) && drift == -25);
+    assert(discover_read_value(&portrait->discover_preferences, L"vertical_drift", &drift) && drift == -50);
+    assert(discover_read_value(&portrait->discover_preferences, L"plankton_density", &density) && density == 300);
+    scene_frame(&portrait->runtime, 2, 1.0 / 15, &input, FALSE);
+    assert(portrait->runtime.running && !portrait->runtime.error[0]);
+
     profile.wallpaper_scene = IDR_DISCOVER_WORLD;
     assert(monitor_profile_write(g.ini, &profile));
     reload_saved_ini();
     assert(portrait->wallpaper_scene == IDR_DISCOVER_WORLD && world_awaiting_first_frame(portrait));
+    assert(!portrait->renderer.glow);
     assert(portrait->window == portrait_window && primary->runtime.lua == primary_lua && !primary->renderer.raster);
     portrait_lua = portrait->runtime.lua;
     assert(world_creating(portrait->display.identity) && !world_creating(primary->display.identity));

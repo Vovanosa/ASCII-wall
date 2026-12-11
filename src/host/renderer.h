@@ -25,6 +25,7 @@ typedef struct {
     struct RenderCell *overlays;
     struct TileSurface *tiles;
     struct RasterSurface *raster;
+    struct GlowSurface *glow;
     int target_width, target_height;
     WCHAR *run;
     INT *dx;
@@ -42,6 +43,10 @@ void renderer_put_tile(CellRenderer *renderer, int index, DWORD color);
 void renderer_end_tiles(CellRenderer *renderer);
 BOOL renderer_set_raster(CellRenderer *renderer, int width, int height, const char *pixels);
 void renderer_end_raster(CellRenderer *renderer);
+BOOL renderer_begin_glow(CellRenderer *renderer);
+void renderer_glow_light(CellRenderer *renderer, double x, double y, double rx, double ry,
+                         COLORREF color, double strength, double core_radius, double core_strength);
+void renderer_end_glow(CellRenderer *renderer);
 void renderer_present(CellRenderer *renderer, HDC dc);
 void renderer_destroy(CellRenderer *renderer);
 

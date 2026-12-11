@@ -12,24 +12,8 @@
 
 static RECT test_work_area;
 static size_t test_display_count;
-static size_t test_discover_count;
 static size_t test_poster_loads, test_alchemy_checks;
 static BOOL test_alchemy_available = TRUE;
-
-static size_t fixture_discover_count(void) {
-    return test_discover_count ? test_discover_count : discover_count();
-}
-
-static const WCHAR *fixture_discover_name(size_t entry) {
-    if (entry < discover_count()) return discover_name(entry);
-    static WCHAR label[48];
-    swprintf(label, ARRAYSIZE(label), L"Experiment %zu", entry + 1);
-    return label;
-}
-
-static const WCHAR *fixture_discover_description(size_t entry) {
-    return entry < discover_count() ? discover_description(entry) : L"Gallery pagination fixture";
-}
 
 static HBITMAP fixture_discover_thumbnail(size_t entry) {
     test_poster_loads++;
@@ -104,9 +88,6 @@ static HINSTANCE WINAPI fixture_open_about_link(HWND window, const WCHAR *verb, 
 #define TaskDialogIndirect test_store_dialog
 #define GetMonitorInfoW monitor_info
 #define desktop_displays_read test_displays
-#define discover_count fixture_discover_count
-#define discover_name fixture_discover_name
-#define discover_description fixture_discover_description
 #define discover_thumbnail fixture_discover_thumbnail
 #define legacy_visualizer_available fixture_alchemy_available
 #define legacy_visualizer_start fixture_alchemy_start
@@ -121,9 +102,6 @@ static HINSTANCE WINAPI fixture_open_about_link(HWND window, const WCHAR *verb, 
 #undef legacy_visualizer_start
 #undef legacy_visualizer_available
 #undef discover_thumbnail
-#undef discover_description
-#undef discover_name
-#undef discover_count
 #undef desktop_displays_read
 #undef GetMonitorInfoW
 #undef TaskDialogIndirect
@@ -1270,7 +1248,36 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_discover.next, BM_CLICK, 0, 0);
     check_accessible_name(s_discover.cards[0], L"Procedural World");
     check_accessible_name(s_discover.cards[1], L"World Weather");
-    assert(!IsWindowVisible(s_discover.cards[2]) && !IsWindowEnabled(s_discover.next));
+    check_accessible_name(s_discover.cards[2], L"Deep Sea");
+    assert(IsWindowVisible(s_discover.cards[2]) && !IsWindowEnabled(s_discover.next));
+    assert(GetObjectW(cached_discover_thumbnail(8), sizeof preview, &preview) == sizeof preview);
+    assert(preview.bmWidth == 2 * DISCOVER_THUMB_WIDTH && preview.bmHeight == 2 * DISCOVER_THUMB_HEIGHT);
+    SendMessageW(s_discover.cards[2], BM_CLICK, 0, 0);
+    assert(s_discover.detail && s_discover.entry == 8);
+    HWND horizontal = s_discover.sliders[0], vertical = s_discover.sliders[1], density = s_discover.sliders[2];
+    check_accessible_name(horizontal, L"Horizontal drift");
+    check_accessible_name(vertical, L"Vertical drift");
+    check_accessible_name(density, L"Plankton density");
+    assert(SendMessageW(horizontal, TBM_GETPOS, 0, 0) == 30);
+    assert(SendMessageW(vertical, TBM_GETPOS, 0, 0) == 15);
+    assert(SendMessageW(density, TBM_GETPOS, 0, 0) == 3);
+    SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == IDR_DISCOVER_DEEP_SEA);
+    SendMessageW(horizontal, TBM_SETPOS, TRUE, 10);
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)horizontal);
+    SendMessageW(vertical, TBM_SETPOS, TRUE, 25);
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)vertical);
+    SendMessageW(density, TBM_SETPOS, TRUE, 11);
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)density);
+    assert(IsWindowEnabled(s_save));
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert((int)GetPrivateProfileIntW(L"discover.deep_sea", L"horizontal_drift", 0, ini) == -50);
+    assert(GetPrivateProfileIntW(L"discover.deep_sea", L"vertical_drift", 0, ini) == 25);
+    assert(GetPrivateProfileIntW(L"discover.deep_sea", L"plankton_density", 0, ini) == 300);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == IDR_DISCOVER_DEEP_SEA);
+    SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", -1, ini) == 0);
+    SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
     assert(s_discover.detail && s_discover.entry == 6);
     HBITMAP old_world = cached_discover_thumbnail(6);
@@ -1517,7 +1524,6 @@ int wmain(int argc, WCHAR **argv) {
     assert(left && left->wallpaper_scene == ID_DISCOVER_LEGACY_ALCHEMY);
     monitor_profiles_free(&monitors);
     settings_ui_close();
-    test_discover_count = 9;
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     show_page(PAGE_DISCOVER);
     assert(IsWindowVisible(s_discover.next) && IsWindowEnabled(s_discover.next));
@@ -1526,8 +1532,7 @@ int wmain(int argc, WCHAR **argv) {
     check_accessible_name(s_discover.cards[0], L"Ant Trails");
     SendMessageW(s_discover.next, BM_CLICK, 0, 0);
     assert(s_discover.page == 2 && !IsWindowEnabled(s_discover.next) && IsWindowVisible(s_discover.cards[2]));
-    check_accessible_name(s_discover.cards[2], L"Experiment 9");
-    assert(!cached_discover_thumbnail(8));
+    check_accessible_name(s_discover.cards[2], L"Deep Sea");
     SendMessageW(s_discover.cards[2], BM_CLICK, 0, 0);
     assert(s_discover.detail && s_discover.entry == 8 && !IsWindowVisible(s_discover.next));
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
@@ -1535,7 +1540,6 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_discover.previous, BM_CLICK, 0, 0);
     assert(s_discover.page == 1 && IsWindowVisible(s_discover.cards[2]));
     settings_ui_close();
-    test_discover_count = 0;
     test_display_count = 0;
     assert(DeleteFileW(hanoi_ini) && DeleteFileW(fractals_ini) && RemoveDirectoryW(discover_dir));
     WCHAR weather_cache[MAX_PATH];

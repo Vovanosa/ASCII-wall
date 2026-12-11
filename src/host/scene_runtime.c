@@ -40,9 +40,10 @@ void scene_set_error(SceneRuntime *scene, const char *message) {
 static void draw_error(SceneRuntime *scene) {          /* помилка сцени — червоний рядок над панеллю задач */
     CellRenderer *renderer = scene->renderer;
     if (!scene->error[0] || !renderer->back) return;
-    if (renderer->tiles || renderer->raster) {
+    if (renderer->tiles || renderer->raster || renderer->glow) {
         renderer_end_raster(renderer);
         renderer_end_tiles(renderer);
+        renderer_end_glow(renderer);
         renderer_clear(renderer, renderer->style.background);
     }
     const unsigned char *s = (const unsigned char *)scene->error, *e = s + strlen(scene->error);
@@ -110,6 +111,19 @@ static int l_clear(lua_State *L) {
     CellRenderer *renderer = scene_for_lua(L)->renderer;
     COLORREF bg = opt_color(L, 1, renderer->style.background);
     renderer_clear(renderer, bg);
+    return 0;
+}
+
+static int l_begin_glow(lua_State *L) {
+    lua_pushboolean(L, renderer_begin_glow(scene_for_lua(L)->renderer));
+    return 1;
+}
+
+/* Each light fades to the scene background outside its elliptical footprint. */
+static int l_glow_light(lua_State *L) {
+    renderer_glow_light(scene_for_lua(L)->renderer, luaL_checknumber(L, 1), luaL_checknumber(L, 2),
+        luaL_checknumber(L, 3), luaL_checknumber(L, 4), opt_color(L, 5, RGB(255, 255, 255)),
+        luaL_checknumber(L, 6), luaL_optnumber(L, 7, 0), luaL_optnumber(L, 8, 0));
     return 0;
 }
 
@@ -486,6 +500,7 @@ BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, Render
         {"put", l_put}, {"text", l_text}, {"overlay_text", l_overlay_text}, {"fill", l_fill},
         {"clear", l_clear}, {"scene_value", l_scene_value},
         {"begin_tile_grid", l_begin_tile_grid}, {"tile_colors", l_tile_colors},
+        {"begin_glow", l_begin_glow}, {"glow_light", l_glow_light},
         {"raster", l_raster}, {"terrain_clock", l_terrain_clock},
         {"terrain_raster", l_terrain_raster}, {"terrain_draw", l_terrain_draw},
         {"terrain_world_ready", l_terrain_world_ready}, {NULL, NULL}
@@ -524,12 +539,14 @@ BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, Render
     }
     renderer_end_tiles(renderer);
     renderer_end_raster(renderer);
+    renderer_end_glow(renderer);
     renderer_end_overlays(renderer);
     if (!call_init(scene, L)) {
         char error[sizeof scene->error];
         memcpy(error, scene->error, sizeof error);
         lua_close(L);
         renderer_end_overlays(renderer);
+        renderer_end_glow(renderer);
         renderer->style = previous_style;
         if (!scene_resize_renderer(scene, target) || (scene->lua && !call_init(scene, scene->lua))) {
             scene->running = FALSE;

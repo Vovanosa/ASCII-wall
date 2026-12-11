@@ -50,6 +50,12 @@ static const DiscoverOption ant_options[] = {
     { L"colony", L"Colony size", 24, 128, 8, 40, FALSE, TRUE },
 };
 
+static const DiscoverOption deep_sea_options[] = {
+    { L"horizontal_drift", L"Horizontal drift", -100, 100, 5, 50, TRUE, TRUE },
+    { L"vertical_drift", L"Vertical drift", -100, 100, 5, -25, TRUE, TRUE },
+    { L"plankton_density", L"Plankton density", 25, 300, 25, 100, TRUE, TRUE },
+};
+
 static const DiscoverEntry entries[] = {
     {
         .name = L"Tower of Hanoi",
@@ -126,6 +132,17 @@ static const DiscoverEntry entries[] = {
         .resource = ID_DISCOVER_WORLD_WEATHER,
         .wallpaper = TRUE,
         .poster = IDB_DISCOVER_WEATHER,
+    },
+    {
+        .name = L"Deep Sea",
+        .description = L"Negative drift moves left or up. Click to light up plankton or drag to stir the water.",
+        .search_terms = L"jellyfish ocean underwater marine bioluminescence glow plankton density current drift direction",
+        .settings_key = L"deep_sea",
+        .resource = IDR_DISCOVER_DEEP_SEA,
+        .wallpaper = TRUE,
+        .poster = IDB_DISCOVER_DEEP_SEA,
+        .options = deep_sea_options,
+        .option_count = ARRAYSIZE(deep_sea_options),
     },
 };
 
@@ -260,6 +277,9 @@ void discover_read_preferences(DiscoverPreferences *preferences, size_t index, c
     for (size_t i = 0; i < entry->option_count && i < ARRAYSIZE(preferences->values); i++) {
         const DiscoverOption *option = &entry->options[i];
         int value = (int)GetPrivateProfileIntW(section, option->key, INT_MIN, settings_ini);
+        if (value == INT_MIN && entry->resource == IDR_DISCOVER_DEEP_SEA &&
+            !wcscmp(option->key, L"vertical_drift") &&
+            GetPrivateProfileIntW(section, L"drift_direction", 0, settings_ini) == 1) value = 25;
         if (value == INT_MIN && has_legacy_path)
             value = (int)GetPrivateProfileIntW(L"options", option->key, option->default_value, legacy_ini);
         preferences->values[i] = valid_option_value(option, value) ? value : option->default_value;

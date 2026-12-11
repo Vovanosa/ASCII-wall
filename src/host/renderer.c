@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include "renderer.h"
 #include <limits.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +41,180 @@ typedef struct RasterSurface {
     RECT dirty;
 } RasterSurface;
 
+typedef struct GlowSurface {
+    HDC samples_dc, strip_dc;
+    HBITMAP samples_image, strip_image;
+    DWORD *samples, *previous, *strip;
+    unsigned char *damage;
+    unsigned char *glyphs;
+    BOOL ascii_only;
+    int step, width, height;
+} GlowSurface;
+
+enum { GLOW_MAX_SAMPLES = 448, GLOW_RAMP_STEPS = 256, GLOW_STRIP_ROWS = 3 };
+
+static void free_glow(GlowSurface *surface) {
+    if (!surface) return;
+    if (surface->samples_dc) DeleteDC(surface->samples_dc);
+    if (surface->strip_dc) DeleteDC(surface->strip_dc);
+    if (surface->samples_image) DeleteObject(surface->samples_image);
+    if (surface->strip_image) DeleteObject(surface->strip_image);
+    free(surface->previous);
+    free(surface->damage);
+    free(surface->glyphs);
+    free(surface);
+}
+
+void renderer_end_glow(CellRenderer *renderer) {
+    if (!renderer->glow) return;
+    free_glow(renderer->glow);
+    renderer->glow = NULL;
+    renderer->full_redraw = TRUE;
+}
+
+static HBITMAP glow_bitmap(HDC dc, int width, int height, void **pixels) {
+    BITMAPINFO info = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER),
+        .biWidth = width, .biHeight = -height, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB }};
+    HBITMAP image = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, pixels, NULL, 0);
+    if (image && !SelectObject(dc, image)) {
+        DeleteObject(image);
+        return NULL;
+    }
+    return image;
+}
+
+static unsigned char *make_glow_glyphs(CellRenderer *renderer) {
+    int cw = renderer->cell_width, ch = renderer->cell_height;
+    size_t area = (size_t)cw * ch;
+    unsigned char *glyphs = area <= SIZE_MAX / 128 ? malloc(128 * area) : NULL;
+    if (!glyphs) return NULL;
+    HDC dc = CreateCompatibleDC(NULL);
+    void *bits = NULL;
+    HBITMAP image = dc ? glow_bitmap(dc, cw, ch, &bits) : NULL;
+    BOOL ready = image && bits && SelectObject(dc, renderer->font);
+    if (ready) {
+        SetBkColor(dc, RGB(0, 0, 0));
+        SetTextColor(dc, RGB(255, 255, 255));
+        RECT cell = {0, 0, cw, ch};
+        const DWORD *pixels = bits;
+        for (WCHAR glyph = 33; glyph <= 126; glyph++) {
+            if (!ExtTextOutW(dc, 0, 0, ETO_OPAQUE | ETO_CLIPPED, &cell, &glyph, 1, renderer->dx) ||
+                !GdiFlush()) {
+                ready = FALSE;
+                break;
+            }
+            for (size_t i = 0; i < area; i++)
+                glyphs[glyph * area + i] = (unsigned char)((pixels[i] >> 8) & 255);
+        }
+    }
+    if (dc) DeleteDC(dc);
+    if (image) DeleteObject(image);
+    if (!ready) {
+        free(glyphs);
+        return NULL;
+    }
+    return glyphs;
+}
+
+BOOL renderer_begin_glow(CellRenderer *renderer) {
+    GlowSurface *surface = renderer->glow;
+    if (!renderer->back || renderer->raster || renderer->tiles || renderer->overlays) return FALSE;
+    if (!surface) {
+        surface = calloc(1, sizeof *surface);
+        if (!surface) return FALSE;
+        int width = renderer->target_width, height = renderer->target_height;
+        surface->step = max(5, (max(width, height) - 1) / GLOW_MAX_SAMPLES + 1);
+        surface->width = (width - 1) / surface->step + 1;
+        surface->height = (height - 1) / surface->step + 1;
+        surface->previous = calloc((size_t)surface->width * surface->height, sizeof(DWORD));
+        surface->damage = malloc((size_t)renderer->cols * renderer->rows);
+        surface->samples_dc = CreateCompatibleDC(NULL);
+        surface->strip_dc = CreateCompatibleDC(NULL);
+        void *samples = NULL, *strip = NULL;
+        if (surface->samples_dc)
+            surface->samples_image = glow_bitmap(surface->samples_dc, surface->width, surface->height, &samples);
+        if (surface->strip_dc)
+            surface->strip_image = glow_bitmap(surface->strip_dc, width, renderer->cell_height * GLOW_STRIP_ROWS, &strip);
+        if (!surface->previous || !surface->damage || !surface->samples_image || !samples ||
+            !surface->strip_image || !strip) {
+            free_glow(surface);
+            return FALSE;
+        }
+        surface->samples = samples;
+        surface->strip = strip;
+        surface->glyphs = make_glow_glyphs(renderer);
+        SetStretchBltMode(surface->strip_dc, COLORONCOLOR);
+        SetBkMode(surface->strip_dc, TRANSPARENT);
+        renderer->glow = surface;
+        renderer->full_redraw = TRUE;
+    }
+    surface->ascii_only = surface->glyphs != NULL;
+    COLORREF color = renderer->style.background;
+    DWORD pixel = (DWORD)GetRValue(color) << 16 | (DWORD)GetGValue(color) << 8 | GetBValue(color);
+    for (int i = 0; i < surface->width * surface->height; i++) surface->samples[i] = pixel;
+    return TRUE;
+}
+
+static DWORD add_light(DWORD rgb, DWORD light) {
+    DWORD rb = (rgb & 0x00ff00ff) + (light & 0x00ff00ff);
+    DWORD g = (rgb & 0x0000ff00) + (light & 0x0000ff00);
+    // The unused bits above each channel catch its carry before saturation.
+    DWORD rb_carry = rb & 0x01000100, g_carry = g & 0x00010000;
+    rb |= rb_carry - (rb_carry >> 8);
+    g |= g_carry - (g_carry >> 8);
+    return (rb & 0x00ff00ff) | (g & 0x0000ff00);
+}
+
+void renderer_glow_light(CellRenderer *renderer, double x, double y, double rx, double ry,
+                         COLORREF color, double strength, double core_radius, double core_strength) {
+    GlowSurface *surface = renderer->glow;
+    if (!surface || !isfinite(x) || !isfinite(y) || !isfinite(rx) || !isfinite(ry) ||
+        !isfinite(strength) || rx <= 0 || ry <= 0 || strength <= 0) return;
+    double sx = (double)renderer->cell_width / surface->step;
+    double sy = (double)renderer->cell_height / surface->step;
+    x *= sx; y *= sy; rx *= sx; ry *= sy;
+    if (!isfinite(x) || !isfinite(y) || !isfinite(rx) || !isfinite(ry) || rx <= 0 || ry <= 0) return;
+    int left = (int)max(0, min(surface->width, x - rx));
+    int right = (int)max(0, min(surface->width, x + rx + 1));
+    int top = (int)max(0, min(surface->height, y - ry));
+    int bottom = (int)max(0, min(surface->height, y + ry + 1));
+    if (left >= right || top >= bottom) return;
+
+    // Map distance to RGB once per light, including its optional brighter core.
+    DWORD ramp[GLOW_RAMP_STEPS];
+    strength = min(1.0, strength);
+    double core_ratio = isfinite(core_radius) ? max(0.01, min(1.0, core_radius)) : 0.01;
+    double core_scale = 1 / (core_ratio * core_ratio);
+    core_strength = isfinite(core_strength) ? max(0, min(1.0, core_strength)) : 0;
+    for (int i = 0; i < GLOW_RAMP_STEPS; i++) {
+        double edge = i / (double)(GLOW_RAMP_STEPS - 1);
+        double core = max(0, 1 - (1 - edge) * core_scale);
+        double light = min(1.0, strength * edge * edge * edge + core_strength * core * core * core);
+        ramp[i] = (DWORD)(GetRValue(color) * light) << 16 |
+                  (DWORD)(GetGValue(color) * light) << 8 | (DWORD)(GetBValue(color) * light);
+    }
+
+    double dx2[GLOW_MAX_SAMPLES];
+    for (int col = left; col < right; col++) {
+        double dx = (col + 0.5 - x) / rx;
+        dx2[col] = dx * dx;
+    }
+    for (int row = top; row < bottom; row++) {
+        double dy = (row + 0.5 - y) / ry;
+        double falloff_y = 1 - dy * dy;
+        if (falloff_y <= 0) continue;
+        DWORD *pixels = surface->samples + row * surface->width;
+        double half = rx * sqrt(falloff_y);
+        int first = (int)max(left, min(right, ceil(x - half - 0.5)));
+        int end = (int)max(first, min(right, floor(x + half + 0.5)));
+        for (int col = first; col < end; col++) {
+            double falloff = max(0, falloff_y - dx2[col]);
+            int index = (int)(falloff * (GLOW_RAMP_STEPS - 1) + 0.5);
+            pixels[col] = add_light(pixels[col], ramp[index]);
+        }
+    }
+}
+
 static void free_raster(RasterSurface *surface) {
     if (!surface) return;
     if (surface->dc) DeleteDC(surface->dc);
@@ -76,6 +251,7 @@ BOOL renderer_set_raster(CellRenderer *renderer, int width, int height, const ch
         free_raster(surface);
         renderer->raster = surface = new_surface;
         renderer_end_tiles(renderer);
+        renderer_end_glow(renderer);
         memcpy(surface->pixels, pixels, bytes);
         renderer->full_redraw = TRUE;
         return TRUE;
@@ -117,6 +293,7 @@ BOOL renderer_begin_tiles(CellRenderer *renderer, int span, DWORD groove) {
         span > INT_MAX / renderer->cell_width) return FALSE;
     renderer_end_tiles(renderer);
     renderer_end_raster(renderer);
+    renderer_end_glow(renderer);
     TileSurface *surface = calloc(1, sizeof *surface);
     if (!surface) return FALSE;
     renderer->tiles = surface;
@@ -210,6 +387,7 @@ void renderer_put(CellRenderer *renderer, int x, int y, WCHAR ch, COLORREF fg, C
     if (x < 0 || y < 0 || x >= renderer->cols || y >= renderer->rows) return;
     int index = y * renderer->cols + x;
     renderer->back[index] = make_cell(ch, fg, bg);
+    if (renderer->glow && ch != L' ' && (ch < 33 || ch > 126)) renderer->glow->ascii_only = FALSE;
     if (renderer->overlays) renderer->overlays[index] = (Cell){0};
 }
 
@@ -287,6 +465,189 @@ static void present_raster(CellRenderer *renderer, HDC dc) {
 }
 
 /* Малює лише змінені клітинки, групуючи їх у «пробіги» з однаковими кольорами */
+static void mark_glow_damage(CellRenderer *renderer, GlowSurface *surface) {
+    int step = surface->step, cw = renderer->cell_width, ch = renderer->cell_height;
+    int cols = renderer->cols;
+    memset(surface->damage, 0, (size_t)cols * renderer->rows);
+    for (int y = 0; y < surface->height; y++) {
+        int offset = y * surface->width;
+        DWORD *previous = surface->previous + offset;
+        const DWORD *current = surface->samples + offset;
+        int first_row = y * step / ch;
+        int last_row = min(renderer->rows - 1, ((y + 1) * step - 1) / ch);
+        for (int x = 0; x < surface->width;) {
+            if (previous[x] == current[x]) { x++; continue; }
+            int first = x;
+            do { x++; } while (x < surface->width && previous[x] != current[x]);
+            int left = first * step / cw;
+            int right = min(cols - 1, (x * step - 1) / cw);
+            for (int row = first_row; row <= last_row; row++)
+                memset(surface->damage + row * cols + left, 1, (size_t)(right - left + 1));
+        }
+    }
+}
+
+static DWORD dib_color(COLORREF color) {
+    return (DWORD)GetRValue(color) << 16 | (DWORD)GetGValue(color) << 8 | GetBValue(color);
+}
+
+static void compose_ascii_glow(const CellRenderer *renderer, GlowSurface *surface,
+                               int y, int rows, int first, int end) {
+    int cw = renderer->cell_width, ch = renderer->cell_height, step = surface->step;
+    int width = renderer->target_width, left = first * cw, right = min(end * cw, width);
+    int top = y * ch, height = min(rows * ch, renderer->target_height - top);
+    for (int line = 0; line < height; line++) {
+        int sy = (top + line) / step;
+        DWORD *destination = surface->strip + (size_t)line * width;
+        if (line && sy == (top + line - 1) / step) {
+            memcpy(destination + left, destination + left - width, (size_t)(right - left) * sizeof(DWORD));
+            continue;
+        }
+        const DWORD *source = surface->samples + sy * surface->width;
+        for (int x = left; x < right;) {
+            int sx = x / step, next = min(right, (sx + 1) * step);
+            DWORD pixel = source[sx];
+            do { destination[x++] = pixel; } while (x < next);
+        }
+    }
+
+    size_t area = (size_t)cw * ch;
+    for (int r = 0; r < rows; r++) {
+        const Cell *row = renderer->back + (y + r) * renderer->cols;
+        int lines = min(ch, height - r * ch);
+        for (int x = first; x < end; x++) {
+            WCHAR glyph = cell_char(&row[x]);
+            COLORREF paper = row[x].paper & RGB_MASK;
+            BOOL opaque = paper != renderer->style.background;
+            if (glyph == L' ' && !opaque) continue;
+            const unsigned char *mask = glyph >= 33 && glyph <= 126 ? surface->glyphs + glyph * area : NULL;
+            DWORD ink = dib_color(row[x].ink), bg = dib_color(paper);
+            int columns = min(cw, right - x * cw);
+            for (int iy = 0; iy < lines; iy++) {
+                DWORD *pixels = surface->strip + (size_t)(r * ch + iy) * width + x * cw;
+                for (int ix = 0; ix < columns; ix++) {
+                    if (opaque) pixels[ix] = bg;
+                    if (!mask) continue;
+                    unsigned alpha = mask[iy * cw + ix];
+                    if (!alpha) continue;
+                    alpha++;
+                    DWORD below = pixels[ix];
+                    DWORD rb = ((ink & 0x00ff00ff) * alpha + (below & 0x00ff00ff) * (256 - alpha)) >> 8;
+                    DWORD g = ((ink & 0x0000ff00) * alpha + (below & 0x0000ff00) * (256 - alpha)) >> 8;
+                    pixels[ix] = (rb & 0x00ff00ff) | (g & 0x0000ff00);
+                }
+            }
+        }
+    }
+}
+
+static BOOL compose_glow_strip(CellRenderer *renderer, GlowSurface *surface,
+                               int y, int rows, int first, int end) {
+    if (surface->ascii_only) {
+        compose_ascii_glow(renderer, surface, y, rows, first, end);
+        return TRUE;
+    }
+    HDC strip = surface->strip_dc;
+    int cw = renderer->cell_width, ch = renderer->cell_height, step = surface->step;
+    int left = first * cw, right = min(end * cw, renderer->target_width);
+    int top = y * ch, bottom = min(top + rows * ch, renderer->target_height);
+    int sx = left / step, sy = top / step;
+    int sw = (right - 1) / step + 1 - sx, sh = (bottom - 1) / step + 1 - sy;
+    if (!StretchBlt(strip, sx * step, sy * step - top, sw * step, sh * step,
+                   surface->samples_dc, sx, sy, sw, sh, SRCCOPY)) return FALSE;
+    COLORREF background = renderer->style.background;
+    for (int r = 0; r < rows; r++) {
+        const Cell *row = renderer->back + (y + r) * renderer->cols;
+        int line_y = r * ch;
+        for (int x = first; x < end;) {
+            WCHAR glyph = cell_char(&row[x]);
+            COLORREF paper = row[x].paper & RGB_MASK;
+            if (glyph == L' ' && paper == background) { x++; continue; }
+            COLORREF ink = row[x].ink & RGB_MASK;
+            int start = x;
+            do {
+                renderer->run[x - start] = cell_char(&row[x]);
+                x++;
+            } while (x < end && (row[x].paper & RGB_MASK) == paper &&
+                     ((row[x].ink & RGB_MASK) == ink || cell_char(&row[x]) == L' '));
+            RECT clip = {start * cw, line_y, x * cw, line_y + ch};
+            SetTextColor(strip, ink);
+            if (paper != background) SetBkColor(strip, paper);
+            if (!ExtTextOutW(strip, clip.left, line_y, ETO_CLIPPED | (paper != background ? ETO_OPAQUE : 0),
+                             &clip, renderer->run, x - start, renderer->dx)) return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static int glow_span_end(const unsigned char *damage, int cols, int first) {
+    int last = first;
+    for (int x = first + 1; x < cols && x - last <= 3; x++) {
+        if (damage[x]) last = x;
+    }
+    return last + 1;
+}
+
+static void present_glow(CellRenderer *renderer, HDC dc) {
+    GlowSurface *surface = renderer->glow;
+    HGDIOBJ font = surface->ascii_only ? NULL : SelectObject(surface->strip_dc, renderer->font);
+    if (!surface->ascii_only && !font) return;
+    BOOL full = renderer->full_redraw, complete = TRUE;
+    BOOL strip_pending = FALSE;
+    if (!full) mark_glow_damage(renderer, surface);
+    for (int y = 0; y < renderer->rows; y += GLOW_STRIP_ROWS) {
+        int offset = y * renderer->cols;
+        int rows = min(GLOW_STRIP_ROWS, renderer->rows - y);
+        unsigned char *damage = surface->damage + offset;
+        if (full) {
+            memset(damage, 1, (size_t)renderer->cols);
+        } else {
+            for (int r = 0; r < rows; r++) {
+                int line = offset + r * renderer->cols;
+                for (int x = 0; x < renderer->cols; x++)
+                    damage[x] |= surface->damage[line + x] ||
+                        !same(&renderer->back[line + x], &renderer->front[line + x]);
+            }
+        }
+        for (int x = 0; x < renderer->cols;) {
+            if (!damage[x]) { x++; continue; }
+            if (surface->ascii_only && strip_pending) {
+                GdiFlush();
+                strip_pending = FALSE;
+            }
+            int first = x;
+            x = glow_span_end(damage, renderer->cols, first);
+            if (!compose_glow_strip(renderer, surface, y, rows, first, x)) {
+                complete = FALSE;
+                memset(damage + first, 0, (size_t)(x - first));
+            }
+        }
+        // Only completed spans are copied to the wallpaper.
+        for (int x = 0; x < renderer->cols;) {
+            if (!damage[x]) { x++; continue; }
+            int first = x;
+            x = glow_span_end(damage, renderer->cols, first);
+            int left = first * renderer->cell_width, top = y * renderer->cell_height;
+            int right = min(x * renderer->cell_width, renderer->target_width);
+            int bottom = min((y + rows) * renderer->cell_height, renderer->target_height);
+            BOOL painted = BitBlt(dc, left, top, right - left, bottom - top, surface->strip_dc, left, 0, SRCCOPY);
+            if (painted) {
+                for (int r = 0; r < rows; r++) {
+                    int line = offset + r * renderer->cols + first;
+                    memcpy(renderer->front + line, renderer->back + line, (size_t)(x - first) * sizeof(Cell));
+                }
+            }
+            strip_pending |= painted;
+            complete &= painted;
+        }
+    }
+    GdiFlush();
+    if (font) SelectObject(surface->strip_dc, font);
+    if (complete) memcpy(surface->previous, surface->samples,
+                         (size_t)surface->width * surface->height * sizeof(DWORD));
+    renderer->full_redraw = !complete;
+}
+
 void renderer_present(CellRenderer *renderer, HDC dc) {
     if (renderer->raster) {
         present_raster(renderer, dc);
@@ -297,6 +658,11 @@ void renderer_present(CellRenderer *renderer, HDC dc) {
         return;
     }
     if (!renderer->back) return;
+    if (renderer->glow && !renderer->overlays) {
+        present_glow(renderer, dc);
+        return;
+    }
+    renderer_end_glow(renderer);
     // The run still paints its full background. Overprints add ink only.
     int previous_mode = SetBkMode(dc, TRANSPARENT);
     size_t count = (size_t)renderer->cols * renderer->rows;
@@ -425,6 +791,10 @@ const char *renderer_resize(CellRenderer *renderer, RenderTarget target) {
     } else {
         for (int i = 0; i < renderer->cols; i++) renderer->dx[i] = cw;
     }
+    if (resize || cw != renderer->cell_width || chh != renderer->cell_height ||
+        renderer->target_width != target.bounds.right - target.bounds.left ||
+        renderer->target_height != target.bounds.bottom - target.bounds.top)
+        renderer_end_glow(renderer);
     renderer->cell_width = cw; renderer->cell_height = chh;
     renderer->target_width = target.bounds.right - target.bounds.left;
     renderer->target_height = target.bounds.bottom - target.bounds.top;
@@ -446,6 +816,7 @@ void renderer_destroy(CellRenderer *renderer) {
     renderer_end_raster(renderer);
     renderer_end_tiles(renderer);
     renderer_end_overlays(renderer);
+    renderer_end_glow(renderer);
     if (renderer->font) DeleteObject(renderer->font);
     free(renderer->back);
     free(renderer->front);
