@@ -63,7 +63,8 @@
 #define ID_DISCOVER_PREVIOUS 555
 #define ID_DISCOVER_NEXT 556
 #define ID_DISCOVER_NEW_WORLD 557
-#define ID_DISCOVER_OPTION 560
+#define ID_DISCOVER_NEW_BOUQUET 558
+#define ID_DISCOVER_OPTION 582
 #define ID_DISCOVER_CARD 570
 #define ID_WEATHER_MAP 574
 #define ID_WEATHER_ZOOM_IN 575
@@ -203,7 +204,8 @@ typedef struct {
 
 static struct {
     HWND cards[DISCOVER_PAGE_SIZE], previous, next, page_number;
-    HWND image, title, description, back, wallpaper, restore, target, new_world, world_status;
+    HWND image, title, description, back, wallpaper, restore, target, new_world, world_status, new_bouquet;
+    HWND checkboxes[DISCOVER_MAX_OPTIONS];
     HWND weather_map, weather_status, weather_reading, weather_buttons[4], weather_set, weather_restore, weather_layer;
     HWND tooltip, tooltip_target;
     HWND labels[DISCOVER_MAX_OPTIONS], sliders[DISCOVER_MAX_OPTIONS];
@@ -610,8 +612,11 @@ static void show_discover_slider_value(size_t index, const DiscoverOption *optio
 }
 
 static void show_discover_option_value(size_t index, const DiscoverOption *option, int value) {
+    if (!option->label) return;
     int position = (value - option->min) / option->step;
-    if (option->slider) {
+    if (option->checkbox) {
+        SendMessageW(s_discover.checkboxes[index], BM_SETCHECK, value ? BST_CHECKED : BST_UNCHECKED, 0);
+    } else if (option->slider) {
         SendMessageW(s_discover.sliders[index], TBM_SETPOS, TRUE, position);
         show_discover_slider_value(index, option, value);
     } else {
@@ -631,6 +636,12 @@ static void configure_discover_options(void) {
     }
     for (size_t i = 0; i < count; i++) {
         const DiscoverOption *option = &options[i];
+        if (!option->label) continue;
+        if (option->checkbox) {
+            SetWindowTextW(s_discover.checkboxes[i], option->label);
+            show_discover_option_value(i, option, draft->edited.values[i]);
+            continue;
+        }
         SetWindowTextW(s_discover.labels[i], option->label);
         if (option->slider) {
             HWND slider = s_discover.sliders[i];
@@ -670,15 +681,11 @@ static void release_discover_variant(void) {
 
 static void refresh_discover_variant(void) {
     release_discover_variant();
-    size_t count;
-    const DiscoverOption *options = discover_options(s_discover.entry, &count);
-    for (size_t i = 0; i < count; i++) {
-        const DiscoverPreferences *edited = &s_discover.drafts.entries[s_discover.entry].edited;
-        if (options[i].choices && edited->values[i] != options[i].default_value) {
-            s_discover.variant = discover_variant_thumbnail(edited);
-            break;
-        }
-    }
+    DiscoverPreferences *edited = &s_discover.drafts.entries[s_discover.entry].edited;
+    if (discover_wallpaper_id(s_discover.entry) == IDR_DISCOVER_BOUQUET)
+        s_discover.variant = discover_bouquet_preview(edited);
+    else
+        s_discover.variant = discover_variant_thumbnail(edited);
     InvalidateRect(s_discover.image, NULL, FALSE);
 }
 
@@ -767,6 +774,8 @@ static WeatherCamera saved_weather_camera(void) {
 static void show_discover_controls(BOOL visible) {
     BOOL gallery = visible && !s_discover.detail;
     BOOL detail = visible && s_discover.detail;
+    BOOL bouquet_detail = detail && discover_wallpaper_id(s_discover.entry) == IDR_DISCOVER_BOUQUET;
+    if (!detail) release_discover_variant();
     BOOL alchemy_detail = detail && discover_wallpaper_id(s_discover.entry) == ID_DISCOVER_LEGACY_ALCHEMY;
     if (!alchemy_detail && !s_alchemy.save_draft) cancel_alchemy_start();
     HWND warning_target = alchemy_detail ? s_discover.title : NULL;
@@ -801,7 +810,8 @@ static void show_discover_controls(BOOL visible) {
     int preview = detail && !weather ? SW_SHOW : SW_HIDE;
     ShowWindow(s_discover.image, preview);
     ShowWindow(s_discover.title, preview);
-    ShowWindow(s_discover.description, preview);
+    ShowWindow(s_discover.description, bouquet_detail ? SW_HIDE : preview);
+    ShowWindow(s_discover.new_bouquet, bouquet_detail ? SW_SHOW : SW_HIDE);
     ShowWindow(s_discover.back, show);
     if (weather) {
         WeatherCamera camera;
@@ -825,12 +835,14 @@ static void show_discover_controls(BOOL visible) {
     size_t count;
     const DiscoverOption *options = discover_options(s_discover.entry, &count);
     for (size_t i = 0; i < DISCOVER_MAX_OPTIONS; i++) {
-        BOOL option_visible = detail && i < count;
+        BOOL option_visible = detail && i < count && options[i].label;
+        BOOL checkbox = option_visible && options[i].checkbox;
         BOOL slider = option_visible && options[i].slider;
-        ShowWindow(s_discover.labels[i], option_visible ? SW_SHOW : SW_HIDE);
+        ShowWindow(s_discover.checkboxes[i], checkbox ? SW_SHOW : SW_HIDE);
+        ShowWindow(s_discover.labels[i], option_visible && !checkbox ? SW_SHOW : SW_HIDE);
         ShowWindow(s_discover.sliders[i], slider ? SW_SHOW : SW_HIDE);
         ShowWindow(s_discover.values[i], slider ? SW_SHOW : SW_HIDE);
-        ShowWindow(s_discover.choices[i], option_visible && !slider ? SW_SHOW : SW_HIDE);
+        ShowWindow(s_discover.choices[i], option_visible && !slider && !checkbox ? SW_SHOW : SW_HIDE);
     }
     BOOL has_target = s_monitors.selected < s_monitors.active_count;
     BOOL can_set = detail && has_target && discover_wallpaper_id(s_discover.entry);
@@ -870,6 +882,8 @@ static void open_discover_entry(size_t entry) {
     if (discover_is_weather_map(entry)) {
         SetWindowTextW(s_heading, discover_name(entry));
         show_page_hint(discover_description(entry));
+    } else if (discover_wallpaper_id(entry) == IDR_DISCOVER_BOUQUET) {
+        show_page_hint(discover_description(entry));
     }
     configure_discover_options();
     show_discover_controls(TRUE);
@@ -881,7 +895,6 @@ static void back_to_discover_gallery(void) {
     s_discover.detail = FALSE;
     set_page_heading(PAGE_DISCOVER);
     show_page_hint(page_hint(PAGE_DISCOVER));
-    release_discover_variant();
     show_discover_controls(TRUE);
     SetFocus(s_discover.cards[s_discover.entry % DISCOVER_PAGE_SIZE]);
 }
@@ -2378,15 +2391,29 @@ static BOOL apply_discover_wallpaper(unsigned wallpaper, LegacyVisualizer *prepa
     if (wallpaper) choices.wallpaper = TRUE;
     BOOL shared_mode = stored.shared;
     int shared = shared_mode && wallpaper != stored.wallpaper_scene ? (int)wallpaper : -1;
+    size_t entry = discover_wallpaper_entry(wallpaper);
+    DiscoverDrafts applied = {0};
+    DiscoverPreferenceDraft *draft = entry < discover_count() ? &s_discover.drafts.entries[entry] : NULL;
+    if (draft) applied.entries[entry] = *draft;
     BOOL saved = settings_save_monitor_drafts(s_ini, &persisted, choices, &edit,
-        update_display ? 1 : 0, -1, shared, save_camera && shared_mode ? &camera : NULL, NULL);
+        update_display ? 1 : 0, -1, shared, save_camera && shared_mode ? &camera : NULL, &applied);
     monitor_profiles_free(&stored);
     if (!saved) {
         MessageBoxW(s_window, L"Could not set the wallpaper.", L"AsciiWall", MB_OK | MB_ICONERROR);
         return FALSE;
     }
 
-    // Merge the immediate action into the saved baseline without committing the Settings draft.
+    // Merge the applied scene and assignment into the saved baseline. Other drafts can still be saved or cancelled.
+    if (draft && draft->loaded) {
+        discover_read_preferences(&draft->saved, entry, s_ini);
+        if (memcmp(draft->saved.values, draft->edited.values, sizeof draft->edited.values)) {
+            draft->edited = draft->saved;
+            if (s_discover.entry == entry) {
+                configure_discover_options();
+                refresh_discover_variant();
+            }
+        }
+    }
     if (shared_mode) s_monitors.shared_wallpaper = s_monitors.saved_shared_wallpaper = wallpaper;
     if (!shared_mode && !row->edit.reassign) row->edit.wallpaper_changed = FALSE;
     if (edit.enabled_changed && !row->edit.reassign) row->edit.enabled_changed = FALSE;
@@ -2400,6 +2427,7 @@ static BOOL apply_discover_wallpaper(unsigned wallpaper, LegacyVisualizer *prepa
     refresh_monitor_rows(TRUE);
     show_discover_controls(TRUE);
     update_draft_status(NULL);
+    if (wallpaper && !IsWindowEnabled(s_save)) SetWindowTextW(s_status, L"Wallpaper applied");
     return TRUE;
 }
 
@@ -2451,7 +2479,8 @@ static void change_discover_option(size_t index, int value) {
     DiscoverPreferences *edited = &s_discover.drafts.entries[s_discover.entry].edited;
     if (value == edited->values[index]) return;
     edited->values[index] = value;
-    if (options[index].choices) refresh_discover_variant();
+    if (options[index].choices || discover_wallpaper_id(s_discover.entry) == IDR_DISCOVER_BOUQUET)
+        refresh_discover_variant();
     show_discover_option_value(index, &options[index], value);
     update_draft_status(NULL);
 }
@@ -2705,8 +2734,11 @@ static BOOL build_discover_controls(HWND h) {
     size_t max_options = 0;
     for (size_t i = 0; i < discover_count(); i++) {
         size_t count;
-        discover_options(i, &count);
-        max_options = max(max_options, count);
+        const DiscoverOption *options = discover_options(i, &count);
+        for (size_t j = 0; j < count; j++)
+            if (options[j].label && !options[j].checkbox &&
+                !(discover_wallpaper_id(i) == IDR_DISCOVER_BOUQUET && j == DISCOVER_BOUQUET_BASE))
+                max_options = max(max_options, j + 1);
     }
     if (max_options > DISCOVER_MAX_OPTIONS) return FALSE;
     for (size_t i = 0; i < max_options; i++) {
@@ -2721,7 +2753,19 @@ static BOOL build_discover_controls(HWND h) {
             !create_child(h, &s_discover.values[i], 0, L"STATIC", L"", WS_CHILD | SS_CENTERIMAGE,
                 718, y, 36, 26, -1)) return FALSE;
     }
-    return create_child(h, &s_discover.new_world, 0, L"BUTTON", L"New world",
+    for (size_t i = DISCOVER_BOUQUET_FIRST_SPECIES; i < DISCOVER_BOUQUET_BASE; i++) {
+        int j = (int)i - DISCOVER_BOUQUET_FIRST_SPECIES;
+        if (!create_child(h, &s_discover.checkboxes[i], 0, L"BUTTON", L"",
+                tab | BS_AUTOCHECKBOX, 532 + (j % 2) * 112, 191 + (j / 2) * 16, 112, 17,
+                ID_DISCOVER_OPTION + (int)i)) return FALSE;
+    }
+    return create_child(h, &s_discover.labels[DISCOVER_BOUQUET_BASE], 0, L"STATIC", L"", WS_CHILD | SS_CENTERIMAGE,
+            326, 347, 38, 28, -1) &&
+        create_child(h, &s_discover.choices[DISCOVER_BOUQUET_BASE], 0, WC_COMBOBOXW, L"",
+            combo, 367, 347, 143, 120, ID_DISCOVER_OPTION + DISCOVER_BOUQUET_BASE) &&
+        create_child(h, &s_discover.new_bouquet, 0, L"BUTTON", L"New bouquet",
+            tab, 413, 380, 97, 28, ID_DISCOVER_NEW_BOUQUET) &&
+        create_child(h, &s_discover.new_world, 0, L"BUTTON", L"New world",
             tab, 532, 264, 156, 30, ID_DISCOVER_NEW_WORLD) &&
         create_child(h, &s_discover.world_status, 0, L"STATIC", L"Creating new world\x2026",
             WS_CHILD | SS_LEFT | SS_CENTERIMAGE, 532, 302, 222, 26, -1) &&
@@ -3218,7 +3262,24 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             show_world_status(TRUE);
             return 0;
         }
-        if (notification == CBN_SELCHANGE && id >= ID_DISCOVER_OPTION &&
+        if (s_current_category == CATEGORY_DISCOVER && s_discover.detail &&
+            discover_wallpaper_id(s_discover.entry) == IDR_DISCOVER_BOUQUET && notification == BN_CLICKED) {
+            if (id == ID_DISCOVER_NEW_BOUQUET) {
+                const DiscoverPreferences *edited = &s_discover.drafts.entries[s_discover.entry].edited;
+                change_discover_option(DISCOVER_BOUQUET_SEED,
+                    discover_new_bouquet_seed(edited->values[DISCOVER_BOUQUET_SEED]));
+                return 0;
+            }
+            if (id >= ID_DISCOVER_OPTION + DISCOVER_BOUQUET_FIRST_SPECIES &&
+                id < ID_DISCOVER_OPTION + DISCOVER_BOUQUET_BASE) {
+                size_t index = id - ID_DISCOVER_OPTION;
+                if ((HWND)l == s_discover.checkboxes[index]) {
+                    change_discover_option(index, checked((HWND)l));
+                    return 0;
+                }
+            }
+        }
+        if (l && notification == CBN_SELCHANGE && id >= ID_DISCOVER_OPTION &&
             id < ID_DISCOVER_OPTION + DISCOVER_MAX_OPTIONS) {
             size_t index = id - ID_DISCOVER_OPTION, count;
             const DiscoverOption *options = discover_options(s_discover.entry, &count);
@@ -3602,7 +3663,8 @@ BOOL settings_ui_translate(MSG *message) {
     if (message->message == WM_KEYDOWN) {
         if (message->wParam == VK_RETURN && s_current_category == CATEGORY_DISCOVER) {
             int id = GetDlgCtrlID(message->hwnd);
-            if (id == ID_DISCOVER_BACK || id == ID_DISCOVER_PREVIOUS || id == ID_DISCOVER_NEXT || id == ID_DISCOVER_NEW_WORLD ||
+            if (id == ID_DISCOVER_BACK || id == ID_DISCOVER_PREVIOUS || id == ID_DISCOVER_NEXT || id == ID_DISCOVER_WALLPAPER ||
+                id == ID_DISCOVER_NEW_WORLD || id == ID_DISCOVER_NEW_BOUQUET ||
                 (id >= ID_DISCOVER_CARD && id < ID_DISCOVER_CARD + DISCOVER_PAGE_SIZE) ||
                 (id >= ID_WEATHER_ZOOM_IN && id <= ID_WEATHER_RESTORE)) {
                 SendMessageW(message->hwnd, BM_CLICK, 0, 0);

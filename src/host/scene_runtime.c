@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include "scene_runtime.h"
+#include "../discover/bouquet_render.h"
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
@@ -44,6 +45,7 @@ static void draw_error(SceneRuntime *scene) {          /* помилка сце�
         renderer_end_raster(renderer);
         renderer_end_tiles(renderer);
         renderer_end_glow(renderer);
+        renderer_end_cell_paint(renderer);
         renderer_clear(renderer, renderer->style.background);
     }
     const unsigned char *s = (const unsigned char *)scene->error, *e = s + strlen(scene->error);
@@ -510,6 +512,7 @@ BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, Render
     lua_pushglobaltable(L);
     luaL_setfuncs(L, api, 0);
     lua_pop(L, 1);
+    bouquet_register(L, renderer);
 
     if (len >= 3 && !memcmp(code, "\xEF\xBB\xBF", 3)) { code += 3; len -= 3; }  /* UTF-8 BOM */
     int rc = luaL_loadbufferx(L, code, len, "=scene", "t");
@@ -540,6 +543,7 @@ BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, Render
     renderer_end_tiles(renderer);
     renderer_end_raster(renderer);
     renderer_end_glow(renderer);
+    renderer_end_cell_paint(renderer);
     renderer_end_overlays(renderer);
     if (!call_init(scene, L)) {
         char error[sizeof scene->error];
@@ -547,6 +551,7 @@ BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, Render
         lua_close(L);
         renderer_end_overlays(renderer);
         renderer_end_glow(renderer);
+        renderer_end_cell_paint(renderer);
         renderer->style = previous_style;
         if (!scene_resize_renderer(scene, target) || (scene->lua && !call_init(scene, scene->lua))) {
             scene->running = FALSE;
@@ -637,6 +642,7 @@ void scene_frame(SceneRuntime *scene, double t, double dt, const SceneInput *inp
 
 void scene_close(SceneRuntime *scene) {
     if (scene->lua) lua_close(scene->lua);
+    if (scene->renderer) renderer_end_cell_paint(scene->renderer);
     free(scene->settings);
     scene->settings = NULL;
     scene->setting_count = 0;

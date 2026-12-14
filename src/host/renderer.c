@@ -53,6 +53,34 @@ typedef struct GlowSurface {
 
 enum { GLOW_MAX_SAMPLES = 448, GLOW_RAMP_STEPS = 256, GLOW_STRIP_ROWS = 3 };
 
+enum { CELL_PAINT_MIN_SLOTS = 48, CELL_PAINT_SLOTS = 128, CELL_PAINT_BYTES = 384 * 1024, CELL_PAINT_VARIANTS = 4 };
+
+typedef struct CellPaintCache {
+    HDC glyph_dc, row_dc;
+    HBITMAP glyph_image, row_image;
+    DWORD *glyph, *row, *tiles;
+    size_t slots;
+    Cell keys[CELL_PAINT_SLOTS];
+    BOOL occupied[CELL_PAINT_SLOTS];
+} CellPaintCache;
+
+static void free_cell_paint(CellRenderer *renderer) {
+    CellPaintCache *cache = renderer->cell_paint;
+    if (!cache) return;
+    if (cache->glyph_dc) DeleteDC(cache->glyph_dc);
+    if (cache->row_dc) DeleteDC(cache->row_dc);
+    if (cache->glyph_image) DeleteObject(cache->glyph_image);
+    if (cache->row_image) DeleteObject(cache->row_image);
+    free(cache->tiles);
+    free(cache);
+    renderer->cell_paint = NULL;
+}
+
+void renderer_end_cell_paint(CellRenderer *renderer) {
+    free_cell_paint(renderer);
+    renderer->cache_cell_paint = FALSE;
+}
+
 static void free_glow(GlowSurface *surface) {
     if (!surface) return;
     if (surface->samples_dc) DeleteDC(surface->samples_dc);
@@ -72,7 +100,7 @@ void renderer_end_glow(CellRenderer *renderer) {
     renderer->full_redraw = TRUE;
 }
 
-static HBITMAP glow_bitmap(HDC dc, int width, int height, void **pixels) {
+static HBITMAP select_dib(HDC dc, int width, int height, void **pixels) {
     BITMAPINFO info = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER),
         .biWidth = width, .biHeight = -height, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB }};
     HBITMAP image = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, pixels, NULL, 0);
@@ -90,7 +118,7 @@ static unsigned char *make_glow_glyphs(CellRenderer *renderer) {
     if (!glyphs) return NULL;
     HDC dc = CreateCompatibleDC(NULL);
     void *bits = NULL;
-    HBITMAP image = dc ? glow_bitmap(dc, cw, ch, &bits) : NULL;
+    HBITMAP image = dc ? select_dib(dc, cw, ch, &bits) : NULL;
     BOOL ready = image && bits && SelectObject(dc, renderer->font);
     if (ready) {
         SetBkColor(dc, RGB(0, 0, 0));
@@ -132,9 +160,9 @@ BOOL renderer_begin_glow(CellRenderer *renderer) {
         surface->strip_dc = CreateCompatibleDC(NULL);
         void *samples = NULL, *strip = NULL;
         if (surface->samples_dc)
-            surface->samples_image = glow_bitmap(surface->samples_dc, surface->width, surface->height, &samples);
+            surface->samples_image = select_dib(surface->samples_dc, surface->width, surface->height, &samples);
         if (surface->strip_dc)
-            surface->strip_image = glow_bitmap(surface->strip_dc, width, renderer->cell_height * GLOW_STRIP_ROWS, &strip);
+            surface->strip_image = select_dib(surface->strip_dc, width, renderer->cell_height * GLOW_STRIP_ROWS, &strip);
         if (!surface->previous || !surface->damage || !surface->samples_image || !samples ||
             !surface->strip_image || !strip) {
             free_glow(surface);
@@ -648,6 +676,130 @@ static void present_glow(CellRenderer *renderer, HDC dc) {
     renderer->full_redraw = !complete;
 }
 
+static size_t cell_paint_capacity(const CellRenderer *renderer) {
+    size_t area = (size_t)renderer->cell_width * renderer->cell_height;
+    return area ? min(CELL_PAINT_SLOTS, CELL_PAINT_BYTES / (CELL_PAINT_VARIANTS * sizeof(DWORD)) / area) : 0;
+}
+
+static BOOL create_cell_paint(CellRenderer *renderer, HDC target, size_t slots) {
+    if (GetDeviceCaps(target, BITSPIXEL) != 32) return FALSE;
+    size_t area = (size_t)renderer->cell_width * renderer->cell_height;
+    CellPaintCache *cache = calloc(1, sizeof *cache);
+    if (!cache) return FALSE;
+    renderer->cell_paint = cache;
+    cache->slots = slots;
+    cache->tiles = malloc(cache->slots * area * CELL_PAINT_VARIANTS * sizeof(DWORD));
+    cache->glyph_dc = CreateCompatibleDC(target);
+    cache->row_dc = CreateCompatibleDC(target);
+    void *glyph = NULL, *row = NULL;
+    if (cache->glyph_dc)
+        cache->glyph_image = select_dib(cache->glyph_dc, 3 * renderer->cell_width, renderer->cell_height, &glyph);
+    if (cache->row_dc)
+        cache->row_image = select_dib(cache->row_dc, renderer->cols * renderer->cell_width, renderer->cell_height, &row);
+    if (!cache->tiles || !glyph || !row || !SelectObject(cache->glyph_dc, renderer->font) ||
+        !SelectObject(cache->row_dc, renderer->font)) return FALSE;
+    cache->glyph = glyph;
+    cache->row = row;
+    SetBkMode(cache->glyph_dc, TRANSPARENT);
+    SetBkMode(cache->row_dc, TRANSPARENT);
+    return TRUE;
+}
+
+static const DWORD *cell_tile(CellPaintCache *cache, const Cell *cell, int width, int height) {
+    size_t area = (size_t)width * height;
+    DWORD hash = cell->ink * 0x9e3779b9u ^ cell->paper * 0x85ebca6bu;
+    size_t start = (hash ^ (hash >> 16)) % cache->slots;
+    size_t slot = start;
+    do {
+        if (!cache->occupied[slot]) break;
+        if (same(&cache->keys[slot], cell)) return cache->tiles + slot * area * CELL_PAINT_VARIANTS;
+        if (++slot == cache->slots) slot = 0;
+    } while (slot != start);
+
+    WCHAR glyph = cell_char(cell);
+    DWORD *tile = cache->tiles + slot * area * CELL_PAINT_VARIANTS;
+    SetTextColor(cache->glyph_dc, cell->ink & RGB_MASK);
+    SetBkColor(cache->glyph_dc, cell->paper & RGB_MASK);
+    RECT bounds = {0, 0, width, height};
+    if (!ExtTextOutW(cache->glyph_dc, 0, 0, ETO_OPAQUE | ETO_CLIPPED, &bounds, &glyph, 1, &width) ||
+        !GdiFlush()) return NULL;
+    for (int y = 0; y < height; y++)
+        memcpy(tile + (size_t)y * width, cache->glyph + (size_t)y * 3 * width, (size_t)width * sizeof *tile);
+    // ClearType can spread ink across a cell boundary in a GDI text run.
+    // Keep the isolated glyph and its first, middle and last forms.
+    WCHAR glyphs[] = { glyph, glyph, glyph };
+    int advances[] = { width, width, width };
+    bounds.right = 3 * width;
+    if (!ExtTextOutW(cache->glyph_dc, 0, 0, ETO_OPAQUE | ETO_CLIPPED, &bounds, glyphs, 3, advances) ||
+        !GdiFlush()) return NULL;
+    for (int form = 0; form < 3; form++)
+        for (int y = 0; y < height; y++)
+            memcpy(tile + (form + 1) * area + (size_t)y * width,
+                   cache->glyph + ((size_t)y * 3 + form) * width, (size_t)width * sizeof *tile);
+    cache->keys[slot] = *cell;
+    cache->occupied[slot] = TRUE;
+    return tile;
+}
+
+static BOOL present_cell_paint(CellRenderer *renderer, HDC dc, size_t slots) {
+    if (!renderer->cell_paint && !create_cell_paint(renderer, dc, slots)) return FALSE;
+    CellPaintCache *cache = renderer->cell_paint;
+    int cols = renderer->cols, cw = renderer->cell_width, ch = renderer->cell_height;
+    int stride = cols * cw;
+    for (int y = 0; y < renderer->rows; y++) {
+        const Cell *back = renderer->back + (size_t)y * cols;
+        Cell *front = renderer->front + (size_t)y * cols;
+        int left = -1;
+        for (int x = 0; x <= cols;) {
+            if (x == cols || (!renderer->full_redraw && same(&back[x], &front[x]))) {
+                if (left >= 0) {
+                    int width = min(x * cw, renderer->target_width) - left * cw;
+                    int height = min(ch, renderer->target_height - y * ch);
+                    if (!BitBlt(dc, left * cw, y * ch, width, height, cache->row_dc, left * cw, 0, SRCCOPY) ||
+                        !GdiFlush()) return FALSE;
+                    left = -1;
+                }
+                x++;
+                continue;
+            }
+            if (left < 0) left = x;
+            int last = x, end = x;
+            COLORREF ink = back[x].ink & RGB_MASK, paper = back[x].paper & RGB_MASK;
+            for (; end < cols && (back[end].ink & RGB_MASK) == ink && (back[end].paper & RGB_MASK) == paper; end++) {
+                if (renderer->full_redraw || !same(&back[end], &front[end])) last = end;
+                else if (end - last > 3) break;
+            }
+            WCHAR glyph = cell_char(&back[x]);
+            BOOL repeated = TRUE;
+            for (int i = x; i <= last; i++) {
+                renderer->run[i - x] = cell_char(&back[i]);
+                repeated &= renderer->run[i - x] == glyph;
+            }
+            if (repeated) {
+                const DWORD *tile = cell_tile(cache, &back[x], cw, ch);
+                if (!tile) return FALSE;
+                size_t area = (size_t)cw * ch;
+                for (int i = x; i <= last; i++) {
+                    size_t form = x == last ? 0 : i == x ? 1 : i == last ? 3 : 2;
+                    for (int py = 0; py < ch; py++)
+                        memcpy(cache->row + (size_t)py * stride + i * cw,
+                               tile + form * area + (size_t)py * cw, (size_t)cw * sizeof *tile);
+                }
+            } else {
+                RECT bounds = { x * cw, 0, (last + 1) * cw, ch };
+                SetTextColor(cache->row_dc, ink);
+                SetBkColor(cache->row_dc, paper);
+                if (!ExtTextOutW(cache->row_dc, bounds.left, 0, ETO_OPAQUE | ETO_CLIPPED,
+                                 &bounds, renderer->run, last - x + 1, renderer->dx) || !GdiFlush()) return FALSE;
+            }
+            memcpy(front + x, back + x, (size_t)(last - x + 1) * sizeof *front);
+            x = last + 1;
+        }
+    }
+    renderer->full_redraw = FALSE;
+    return TRUE;
+}
+
 void renderer_present(CellRenderer *renderer, HDC dc) {
     if (renderer->raster) {
         present_raster(renderer, dc);
@@ -663,6 +815,15 @@ void renderer_present(CellRenderer *renderer, HDC dc) {
         return;
     }
     renderer_end_glow(renderer);
+    if (renderer->cache_cell_paint && !renderer->overlays) {
+        size_t slots = renderer->cell_paint ? renderer->cell_paint->slots : cell_paint_capacity(renderer);
+        // A smaller atlas repeatedly rasterizes the same colors during orbit.
+        if (slots >= CELL_PAINT_MIN_SLOTS) {
+            if (present_cell_paint(renderer, dc, slots)) return;
+            renderer_end_cell_paint(renderer);
+            renderer->full_redraw = TRUE;
+        }
+    }
     // The run still paints its full background. Overprints add ink only.
     int previous_mode = SetBkMode(dc, TRANSPARENT);
     size_t count = (size_t)renderer->cols * renderer->rows;
@@ -781,6 +942,7 @@ const char *renderer_resize(CellRenderer *renderer, RenderTarget target) {
     if (wall_dc) ReleaseDC(target.window, wall_dc);
 
     if (resize || cw != renderer->cell_width || chh != renderer->cell_height) renderer_end_tiles(renderer);
+    free_cell_paint(renderer);
     if (renderer->font) DeleteObject(renderer->font);
     renderer->font = f;
     if (resize) {
@@ -817,6 +979,7 @@ void renderer_destroy(CellRenderer *renderer) {
     renderer_end_tiles(renderer);
     renderer_end_overlays(renderer);
     renderer_end_glow(renderer);
+    renderer_end_cell_paint(renderer);
     if (renderer->font) DeleteObject(renderer->font);
     free(renderer->back);
     free(renderer->front);

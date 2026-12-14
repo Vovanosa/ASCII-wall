@@ -305,19 +305,33 @@ BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared,
     if (!settings_file_directory(ini, directory) || !GetTempFileNameW(directory, L"awi", 0, temporary))
         return FALSE;
 
-    // Start from the latest file so edits to untouched settings survive Save.
-    BOOL written = CopyFileW(ini, temporary, FALSE)
-        && write_settings(temporary, NULL, shared, choices, FALSE)
-        && (shared_mode < 0 || WritePrivateProfileStringW(L"monitors", L"shared",
-                                                         shared_mode ? L"1" : L"0", temporary))
-        && (shared_wallpaper < 0 || write_ini_choice(temporary, L"monitors", L"wallpaper_scene",
-                                                     shared_wallpaper, -1))
-        && (!shared_weather_view || weather_camera_write(temporary, L"monitors", *shared_weather_view))
-        && (!count || write_monitor_settings(temporary, monitors, count))
-        && discover_write_drafts(temporary, discover);
-    WritePrivateProfileStringW(NULL, NULL, NULL, temporary);
-    if (written) written = MoveFileExW(temporary, ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    if (!written) DeleteFileW(temporary);
-    else WritePrivateProfileStringW(NULL, NULL, NULL, ini);
-    return written;
+    static const DWORD retry_delays[] = {10, 20, 40, 80};
+    for (size_t attempt = 0;; attempt++) {
+        // Rebase each attempt so edits to untouched settings survive a retry.
+        BOOL written = CopyFileW(ini, temporary, FALSE)
+            && write_settings(temporary, NULL, shared, choices, FALSE)
+            && (shared_mode < 0 || WritePrivateProfileStringW(L"monitors", L"shared",
+                                                             shared_mode ? L"1" : L"0", temporary))
+            && (shared_wallpaper < 0 || write_ini_choice(temporary, L"monitors", L"wallpaper_scene",
+                                                         shared_wallpaper, -1))
+            && (!shared_weather_view || weather_camera_write(temporary, L"monitors", *shared_weather_view))
+            && (!count || write_monitor_settings(temporary, monitors, count))
+            && discover_write_drafts(temporary, discover);
+        DWORD error = written ? ERROR_SUCCESS : GetLastError();
+        WritePrivateProfileStringW(NULL, NULL, NULL, temporary);
+        if (written) {
+            if (MoveFileExW(temporary, ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                WritePrivateProfileStringW(NULL, NULL, NULL, ini);
+                return TRUE;
+            }
+            error = GetLastError();
+        }
+        // MoveFileEx can report access denied while another process has the INI open.
+        if (attempt == ARRAYSIZE(retry_delays) ||
+            (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION && error != ERROR_ACCESS_DENIED))
+            break;
+        Sleep(retry_delays[attempt]);
+    }
+    DeleteFileW(temporary);
+    return FALSE;
 }

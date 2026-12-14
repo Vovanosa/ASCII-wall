@@ -102,6 +102,14 @@ zero removes the current along that axis.
 Higher Plankton density adds particles and makes click and spontaneous blooms
 larger.
 
+Wildflower Bouquet arranges daisies, poppies, cornflowers, sunflowers,
+lavender, tulips, and roses in 3D ASCII art. Left-drag on the desktop to orbit
+and tilt, and scroll to zoom. Pick the species and a Stem count from 5 to 25.
+Choose Vase, Paper wrap, or Tied stems under Base. Set Wind speed to 0% for
+a still bouquet, or clear every species for foliage only.
+New bouquet previews a fresh arrangement. Set wallpaper saves and applies the
+arrangement shown in the preview.
+
 Windows Alchemy runs the original full-color Alchemy effect from the optional
 Windows Media Player Legacy feature. It reacts to your default Windows audio
 output. Hover over the yellow title for details about its high RAM use and
@@ -122,8 +130,9 @@ all enabled displays in shared mode. The map uses the NOAA GFS forecast time
 closest to the current time and updates airport readings about every 30 minutes
 while in use. The last downloaded grids are available offline.
 
-Set wallpaper uses the saved sharing mode and the current display selected in
-Monitors. Discover stays active while you edit regular scene settings or choose a
+Set wallpaper saves the open Discover scene's tuning and applies the scene using
+the saved sharing mode and the current display selected in Monitors. Discover
+stays active while you edit regular scene settings or choose a
 preset. Save restores the regular wallpaper for the scene you edited. Use Restore
 regular wallpaper in Discover to switch back immediately.
 Save applies changes to an experience's tuning on every display using it, and

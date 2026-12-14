@@ -124,6 +124,25 @@ static FILETIME file_time(const WCHAR *path) {
     return GetFileAttributesExW(path, GetFileExInfoStandard, &a) ? a.ftLastWriteTime : z;
 }
 
+static BOOL read_settings_revision(BY_HANDLE_FILE_INFORMATION *revision) {
+    HANDLE settings = CreateFileW(g.ini, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (settings == INVALID_HANDLE_VALUE) return FALSE;
+    BOOL ready = GetFileInformationByHandle(settings, revision);
+    CloseHandle(settings);
+    return ready;
+}
+
+// The profile APIs read by path. Verify that the name still refers to the same
+// revision before applying those reads, while letting another process save.
+static BOOL settings_read_current(const BY_HANDLE_FILE_INFORMATION *before) {
+    BY_HANDLE_FILE_INFORMATION after;
+    return read_settings_revision(&after) && before->dwVolumeSerialNumber == after.dwVolumeSerialNumber &&
+        before->nFileIndexHigh == after.nFileIndexHigh && before->nFileIndexLow == after.nFileIndexLow &&
+        before->nFileSizeHigh == after.nFileSizeHigh && before->nFileSizeLow == after.nFileSizeLow &&
+        CompareFileTime(&before->ftLastWriteTime, &after.ftLastWriteTime) == 0;
+}
+
 static BOOL initialize_settings_path(void) {
     WCHAR appdata[MAX_PATH], source[MAX_PATH];
     if (FAILED(SHGetFolderPathW(NULL, CSIDL_APPDATA | CSIDL_FLAG_CREATE,
@@ -432,34 +451,60 @@ static void configure_live_conditions(BOOL same_scene, BOOL scene_file_changed) 
     else if (active && new_source) SetTimer(g.ctl, TM_WEATHER, 100, NULL);
 }
 
-static void read_ini(void) {
-    WCHAR rel[MAX_PATH];
-    GetPrivateProfileStringW(L"engine", L"scene", L"scenes\\campfire.lua", rel, MAX_PATH, g.ini);
-    if (rel[0] && rel[1] == L':') wcscpy(g.scene, rel);
-    else { wcscpy(g.scene, g.dir); wcscat(g.scene, L"\\"); wcscat(g.scene, rel); }
-    g.fps         = GetPrivateProfileIntW(L"engine", L"fps", 15, g.ini);
-    g.fps_battery = GetPrivateProfileIntW(L"engine", L"fps_battery", 8, g.ini);
-    g.enabled     = GetPrivateProfileIntW(L"engine", L"enabled", 1, g.ini) != 0;
-    g.mouse_interactions =
-        GetPrivateProfileIntW(L"engine", L"mouse_interactions", 1, g.ini) != 0;
-    g.ini_time = file_time(g.ini);
+typedef struct {
+    WCHAR scene[MAX_PATH];
+    int fps, fps_battery;
+    BOOL enabled, mouse_interactions;
+} EngineSettings;
+
+static EngineSettings read_ini(BOOL available) {
+    EngineSettings engine = { .fps = 15, .fps_battery = 8, .enabled = TRUE, .mouse_interactions = TRUE };
+    WCHAR rel[MAX_PATH] = L"scenes\\campfire.lua";
+    if (available) {
+        GetPrivateProfileStringW(L"engine", L"scene", L"scenes\\campfire.lua", rel, MAX_PATH, g.ini);
+        engine.fps = GetPrivateProfileIntW(L"engine", L"fps", engine.fps, g.ini);
+        engine.fps_battery = GetPrivateProfileIntW(L"engine", L"fps_battery", engine.fps_battery, g.ini);
+        engine.enabled = GetPrivateProfileIntW(L"engine", L"enabled", 1, g.ini) != 0;
+        engine.mouse_interactions = GetPrivateProfileIntW(L"engine", L"mouse_interactions", 1, g.ini) != 0;
+    }
+    if (rel[0] && rel[1] == L':') wcscpy(engine.scene, rel);
+    else if (!join_path(engine.scene, ARRAYSIZE(engine.scene), g.dir, rel))
+        join_path(engine.scene, ARRAYSIZE(engine.scene), g.dir, L"scenes\\campfire.lua");
+    return engine;
 }
 
-static void sync_wallpaper(void);
+static void apply_engine(const EngineSettings *engine) {
+    wcscpy(g.scene, engine->scene);
+    g.fps = engine->fps;
+    g.fps_battery = engine->fps_battery;
+    g.enabled = engine->enabled;
+    g.mouse_interactions = engine->mouse_interactions;
+}
+
+static BOOL sync_wallpaper(void);
+static BOOL sync_wallpaper_settings(const EngineSettings *engine, const BY_HANDLE_FILE_INFORMATION *revision);
 
 static void check_reload(void) {
-    FILETIME ti = file_time(g.ini);
-    BOOL ini_changed = CompareFileTime(&ti, &g.ini_time) != 0;
+    BY_HANDLE_FILE_INFORMATION revision;
+    if (!read_settings_revision(&revision)) {
+        SetTimer(g.ctl, TM_RELOAD, 300, NULL);
+        return;
+    }
+    BOOL ini_changed = CompareFileTime(&revision.ftLastWriteTime, &g.ini_time) != 0;
     BOOL same_scene = TRUE;
     if (ini_changed) {
         int previous_fps = target_fps();
-        WCHAR previous_scene[MAX_PATH];
-        wcscpy(previous_scene, g.scene);
-        read_ini();
-        same_scene = !_wcsicmp(previous_scene, g.scene);
-        if (!g.screen_saver) sync_wallpaper();
+        EngineSettings engine = read_ini(TRUE);
+        same_scene = !_wcsicmp(engine.scene, g.scene);
+        BOOL ready = g.screen_saver ? settings_read_current(&revision) : sync_wallpaper_settings(&engine, &revision);
+        if (!ready) {
+            SetTimer(g.ctl, TM_RELOAD, 300, NULL);
+            return;
+        }
+        if (g.screen_saver) apply_engine(&engine);
         update_mouse_hook();
         if (target_fps() != previous_fps) set_running(TRUE);
+        g.ini_time = revision.ftLastWriteTime;
     }
     FILETIME ts = file_time(g.scene);
     BOOL scene_file_changed = !same_scene || CompareFileTime(&ts, &g.scene_time) != 0;
@@ -677,14 +722,24 @@ static void resize_wallpaper(WallpaperView *view, DesktopDisplay display, int sy
     }
 }
 
-static void sync_wallpaper(void) {
+static BOOL sync_wallpaper_settings(const EngineSettings *engine, const BY_HANDLE_FILE_INFORMATION *revision) {
     DesktopDisplays displays = {0};
     MonitorProfiles profiles = {0};
-    if (g.enabled && (!desktop_displays_read(&displays) || !monitor_profiles_read(g.ini, &profiles))) {
-        desktop_displays_free(&displays);
-        SetTimer(g.ctl, TM_REATTACH, 2000, NULL);
-        return;
+    if (engine ? engine->enabled : g.enabled) {
+        BY_HANDLE_FILE_INFORMATION current;
+        if (!revision && read_settings_revision(&current)) revision = &current;
+        BOOL ready = revision && monitor_profiles_read(g.ini, &profiles) &&
+            desktop_displays_read(&displays) && settings_read_current(revision);
+        if (!ready) {
+            desktop_displays_free(&displays);
+            monitor_profiles_free(&profiles);
+            SetTimer(g.ctl, TM_REATTACH, 2000, NULL);
+            return FALSE;
+        }
+    } else if (revision && !settings_read_current(revision)) {
+        return FALSE;
     }
+    if (engine) apply_engine(engine);
     WallpaperView *remaining = g.views;
     HWND existing_parent = NULL;
     for (WallpaperView *view = remaining; view && !existing_parent; view = view->next)
@@ -750,6 +805,11 @@ static void sync_wallpaper(void) {
     if (retry) SetTimer(g.ctl, TM_REATTACH, 2000, NULL);
     else KillTimer(g.ctl, TM_REATTACH);
     update_coverage();
+    return TRUE;
+}
+
+static BOOL sync_wallpaper(void) {
+    return sync_wallpaper_settings(NULL, NULL);
 }
 
 static void CALLBACK on_win_event(HWINEVENTHOOK hk, DWORD ev, HWND h, LONG obj, LONG child, DWORD tid, DWORD ms) {
@@ -942,8 +1002,7 @@ static void tick(void) {
 static void relayout(void) {
     if (g.preview_parent) return;
     if (!g.screen_saver) {
-        sync_wallpaper();
-        configure_live_conditions(TRUE, FALSE);
+        if (sync_wallpaper()) configure_live_conditions(TRUE, FALSE);
         return;
     }
     update_screensaver_monitor();
@@ -1320,7 +1379,15 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     g.frame_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
 
     g.screen_saver = screen_saver;
-    read_ini();
+    BY_HANDLE_FILE_INFORMATION revision;
+    BOOL ready = read_settings_revision(&revision);
+    EngineSettings engine = read_ini(ready);
+    if (ready && settings_read_current(&revision)) g.ini_time = revision.ftLastWriteTime;
+    else {
+        engine = read_ini(FALSE);
+        SetTimer(g.ctl, TM_RELOAD, 300, NULL);
+    }
+    apply_engine(&engine);
     SYSTEM_POWER_STATUS power;
     if (GetSystemPowerStatus(&power)) g.on_battery = power.ACLineStatus == 0;
     if (screen_saver) {

@@ -56,6 +56,24 @@ static const DiscoverOption deep_sea_options[] = {
     { L"plankton_density", L"Plankton density", 25, 300, 25, 100, TRUE, TRUE },
 };
 
+static const WCHAR *const bouquet_bases[] = { L"Vase", L"Paper wrap", L"Tied stems" };
+
+static const DiscoverOption bouquet_options[] = {
+    { L"stems", L"Stem count", 5, 25, 1, 15, FALSE, TRUE },
+    { L"sway_speed", L"Wind speed", 0, 100, 5, 35, TRUE, TRUE },
+    { .key = L"daisies", .label = L"Daisies", .max = 1, .step = 1, .default_value = 1, .checkbox = TRUE },
+    { .key = L"poppies", .label = L"Poppies", .max = 1, .step = 1, .default_value = 1, .checkbox = TRUE },
+    { .key = L"cornflowers", .label = L"Cornflowers", .max = 1, .step = 1, .default_value = 1, .checkbox = TRUE },
+    { .key = L"sunflowers", .label = L"Sunflowers", .max = 1, .step = 1, .default_value = 1, .checkbox = TRUE },
+    { .key = L"lavender", .label = L"Lavender", .max = 1, .step = 1, .default_value = 1, .checkbox = TRUE },
+    { .key = L"tulips", .label = L"Tulips", .max = 1, .step = 1, .checkbox = TRUE },
+    { .key = L"roses", .label = L"Roses", .max = 1, .step = 1, .checkbox = TRUE },
+    [DISCOVER_BOUQUET_BASE] = { L"base", L"Base", 0, ARRAYSIZE(bouquet_bases) - 1, 1, 0, FALSE, FALSE, bouquet_bases },
+    [DISCOVER_BOUQUET_SEED] = { .key = L"seed", .min = 1, .max = 2147483646, .step = 1, .default_value = 2026 },
+};
+
+_Static_assert(ARRAYSIZE(bouquet_options) <= DISCOVER_MAX_OPTIONS, "Bouquet tuning exceeds draft capacity");
+
 static const DiscoverEntry entries[] = {
     {
         .name = L"Tower of Hanoi",
@@ -143,6 +161,17 @@ static const DiscoverEntry entries[] = {
         .poster = IDB_DISCOVER_DEEP_SEA,
         .options = deep_sea_options,
         .option_count = ARRAYSIZE(deep_sea_options),
+    },
+    {
+        .name = L"Wildflower Bouquet",
+        .description = L"Drag to orbit and tilt the bouquet. Scroll to zoom.",
+        .search_terms = L"3D flowers vase paper wrap daisy daisies poppy poppies cornflowers sunflowers lavender tulip tulips rose roses foliage stems wind sway seed",
+        .settings_key = L"bouquet",
+        .resource = IDR_DISCOVER_BOUQUET,
+        .wallpaper = TRUE,
+        .poster = IDB_DISCOVER_BOUQUET,
+        .options = bouquet_options,
+        .option_count = ARRAYSIZE(bouquet_options),
     },
 };
 
@@ -236,6 +265,52 @@ HBITMAP discover_variant_thumbnail(const DiscoverPreferences *preferences) {
     int pattern = preferences->values[0];
     if (!entry->first_variant || pattern < 1 || pattern > entry->options[0].max) return NULL;
     return LoadBitmapW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(entry->first_variant + pattern - 1));
+}
+
+int discover_new_bouquet_seed(int previous) {
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+    uint64_t bits = (uint64_t)counter.QuadPart + (uint64_t)previous * UINT64_C(0x9e3779b97f4a7c15);
+    bits = (bits ^ (bits >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    bits = (bits ^ (bits >> 27)) * UINT64_C(0x94d049bb133111eb);
+    bits ^= bits >> 31;
+    const uint64_t range = bouquet_options[DISCOVER_BOUQUET_SEED].max;
+    return (int)(((uint64_t)previous + bits % (range - 1)) % range + 1);
+}
+
+HBITMAP discover_bouquet_preview(DiscoverPreferences *preferences) {
+    RECT bounds = {0, 0, DISCOVER_THUMB_WIDTH, DISCOVER_THUMB_HEIGHT};
+    RenderTarget target = { .bounds = bounds, .work_area = bounds, .dpi = 96, .symbol_size = 6 };
+    CellRenderer renderer = {0};
+    SceneRuntime scene = { .renderer = &renderer, .read_value = discover_read_value, .value_context = preferences };
+    const SceneInput input = {0};
+    HBITMAP image = NULL;
+    if (discover_load(&scene, preferences->entry, target)) {
+        scene_frame(&scene, 0, 0, &input, FALSE);
+        HDC screen = scene.running ? GetDC(NULL) : NULL;
+        if (screen) {
+            HDC dc = CreateCompatibleDC(screen);
+            HBITMAP bitmap = dc ? CreateCompatibleBitmap(screen, bounds.right, bounds.bottom) : NULL;
+            HGDIOBJ original = bitmap ? SelectObject(dc, bitmap) : NULL;
+            if (original && original != HGDI_ERROR) {
+                HGDIOBJ font = SelectObject(dc, renderer.font);
+                if (font && font != HGDI_ERROR) {
+                    SetBkColor(dc, renderer.style.background);
+                    ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &bounds, NULL, 0, NULL);
+                    renderer_present(&renderer, dc);
+                    image = bitmap;
+                    SelectObject(dc, font);
+                }
+                SelectObject(dc, original);
+            }
+            if (bitmap && !image) DeleteObject(bitmap);
+            if (dc) DeleteDC(dc);
+            ReleaseDC(NULL, screen);
+        }
+    }
+    scene_close(&scene);
+    renderer_destroy(&renderer);
+    return image;
 }
 
 BOOL discover_read_value(void *context, const WCHAR *key, double *value) {

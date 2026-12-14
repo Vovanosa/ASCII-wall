@@ -26,10 +26,12 @@ typedef struct {
     struct TileSurface *tiles;
     struct RasterSurface *raster;
     struct GlowSurface *glow;
+    struct CellPaintCache *cell_paint;
     int target_width, target_height;
     WCHAR *run;
     INT *dx;
     BOOL full_redraw;
+    BOOL cache_cell_paint;
 } CellRenderer;
 
 // Returns a message on failure. The previous font and buffers stay usable.
@@ -47,6 +49,7 @@ BOOL renderer_begin_glow(CellRenderer *renderer);
 void renderer_glow_light(CellRenderer *renderer, double x, double y, double rx, double ry,
                          COLORREF color, double strength, double core_radius, double core_strength);
 void renderer_end_glow(CellRenderer *renderer);
+void renderer_end_cell_paint(CellRenderer *renderer);
 void renderer_present(CellRenderer *renderer, HDC dc);
 void renderer_destroy(CellRenderer *renderer);
 

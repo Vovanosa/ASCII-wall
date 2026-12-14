@@ -4,7 +4,8 @@
 #include "../host/scene_runtime.h"
 #include "resources.h"
 
-enum { DISCOVER_THUMB_WIDTH = 320, DISCOVER_THUMB_HEIGHT = 184, DISCOVER_MAX_OPTIONS = 8 };
+enum { DISCOVER_THUMB_WIDTH = 320, DISCOVER_THUMB_HEIGHT = 184, DISCOVER_MAX_OPTIONS = 11 };
+enum { DISCOVER_BOUQUET_FIRST_SPECIES = 2, DISCOVER_BOUQUET_BASE = 9, DISCOVER_BOUQUET_SEED = 10 };
 
 typedef struct {
     size_t entry;
@@ -25,6 +26,7 @@ typedef struct {
     int min, max, step, default_value;
     BOOL percent, slider;
     const WCHAR *const *choices;
+    BOOL checkbox;
 } DiscoverOption;
 
 size_t discover_count(void);
@@ -42,6 +44,8 @@ BOOL discover_read_value(void *context, const WCHAR *key, double *value);
 BOOL discover_load(SceneRuntime *scene, size_t entry, RenderTarget target);
 HBITMAP discover_thumbnail(size_t entry);
 HBITMAP discover_variant_thumbnail(const DiscoverPreferences *preferences);
+HBITMAP discover_bouquet_preview(DiscoverPreferences *preferences);
+int discover_new_bouquet_seed(int previous);
 void discover_paint_thumbnail(HDC dc, const RECT *bounds, HBITMAP thumbnail);
 void discover_new_world(void);
 ULONGLONG discover_world_generation(void);

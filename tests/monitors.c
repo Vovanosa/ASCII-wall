@@ -86,9 +86,31 @@ static int fail_world_generation(lua_State *lua) {
     return lua_error(lua);
 }
 
+static int mark_bouquet_closed(lua_State *lua) {
+    BOOL *closed = lua_touserdata(lua, lua_upvalueindex(1));
+    *closed = TRUE;
+    return 0;
+}
+
+static void watch_bouquet_close(SceneRuntime *scene, BOOL *closed) {
+    lua_State *lua = scene->lua;
+    lua_newuserdatauv(lua, 1, 0);
+    lua_newtable(lua);
+    lua_pushlightuserdata(lua, closed);
+    lua_pushcclosure(lua, mark_bouquet_closed, 1);
+    lua_setfield(lua, -2, "__gc");
+    lua_setmetatable(lua, -2);
+    lua_setfield(lua, LUA_REGISTRYINDEX, "fixture_bouquet_lifetime");
+}
+
 static void reload_saved_ini(void) {
     g.ini_time = (FILETIME){0};
     check_reload();
+}
+
+static DWORD WINAPI release_settings_reader(void *reader) {
+    Sleep(45);
+    return CloseHandle(reader) ? 0 : 1;
 }
 
 static void check_overlay_rendering(void) {
@@ -205,6 +227,87 @@ static void check_tile_rendering(void) {
     renderer_destroy(&renderer);
 }
 
+static void check_bouquet_pixels(void) {
+    size_t entry = discover_wallpaper_entry(IDR_DISCOVER_BOUQUET), count;
+    const DiscoverOption *options = discover_options(entry, &count);
+    DiscoverPreferences preferences = { .entry = entry };
+    for (size_t i = 0; i < count; i++) {
+        const WCHAR *key = options[i].key;
+        if (!wcscmp(key, L"stems") || !wcscmp(key, L"sway_speed") ||
+            !wcscmp(key, L"tulips") || !wcscmp(key, L"roses"))
+            preferences.values[i] = options[i].max;
+        else preferences.values[i] = options[i].default_value;
+    }
+
+    // Load the same geometry and camera with the portable Lua rasterizer as the reference.
+    HMODULE module = GetModuleHandleW(NULL);
+    HRSRC info = FindResourceW(module, MAKEINTRESOURCEW(IDR_DISCOVER_BOUQUET), RT_RCDATA);
+    const char *code = info ? LockResource(LoadResource(module, info)) : NULL;
+    size_t length = info ? SizeofResource(module, info) : 0;
+    const char prefix[] = "bouquet_mesh, bouquet_frame, bouquet_project, bouquet_draw = nil, nil, nil, nil\n";
+    size_t reference_length = length + sizeof prefix - 1;
+    char *reference = malloc(reference_length);
+    assert(code && length && reference);
+    memcpy(reference, prefix, sizeof prefix - 1);
+    memcpy(reference + sizeof prefix - 1, code, length);
+
+    enum { WIDTH = 371, HEIGHT = 487 };
+    RECT bounds = {0, 0, WIDTH, HEIGHT}, work = {0, 0, WIDTH, HEIGHT - 12};
+    RenderTarget target = { .bounds = bounds, .work_area = work, .dpi = 96, .symbol_size = 8 };
+    CellRenderer renderers[2] = {0};
+    SceneRuntime scenes[2] = {
+        {.renderer = &renderers[0], .read_value = discover_read_value, .value_context = &preferences},
+        {.renderer = &renderers[1], .read_value = discover_read_value, .value_context = &preferences}
+    };
+    assert(scene_load_source(&scenes[0], reference, reference_length, target));
+    free(reference);
+    assert(discover_load(&scenes[1], entry, target));
+    BITMAPINFO dib = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = WIDTH,
+        .biHeight = -HEIGHT, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB }};
+    HDC dcs[2];
+    HBITMAP bitmaps[2];
+    void *pixels[2];
+    for (size_t i = 0; i < ARRAYSIZE(scenes); i++) {
+        dcs[i] = CreateCompatibleDC(NULL);
+        bitmaps[i] = CreateDIBSection(NULL, &dib, DIB_RGB_COLORS, &pixels[i], NULL, 0);
+        assert(dcs[i] && bitmaps[i] && SelectObject(dcs[i], bitmaps[i]) && SelectObject(dcs[i], renderers[i].font));
+    }
+    for (int frame = 0; frame < 56; frame++) {
+        preferences.values[DISCOVER_BOUQUET_BASE] = min(frame / 16, 2);
+        SceneInput input = { .inside = TRUE, .left_down = frame < 32, .pressed = frame == 0,
+            .released = frame == 32, .press_x = 15, .press_y = 20,
+            .drag_x = 15 + frame, .drag_y = 20 - frame * 0.9,
+            .wheel = frame == 9 ? 4 : frame == 31 ? -7 : 0 };
+        for (size_t i = 0; i < ARRAYSIZE(scenes); i++) {
+            if (frame == 48 || frame == 52) {
+                target.dpi = frame == 48 ? 192 : 96;
+                target.symbol_size = frame == 48 ? 32 : 8;
+                assert(SelectObject(dcs[i], GetStockObject(SYSTEM_FONT)));
+                assert(scene_resize_renderer(&scenes[i], target) && SelectObject(dcs[i], renderers[i].font));
+                scene_refresh_grid(&scenes[i]);
+            }
+            scene_frame(&scenes[i], frame / 60.0, 1.0 / 60, &input, TRUE);
+            assert(scenes[i].running);
+            if (frame == 26) renderers[i].full_redraw = TRUE;
+            renderer_present(&renderers[i], dcs[i]);
+        }
+        assert(GdiFlush());
+        const DWORD *expected = pixels[0], *actual = pixels[1];
+        for (size_t i = 0; i < WIDTH * HEIGHT; i++)
+            assert((expected[i] & 0xffffff) == (actual[i] & 0xffffff));
+        if (frame >= 48 && frame < 52) assert(!renderers[1].cell_paint);
+    }
+    assert(!renderers[0].cell_paint);
+    if (GetDeviceCaps(dcs[1], BITSPIXEL) == 32) assert(renderers[1].cell_paint);
+    for (size_t i = 0; i < ARRAYSIZE(scenes); i++) {
+        scene_close(&scenes[i]);
+        assert(!renderers[i].cell_paint);
+        DeleteDC(dcs[i]);
+        DeleteObject(bitmaps[i]);
+        renderer_destroy(&renderers[i]);
+    }
+}
+
 int wmain(int argc, WCHAR **argv) {
     int alchemy_worker = legacy_visualizer_worker(argc, argv);
     if (alchemy_worker >= 0) return alchemy_worker;
@@ -215,6 +318,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(desktop && SetThreadDesktop(desktop));
     check_overlay_rendering();
     check_tile_rendering();
+    check_bouquet_pixels();
     assert(GetTempPathW(ARRAYSIZE(temporary), temporary));
     assert(GetTempFileNameW(temporary, L"awt", 0, config));
     assert(DeleteFileW(config) && CreateDirectoryW(config, NULL));
@@ -504,9 +608,93 @@ int wmain(int argc, WCHAR **argv) {
     scene_frame(&portrait->runtime, 2, 1.0 / 15, &input, FALSE);
     assert(portrait->runtime.running && !portrait->runtime.error[0]);
 
+    profile.wallpaper_scene = IDR_DISCOVER_BOUQUET;
+    assert(monitor_profile_write(g.ini, &profile));
+    assert(WritePrivateProfileStringW(L"discover.bouquet", L"stems", L"26", g.ini));
+    assert(WritePrivateProfileStringW(L"discover.bouquet", L"seed", L"0", g.ini));
+    reload_saved_ini();
+    assert(portrait->wallpaper_scene == IDR_DISCOVER_BOUQUET && portrait->runtime.running);
+    assert(portrait->window == portrait_window && primary->runtime.lua == primary_lua);
+    double bouquet_value;
+    assert(discover_read_value(&portrait->discover_preferences, L"stems", &bouquet_value) && bouquet_value == 15);
+    assert(discover_read_value(&portrait->discover_preferences, L"seed", &bouquet_value) && bouquet_value == 2026);
+    BOOL bouquet_closed = FALSE;
+    watch_bouquet_close(&portrait->runtime, &bouquet_closed);
+    portrait_lua = portrait->runtime.lua;
+
+    // An editor can briefly remove the original name while replacing settings.ini.
+    // Reload and display notifications must keep the active scene during that gap.
+    WCHAR held_ini[MAX_PATH];
+    assert(join_path(held_ini, ARRAYSIZE(held_ini), config, L"settings-held.ini"));
+    FILETIME bouquet_ini_time = g.ini_time;
+    assert(MoveFileW(g.ini, held_ini));
+    check_reload();
+    relayout();
+    assert(MoveFileW(held_ini, g.ini));
+    assert(!bouquet_closed && portrait->wallpaper_scene == IDR_DISCOVER_BOUQUET);
+    assert(portrait->runtime.lua == portrait_lua && primary->runtime.lua == primary_lua);
+    assert(CompareFileTime(&g.ini_time, &bouquet_ini_time) == 0);
+
+    HANDLE locked_ini = CreateFileW(g.ini, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(locked_ini != INVALID_HANDLE_VALUE);
+    check_reload();
+    relayout();
+    CloseHandle(locked_ini);
+    assert(!bouquet_closed && portrait->runtime.lua == portrait_lua && portrait->runtime.running);
+
+    BY_HANDLE_FILE_INFORMATION old_revision;
+    assert(read_settings_revision(&old_revision));
+    discover_drafts = (DiscoverDrafts){0};
+    DiscoverPreferenceDraft *bouquet = &discover_drafts.entries[portrait->discover_preferences.entry];
+    bouquet->loaded = TRUE;
+    bouquet->saved = bouquet->edited = portrait->discover_preferences;
+    bouquet->edited.values[0] = 16;
+    choices = settings_read_draft(g.ini, &settings);
+    settings_remember_draft(&settings, choices);
+    HANDLE reader = CreateFileW(g.ini, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(reader != INVALID_HANDLE_VALUE);
+    HANDLE release = CreateThread(NULL, 0, release_settings_reader, reader, 0, NULL);
+    assert(release);
+    assert(settings_save_monitor_drafts(g.ini, &settings, choices, NULL, 0, -1, -1, NULL, &discover_drafts));
+    assert(WaitForSingleObject(release, 1000) == WAIT_OBJECT_0);
+    DWORD released;
+    assert(GetExitCodeThread(release, &released) && !released);
+    CloseHandle(release);
+    assert(!settings_read_current(&old_revision));
+    EngineSettings unpublished = read_ini(TRUE);
+    unpublished.enabled = FALSE;
+    assert(!sync_wallpaper_settings(&unpublished, &old_revision) && g.enabled);
+    check_reload();
+    assert(!bouquet_closed && portrait->runtime.lua == portrait_lua);
+    assert(discover_read_value(&portrait->discover_preferences, L"stems", &bouquet_value) && bouquet_value == 16);
+
+    assert(WritePrivateProfileStringW(L"discover.bouquet", L"seed", L"2147483646", g.ini));
+    assert(WritePrivateProfileStringW(L"discover.bouquet", L"stems", L"25", g.ini));
+    assert(WritePrivateProfileStringW(L"discover.bouquet", L"sway_speed", L"0", g.ini));
+    assert(WritePrivateProfileStringW(L"discover.bouquet", L"base", L"1", g.ini));
+    assert(WritePrivateProfileStringW(L"discover.bouquet", L"tulips", L"1", g.ini));
+    assert(WritePrivateProfileStringW(L"discover.bouquet", L"roses", L"1", g.ini));
+    reload_saved_ini();
+    assert(!bouquet_closed && portrait->runtime.lua == portrait_lua);
+    assert(discover_read_value(&portrait->discover_preferences, L"seed", &bouquet_value) && bouquet_value == 2147483646);
+    assert(discover_read_value(&portrait->discover_preferences, L"base", &bouquet_value) && bouquet_value == 1);
+    assert(discover_read_value(&portrait->discover_preferences, L"tulips", &bouquet_value) && bouquet_value == 1);
+    assert(discover_read_value(&portrait->discover_preferences, L"roses", &bouquet_value) && bouquet_value == 1);
+    POINT inspect = {portrait->display.work.left + 90, portrait->display.work.top + 180};
+    route_mouse_input(inspect, TRUE, WM_LBUTTONDOWN, 0);
+    inspect.x += 130;
+    inspect.y += 52;
+    route_mouse_input(inspect, TRUE, WM_LBUTTONUP, 0);
+    route_mouse_input(inspect, TRUE, WM_MOUSEWHEEL, WHEEL_DELTA);
+    scene_frame(&portrait->runtime, 2.2, 1.0 / 15, &portrait->mouse.frame, TRUE);
+    assert(portrait->runtime.running && !portrait->runtime.error[0] && portrait->renderer.back);
+    assert(!portrait->renderer.glow && !portrait->renderer.raster && !portrait->renderer.overlays);
+
     profile.wallpaper_scene = IDR_DISCOVER_WORLD;
     assert(monitor_profile_write(g.ini, &profile));
     reload_saved_ini();
+    assert(bouquet_closed);
     assert(portrait->wallpaper_scene == IDR_DISCOVER_WORLD && world_awaiting_first_frame(portrait));
     assert(!portrait->renderer.glow);
     assert(portrait->window == portrait_window && primary->runtime.lua == primary_lua && !primary->renderer.raster);
@@ -670,6 +858,32 @@ int wmain(int argc, WCHAR **argv) {
     assert(!g.views && !g.running && !g.alchemy && !g.alchemy_views);
     CloseHandle(g.frame_timer);
     DestroyWindow(g.ctl);
+
+    // The screensaver can also load the scene through the existing Lua file path.
+    // Use the isolated desktop and verify keyboard dismissal and the host's cleanup.
+    WCHAR original_scene[MAX_PATH];
+    wcscpy(original_scene, g.scene);
+    DWORD length = GetFullPathNameW(L"src\\discover\\bouquet.lua", ARRAYSIZE(g.scene), g.scene, NULL);
+    assert(length && length < ARRAYSIZE(g.scene));
+    g.screen_saver = TRUE;
+    g.ctl = make_window(L"AsciiWallFixture", NULL, (RECT){0, 0, 1, 1});
+    initialize_view(&g.saver);
+    assert(create_screensaver_window());
+    load_scene(&g.saver);
+    assert(g.saver.runtime.running && !g.saver.runtime.error[0]);
+    bouquet_closed = FALSE;
+    watch_bouquet_close(&g.saver.runtime, &bouquet_closed);
+    scene_frame(&g.saver.runtime, 1, 1.0 / 8, &input, FALSE);
+    assert(g.saver.runtime.running);
+    SendMessageW(g.saver.window, WM_KEYDOWN, VK_ESCAPE, 1);
+    MSG dismissal;
+    assert(PeekMessageW(&dismissal, g.ctl, WM_CLOSE, WM_CLOSE, PM_REMOVE));
+    close_wall(&g.saver);
+    scene_close(&g.saver.runtime);
+    renderer_destroy(&g.saver.renderer);
+    assert(bouquet_closed && !g.saver.window && !g.saver.renderer.back && !g.saver.renderer.font);
+    DestroyWindow(g.ctl);
+    wcscpy(g.scene, original_scene);
     DestroyWindow(shell_manager);
     DestroyWindow(icon_host);
     DestroyWindow(worker);

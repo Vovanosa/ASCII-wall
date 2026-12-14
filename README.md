@@ -14,7 +14,7 @@ AsciiWall is a free, open-source live wallpaper and screensaver for Windows x64.
 
 Open **AsciiWall Settings** from the tray, select **Discover**, and open a card. **Set wallpaper** applies the Discover scene immediately to all enabled displays in shared mode or to the display selected under **Monitors** in individual mode. If you change a regular scene or choose a preset, Discover stays active until you select **Save**. Saving restores the regular wallpaper for the shared scene or the individual display whose scene you edited. You can also use **Restore regular wallpaper** in Discover to switch back immediately. Your desktop icons remain clickable while you interact with the wallpaper.
 
-Use **Save** to apply Discover tuning such as rings, speed, and fish density. The saved tuning applies to every display using that experience. **Cancel** discards tuning changes you haven't saved.
+**Set wallpaper** saves the open Discover scene's tuning and applies it with the wallpaper assignment. You can also use **Save** to keep tuning changes without assigning a wallpaper. The saved tuning applies to every display using that experience. **Cancel** discards pending edits.
 
 ![AsciiWall Settings showing Discover cards for Tower of Hanoi, Fractal Drawing, and ASCII Aquarium, with a second gallery page available](docs/media/discover-gallery.jpg)
 
@@ -46,6 +46,12 @@ A throwback to early Android live wallpapers. Pulses cycle through 17 colors, tr
 Moon jellies glide past in the foreground while small lantern jellies and long-tentacled ribbon jellies swim farther out. Click the desktop to light up nearby plankton or drag to send a current through the water.
 
 Use **Horizontal drift** and **Vertical drift** to set the current along each axis. Negative values move left or up, positive values move right or down, and zero removes the current along that axis. Higher **Plankton density** adds particles and enlarges both click and spontaneous blooms.
+
+### Wildflower Bouquet
+
+Grow a 3D ASCII bouquet of daisies, poppies, cornflowers, sunflowers, lavender, tulips, and roses. Left-drag on the desktop to orbit and tilt the bouquet, and scroll to zoom.
+
+Choose the species, set **Stem count** from 5 to 25, and adjust **Wind speed**. Choose a **Vase**, **Paper wrap**, or **Tied stems** under **Base**. Set wind to 0% for a still bouquet, or clear every species for foliage only. **New bouquet** previews a fresh arrangement. **Set wallpaper** saves and applies the arrangement shown in the preview.
 
 ### Windows Alchemy
 

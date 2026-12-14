@@ -5,15 +5,15 @@ COMMA   := ,
 APP_RESOURCE := build/app-$(VERSION).res.o
 PREVIEW_RESOURCE := build/discover-previews.res.o
 APP_RESOURCES := $(APP_RESOURCE) $(PREVIEW_RESOURCE)
-DISCOVER_SCENES := $(addprefix src/discover/,hanoi.lua fractals.lua aquarium.lua ants.lua neon-grid.lua world.lua deep-sea.lua)
-DISCOVER_POSTERS := src/discover/deep-sea-preview.bmp
+DISCOVER_SCENES := $(addprefix src/discover/,hanoi.lua fractals.lua aquarium.lua ants.lua neon-grid.lua world.lua deep-sea.lua bouquet.lua)
+DISCOVER_POSTERS := $(addprefix src/discover/,deep-sea-preview.bmp bouquet-preview.bmp)
 WEATHER_RESOURCES := $(addprefix src/discover/,weather-coast.bin weather-borders.bin weather-regions.bin weather-overview-coast.bin weather-overview-borders.bin weather-cities.bin weather-preview.bmp)
 WINDOWS_API_FLAGS := -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00
 CFLAGS  := -O2 -Wall -DNDEBUG -Ilua -DASCIIWALL_VERSION=\"$(VERSION)\"
 LDFLAGS := -s -static -mwindows -municode
 LIBS    := -luser32 -lgdi32 -lgdiplus -ladvapi32 -lwtsapi32 -ldwmapi -lshell32 -lcomctl32 -lcomdlg32 -lwinhttp -lole32 -loleaut32
 LUA     := $(filter-out lua/lua.c lua/luac.c lua/onelua.c,$(wildcard lua/*.c))
-SETTINGS_MODULES := $(addprefix src/settings/,settings_appearance.c settings_data.c settings_preset.c settings_search.c live_weather_page.c) src/host/live_weather.c src/host/monitors.c src/host/legacy_visualizer.c $(addprefix src/discover/,discover.c weather_data.c weather_map.c puff.c)
+SETTINGS_MODULES := $(addprefix src/settings/,settings_appearance.c settings_data.c settings_preset.c settings_search.c live_weather_page.c) src/host/live_weather.c src/host/monitors.c src/host/legacy_visualizer.c $(addprefix src/discover/,discover.c bouquet_render.c weather_data.c weather_map.c puff.c)
 SETTINGS := src/settings/settings_ui.c $(SETTINGS_MODULES) src/settings/store_update.c
 SETTINGS_HEADERS := $(SETTINGS:.c=.h) src/discover/resources.h src/settings/settings_resources.h
 HOST := $(addprefix src/host/,main.c renderer.c scene_runtime.c windows_registration.c wallpaper_audio.c)
@@ -48,6 +48,7 @@ test: build/lua-check.exe
 > ./build/lua-check.exe tests/fractals.lua
 > ./build/lua-check.exe tests/discover-nature.lua
 > ./build/lua-check.exe tests/deep-sea.lua
+> ./build/lua-check.exe tests/bouquet.lua
 > ./build/lua-check.exe tests/neon-grid.lua
 > ./build/lua-check.exe tests/world.lua
 
