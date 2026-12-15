@@ -439,6 +439,34 @@ static void check_return_action(HWND action, HWND primary) {
     }
 }
 
+// Windows seeds the maximum tracking size from the real desktop even when
+// GetMonitorInfoW returns our simulated work area. Keep the app's minimum.
+static LRESULT CALLBACK fixture_track_limits(HWND h, UINT message, WPARAM w, LPARAM l,
+                                             UINT_PTR id, DWORD_PTR data) {
+    LRESULT result = DefSubclassProc(h, message, w, l);
+    if (message == WM_GETMINMAXINFO && !IsRectEmpty(&test_work_area)) {
+        MINMAXINFO *limits = (MINMAXINFO *)l;
+        limits->ptMaxTrackSize.x = test_work_area.right - test_work_area.left;
+        limits->ptMaxTrackSize.y = test_work_area.bottom - test_work_area.top;
+    }
+    return result;
+}
+
+static void use_layout_work_area(HWND h) {
+    MONITORINFO info = { .cbSize = sizeof info };
+    assert(GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &info));
+    SetRect(&test_work_area, info.rcWork.left, info.rcWork.top,
+            info.rcWork.left + 2560, info.rcWork.top + 1600);
+    assert(SetWindowSubclass(h, fixture_track_limits, 1, 0));
+}
+
+static void use_wide_layout(HWND h) {
+    use_layout_work_area(h);
+    assert(SetWindowPos(h, NULL, 0, 0, px(1040), px(700), SWP_NOMOVE | SWP_NOZORDER));
+    assert(!s_layout.compact);
+    SetRectEmpty(&test_work_area);
+}
+
 static void check_screen_layout(const WCHAR *ini) {
     test_display_count = 1;
     update_supported = TRUE;
@@ -464,13 +492,12 @@ static void check_screen_layout(const WCHAR *ini) {
     SendMessageW(GetParent(symbol), WM_COMMAND, MAKEWPARAM(ID_SINGLE_SYMBOL_SIZE,CBN_SELCHANGE), (LPARAM)symbol);
     int count = s_child_count;
     HMONITOR monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO info = { .cbSize = sizeof info };
-    assert(GetMonitorInfoW(monitor, &info));
-    test_work_area = info.rcWork;
-    test_work_area.right = test_work_area.left + 2560;
-    test_work_area.bottom = test_work_area.top + 1600;
+    use_layout_work_area(h);
+    MINMAXINFO limits = { .ptMaxTrackSize = {1024, 768} };
+    SendMessageW(h, WM_GETMINMAXINFO, 0, (LPARAM)&limits);
+    assert(limits.ptMaxTrackSize.x == 2560 && limits.ptMaxTrackSize.y == 1600);
     for (UINT dpi = 96; dpi <= 192; dpi += 24) {
-        RECT r = { info.rcWork.left, info.rcWork.top };
+        RECT r = { test_work_area.left, test_work_area.top };
         r.right = r.left + MulDiv(750,dpi,96);
         r.bottom = r.top + MulDiv(460,dpi,96);
         SendMessageW(h, WM_DPICHANGED, MAKELONG(dpi,dpi), (LPARAM)&r);
@@ -505,6 +532,11 @@ static void check_screen_layout(const WCHAR *ini) {
         r.right = r.left + px(1040) + outer.right-outer.left-client.right;
         r.bottom = r.top + px(664) + outer.bottom-outer.top-client.bottom;
         reflow(h, monitor, dpi, &r);
+        assert(GetClientRect(h, &client));
+        if (client.right != px(1040) || client.bottom != px(664))
+            fprintf(stderr, "Settings at %u DPI requested %dx%d client, got %ldx%ld\n",
+                    dpi, px(1040), px(664), client.right, client.bottom);
+        assert(client.right == px(1040) && client.bottom == px(664));
         assert(!s_layout.compact && !s_scroll && !s_scroll_max);
         check_visible_in(s_viewport, symbol);
         HWND tabs[] = { s_tabs[0], s_tabs[1], s_tabs[2] };
@@ -572,11 +604,13 @@ static void check_fresh_library(const WCHAR *ini) {
         check_accessible_name(s_discover.cards[i], wallpaper_item(i).title);
     HWND first = s_discover.cards[0], last = s_discover.cards[LIBRARY_SIZE-1];
     SetFocus(first);
-    SetRect(&test_work_area, 0, 0, 2560, 1600);
+    use_layout_work_area(h);
     const UINT scales[] = {96, 144, 192, 168, 120, 96};
     for (size_t i = 0; i < ARRAYSIZE(scales); ++i) {
         UINT dpi = scales[i];
-        RECT r = {0, 0, MulDiv(750,dpi,96), MulDiv(460,dpi,96)};
+        RECT r = { test_work_area.left, test_work_area.top };
+        r.right = r.left + MulDiv(750,dpi,96);
+        r.bottom = r.top + MulDiv(460,dpi,96);
         SendMessageW(h, WM_DPICHANGED, MAKELONG(dpi,dpi), (LPARAM)&r);
         assert(s_layout_dpi == dpi && GetFocus() == first && s_scroll_max > 0);
         assert(!(GetWindowLongW(s_viewport,GWL_STYLE) & WS_HSCROLL));
@@ -713,6 +747,7 @@ static void check_library(const WCHAR *ini) {
     int before = reloads;
     HWND h = settings_ui_show(NULL,ini,reload,write_startup,FALSE,write_saver,FALSE,NULL,NULL);
     assert(h && library_open() && wallpaper_playing(0));
+    use_layout_work_area(h);
     SetWindowPos(h,NULL,0,0,px(1040),px(700),SWP_NOMOVE|SWP_NOZORDER);
     RECT first, third;
     GetWindowRect(s_discover.cards[0], &first);
@@ -895,6 +930,7 @@ static void check_library(const WCHAR *ini) {
     }
     SendMessageW(s_cancel,BM_CLICK,0,0);
     assert(!s_window && !s_discover.posters && !s_discover.variant && !s_discover.campfire);
+    SetRectEmpty(&test_work_area);
     assert(reloads == before+2 && GetPrivateProfileIntW(L"engine",L"fps",0,ini) == 19);
 }
 
@@ -1088,6 +1124,8 @@ int wmain(int argc, WCHAR **argv) {
     assert(settings_ui_init(GetModuleHandleW(NULL)));
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     assert(s_window && library_open() && !IsWindowEnabled(s_save));
+    // The tab order below exercises the wide navigation rail.
+    use_wide_layout(s_window);
     SendMessageW(s_nav[CATEGORY_GENERAL], BM_CLICK, 0, 0);
     assert(s_current_page == PAGE_SCREEN);
     SendMessageW(s_subtab, CB_SETCURSEL, category_index_for_page(PAGE_ABOUT), 0);
@@ -1678,6 +1716,7 @@ int wmain(int argc, WCHAR **argv) {
     test_display_count = 1;
     write_bytes(ini, "[scene]\nseason=0\nfire_power=1.037\ncustom_scene_value=42\n");
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    use_wide_layout(s_window);
     assert(IsWindowVisible(s_nav[CATEGORY_MONITORS]) && s_monitors.active_count == 1);
     assert(!IsWindowEnabled(s_nav[CATEGORY_MONITORS]));
     WCHAR tooltip_text[128];
@@ -1690,6 +1729,7 @@ int wmain(int argc, WCHAR **argv) {
     settings_ui_close();
     test_display_count = 3;
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    use_wide_layout(s_window);
     assert(IsWindowVisible(s_nav[CATEGORY_MONITORS]) && IsWindowEnabled(s_nav[CATEGORY_MONITORS]));
     assert(s_monitors.count == 3);
     SendMessageW(s_nav[CATEGORY_MONITORS], BM_CLICK, 0, 0);
@@ -1801,6 +1841,8 @@ int wmain(int argc, WCHAR **argv) {
     assert(s_current_page == PAGE_DISCOVER && IsWindowVisible(s_discover.cards[0]));
     assert(!IsWindowVisible(s_discover.wallpaper) && s_scroll_max > 0);
     check_accessible_name(s_discover.cards[0], L"Campfire");
+    // Scroll Hanoi into view before asking Windows to paint its thumbnail.
+    SetFocus(s_discover.cards[1]);
     UpdateWindow(s_discover.cards[1]);
     check_accessible_name(s_discover.cards[1], L"Tower of Hanoi");
     BITMAP preview;
