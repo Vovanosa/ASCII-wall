@@ -271,6 +271,30 @@ static void select_choice(const WCHAR *key, int selection) {
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_VALUE_BASE + index, CBN_SELCHANGE), (LPARAM)choice);
 }
 
+static void check_weather_center_zoom(HWND map) {
+    RECT original;
+    GetWindowRect(map, &original);
+    UINT flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+    // The 126 px legend leaves an odd 439 x 247 plot.
+    assert(SetWindowPos(map, NULL, 0, 0, WEATHER_MAP_WIDTH + 1, 247, flags));
+    weather_map_command(map, WEATHER_MAP_RESET);
+    weather_map_command(map, WEATHER_MAP_ZOOM_IN);
+    WeatherCamera camera, panned;
+    assert(weather_map_camera(map, &camera) && camera.zoom == 1.5);
+    assert(camera.longitude == 0 && camera.latitude == 0);
+    SendMessageW(map, WM_KEYDOWN, VK_RIGHT, 0);
+    SendMessageW(map, WM_KEYDOWN, VK_UP, 0);
+    assert(weather_map_camera(map, &panned) && panned.longitude != 0 && panned.latitude != 0);
+    SendMessageW(map, WM_KEYDOWN, VK_ADD, 0);
+    assert(weather_map_camera(map, &camera) && camera.zoom == 2.25);
+    assert(camera.longitude == panned.longitude && camera.latitude == panned.latitude);
+    SendMessageW(map, WM_KEYDOWN, VK_SUBTRACT, 0);
+    assert(weather_map_camera(map, &camera) && camera.zoom == 1.5);
+    assert(camera.longitude == panned.longitude && camera.latitude == panned.latitude);
+    assert(SetWindowPos(map, NULL, 0, 0, original.right - original.left, original.bottom - original.top, flags));
+    weather_map_command(map, WEATHER_MAP_RESET);
+}
+
 static void check_weather_options(const WCHAR *precipitation, int selected) {
     HWND weather = s_controls[SETTING_WEATHER].value_hwnd;
     WCHAR name[16];
@@ -2252,6 +2276,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(IsWindowVisible(s_discover.weather_set) && IsWindowEnabled(s_discover.weather_set));
     assert(!IsWindowVisible(s_discover.image) && cached_discover_thumbnail(7));
     int weather_reload_count = reloads;
+    check_weather_center_zoom(s_discover.weather_map);
     SendMessageW(s_discover.weather_buttons[WEATHER_MAP_RESET], BM_CLICK, 0, 0);
     WCHAR original_reading[96], reading[96];
     GetWindowTextW(s_discover.weather_reading, original_reading, ARRAYSIZE(original_reading));

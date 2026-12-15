@@ -1497,19 +1497,22 @@ static void paint_legend(HWND map, HDC dc, const RECT *panel, WeatherLayer layer
     }
 }
 
-static void zoom_at(HWND map, WeatherMap *view, double factor, POINT point) {
+static void zoom_at(HWND map, WeatherMap *view, double factor, const POINT *cursor) {
     RECT plot = plot_bounds(view);
     double scale = map_scale(view->camera, plot);
     if (!scale) return;
     double zoom = min(MAX_ZOOM, max(1.0, view->camera.zoom * factor));
     if (zoom == view->camera.zoom) return;
-    double offset = (1 - view->camera.zoom / zoom) / scale;
+    // Only wheel zoom needs a pixel anchor. Odd plots have a half-pixel center.
+    if (cursor) {
+        double offset = (1 - view->camera.zoom / zoom) / scale;
+        view->camera.longitude += (cursor->x - plot.right / 2.0) * offset;
+        view->camera.latitude -= (cursor->y - plot.bottom / 2.0) * offset;
+    }
     view->camera.zoom = zoom;
-    view->camera.longitude += (point.x - plot.right / 2.0) * offset;
-    view->camera.latitude -= (point.y - plot.bottom / 2.0) * offset;
     keep_in_bounds(view, plot, map_scale(view->camera, plot));
     invalidate_map(map, view);
-    show_reading(view, point);
+    show_reading(view, cursor ? *cursor : (POINT){ plot.right / 2, plot.bottom / 2 });
 }
 
 static void pan(HWND map, WeatherMap *view, double x, double y) {
@@ -1653,7 +1656,7 @@ static LRESULT CALLBACK map_window(HWND map, UINT message, WPARAM w, LPARAM l,
         ScreenToClient(map, &point);
         RECT plot = plot_bounds(view);
         if (PtInRect(&plot, point)) {
-            zoom_at(map, view, pow(1.35, (double)GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA), point);
+            zoom_at(map, view, pow(1.35, (double)GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA), &point);
             return 0;
         }
         break;
@@ -1851,8 +1854,8 @@ void weather_map_command(HWND map, int command) {
     RECT plot = plot_bounds(view);
     POINT center = { plot.right / 2, plot.bottom / 2 };
     switch (command) {
-    case WEATHER_MAP_ZOOM_IN: zoom_at(map, view, 1.5, center); break;
-    case WEATHER_MAP_ZOOM_OUT: zoom_at(map, view, 1 / 1.5, center); break;
+    case WEATHER_MAP_ZOOM_IN: zoom_at(map, view, 1.5, NULL); break;
+    case WEATHER_MAP_ZOOM_OUT: zoom_at(map, view, 1 / 1.5, NULL); break;
     case WEATHER_MAP_RESET:
         view->camera = (WeatherCamera){0, 0, 1, view->camera.layer};
         invalidate_map(map, view);
