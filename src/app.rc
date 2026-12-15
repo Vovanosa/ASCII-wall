@@ -7,6 +7,8 @@
 
 1 ICON "src/asciiwall.ico"
 1 24 "src/app.manifest"
+IDR_CAMPFIRE_PREVIEW RCDATA "dist/scenes/campfire.lua"
+IDB_CAMPFIRE BITMAP "src/settings/campfire-preview.bmp"
 IDR_DISCOVER_HANOI RCDATA "src/discover/hanoi.lua"
 IDR_DISCOVER_FRACTALS RCDATA "src/discover/fractals.lua"
 IDR_DISCOVER_AQUARIUM RCDATA "src/discover/aquarium.lua"

@@ -12,5 +12,10 @@ Thumbs.db
 Desktop.ini
 
 # Local workspace notes
+/.vscode/settings.json
+/local-media/
+/docs/store-listing-draft.txt
+/New-settings-economy-of-tokens.md
 AGENTS.md
 *.local.md
+PLAN-ARCHIVE.md

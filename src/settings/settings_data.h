@@ -53,6 +53,24 @@ typedef struct {
     unsigned reassign, replace_profile;
 } MonitorSettingsDraft;
 
+typedef enum { WALLPAPER_SET, WALLPAPER_SAVE_TUNING, WALLPAPER_RESTORE } WallpaperAction;
+
+// Assignment zero is the configured Lua path. Restore never includes its draft.
+typedef struct {
+    WallpaperAction action;
+    unsigned wallpaper, expected_wallpaper;
+    BOOL shared;
+    const WCHAR *identity;
+    const DesktopDisplays *displays;
+    const SettingsDraft *scene;
+    SettingsChoices choices;
+    const DiscoverPreferenceDraft *preferences;
+    const WeatherCamera *camera;
+} WallpaperChange;
+
+typedef enum { WALLPAPER_SAVED, WALLPAPER_STALE, WALLPAPER_WRITE_FAILED } WallpaperResult;
+WallpaperResult settings_save_wallpaper(const WCHAR *ini, const WallpaperChange *change);
+
 int setting_index(const WCHAR *key);
 int settings_season_weather(int season, int weather);
 double setting_snap(const SettingDefinition *definition, double value);

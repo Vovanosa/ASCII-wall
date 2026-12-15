@@ -95,7 +95,7 @@ static BOOL has_legacy_backup(BOOL expected) {
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
-        fprintf(stderr, "Registry check failed at line %d\n", __LINE__); \
+        fprintf(stderr, "Registry check failed at line %d: expected %s, actual false\n", __LINE__, #condition); \
         goto done; \
     } \
 } while (0)

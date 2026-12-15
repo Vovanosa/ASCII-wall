@@ -18,6 +18,7 @@ HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
                       SettingsStartupFn set_startup, BOOL startup_enabled,
                       SettingsScreensaverFn set_screensaver, BOOL screensaver_enabled,
                       SettingsScreensaverStartFn start_screensaver, const SettingsDiscoverActions *discover);
+void settings_ui_open_screensaver(void);
 void settings_ui_close(void);
 BOOL settings_ui_translate(MSG *message);
 

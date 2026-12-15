@@ -295,34 +295,142 @@ BOOL settings_save_draft(const WCHAR *ini, const SettingsDraft *draft, SettingsC
     return settings_save_monitor_drafts(ini, draft, choices, NULL, 0, -1, -1, NULL, NULL);
 }
 
-BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared, SettingsChoices choices,
-                                  const MonitorSettingsDraft *monitors, size_t count, int shared_mode,
-                                  int shared_wallpaper, const WeatherCamera *shared_weather_view,
-                                  const DiscoverDrafts *discover) {
-    if (!settings_draft_changed(shared, choices) && !count && shared_mode < 0 &&
-        shared_wallpaper < 0 && !shared_weather_view && !discover_drafts_changed(discover)) return TRUE;
+static WallpaperResult write_wallpaper(const WCHAR *path, const WallpaperChange *change) {
+    const DesktopDisplay *target = NULL;
+    for (size_t i = 0; i < change->displays->count; i++) {
+        const DesktopDisplay *display = &change->displays->items[i];
+        if (_wcsicmp(display->identity, change->identity)) continue;
+        if (target || !display->identity[0]) return WALLPAPER_STALE;
+        target = display;
+    }
+    if (!target) return WALLPAPER_STALE;
+    MonitorProfiles stored;
+    if (!monitor_profiles_read(path, &stored)) return WALLPAPER_WRITE_FAILED;
+    const MonitorProfile *profile = monitor_profile_find(&stored, target->identity);
+    unsigned assigned = stored.shared ? stored.wallpaper_scene : profile ? profile->wallpaper_scene : 0;
+    if (stored.shared != change->shared || assigned != change->expected_wallpaper) {
+        monitor_profiles_free(&stored);
+        return WALLPAPER_STALE;
+    }
+    BOOL enabled = monitor_display_enabled(&stored, target);
+    if (stored.shared)
+        for (size_t i = 0; !enabled && i < change->displays->count; i++)
+            enabled = monitor_display_enabled(&stored, &change->displays->items[i]);
+    monitor_profiles_free(&stored);
+
+    BOOL set = change->action == WALLPAPER_SET;
+    BOOL assign = change->action != WALLPAPER_SAVE_TUNING;
+    BOOL restore = change->action == WALLPAPER_RESTORE;
+    unsigned wallpaper = restore ? 0 : change->wallpaper;
+    MonitorSettingsDraft edit = {0};
+    wcscpy(edit.profile.identity, target->identity);
+    wcscpy(edit.profile.name, target->name);
+    edit.enabled_changed = set && !enabled;
+    edit.profile.enabled = edit.enabled_changed ? 1 : -1;
+    edit.wallpaper_changed = assign && !change->shared && assigned != wallpaper;
+    edit.profile.wallpaper_scene = assign ? wallpaper : assigned;
+    if (set && !write_ini_choice(path, L"engine", L"enabled", 1,
+                                GetPrivateProfileIntW(L"engine", L"enabled", 1, path)))
+        return WALLPAPER_WRITE_FAILED;
+    if (assign && change->shared &&
+        !write_ini_choice(path, L"monitors", L"wallpaper_scene", wallpaper, assigned))
+        return WALLPAPER_WRITE_FAILED;
+
+    if (!restore && !wallpaper && change->scene) {
+        // Start from the latest globals. Only copy scene fields and the shared city.
+        SettingsDraft shared;
+        SettingsChoices choices = settings_read_draft(path, &shared);
+        settings_remember_draft(&shared, choices);
+        const SettingsDraft *scene = change->scene;
+        LiveWeatherConfig city = scene->saved_live;
+        city.city = scene->live.city;
+        if (!live_weather_same(&city, &scene->saved_live)) shared.live.city = city.city;
+        if (change->shared) {
+            for (int i = 0; i < SETTING_COUNT; i++)
+                if (scene_section(settings_definitions[i].section)) shared.values[i] = scene->values[i];
+            shared.saved_choices.size = scene->saved_choices.size;
+            shared.saved_choices.lights = scene->saved_choices.lights;
+            shared.saved_choices.permanent_trails = scene->saved_choices.permanent_trails;
+            choices.size = change->choices.size;
+            choices.lights = change->choices.lights;
+            choices.permanent_trails = change->choices.permanent_trails;
+            if (scene->live.enabled != scene->saved_live.enabled) shared.live.enabled = scene->live.enabled;
+            if (scene->live.follow != scene->saved_live.follow) shared.live.follow = scene->live.follow;
+        } else {
+            edit.draft = *scene;
+            edit.draft.live.city = edit.draft.saved_live.city;
+            edit.choices = change->choices;
+            edit.scene_changed = settings_scene_draft_changed(&edit.draft, edit.choices);
+        }
+        if (!write_settings(path, NULL, &shared, choices, FALSE)) return WALLPAPER_WRITE_FAILED;
+    }
+    if (wallpaper) {
+        size_t entry = discover_wallpaper_entry(wallpaper);
+        if (entry == SIZE_MAX) return WALLPAPER_STALE;
+        if (change->preferences) {
+            DiscoverDrafts drafts = {0};
+            drafts.entries[entry] = *change->preferences;
+            if (!discover_write_drafts(path, &drafts)) return WALLPAPER_WRITE_FAILED;
+        }
+        if (wallpaper == ID_DISCOVER_WORLD_WEATHER && change->camera) {
+            if (change->shared) {
+                if (!weather_camera_write(path, L"monitors", *change->camera)) return WALLPAPER_WRITE_FAILED;
+            } else {
+                edit.weather_view_changed = TRUE;
+                edit.weather_view = *change->camera;
+            }
+        }
+    }
+    if ((edit.enabled_changed || edit.wallpaper_changed || edit.scene_changed || edit.weather_view_changed) &&
+        !write_monitor_settings(path, &edit, 1)) return WALLPAPER_WRITE_FAILED;
+    return WALLPAPER_SAVED;
+}
+
+typedef struct {
+    const SettingsDraft *shared;
+    SettingsChoices choices;
+    const MonitorSettingsDraft *monitors;
+    size_t count;
+    int shared_mode, shared_wallpaper;
+    const WeatherCamera *shared_weather_view;
+    const DiscoverDrafts *discover;
+} SettingsChanges;
+
+static BOOL write_all_changes(const WCHAR *path, const SettingsChanges *all) {
+    return write_settings(path, NULL, all->shared, all->choices, FALSE)
+        && (all->shared_mode < 0 || WritePrivateProfileStringW(L"monitors", L"shared",
+                                                              all->shared_mode ? L"1" : L"0", path))
+        && (all->shared_wallpaper < 0 || write_ini_choice(path, L"monitors", L"wallpaper_scene",
+                                                          all->shared_wallpaper, -1))
+        && (!all->shared_weather_view || weather_camera_write(path, L"monitors", *all->shared_weather_view))
+        && (!all->count || write_monitor_settings(path, all->monitors, all->count))
+        && discover_write_drafts(path, all->discover);
+}
+
+static WallpaperResult save_transaction(const WCHAR *ini, const SettingsChanges *all,
+                                        const WallpaperChange *wallpaper) {
     WCHAR directory[MAX_PATH], temporary[MAX_PATH];
     if (!settings_file_directory(ini, directory) || !GetTempFileNameW(directory, L"awi", 0, temporary))
-        return FALSE;
+        return WALLPAPER_WRITE_FAILED;
 
     static const DWORD retry_delays[] = {10, 20, 40, 80};
     for (size_t attempt = 0;; attempt++) {
-        // Rebase each attempt so edits to untouched settings survive a retry.
-        BOOL written = CopyFileW(ini, temporary, FALSE)
-            && write_settings(temporary, NULL, shared, choices, FALSE)
-            && (shared_mode < 0 || WritePrivateProfileStringW(L"monitors", L"shared",
-                                                             shared_mode ? L"1" : L"0", temporary))
-            && (shared_wallpaper < 0 || write_ini_choice(temporary, L"monitors", L"wallpaper_scene",
-                                                         shared_wallpaper, -1))
-            && (!shared_weather_view || weather_camera_write(temporary, L"monitors", *shared_weather_view))
-            && (!count || write_monitor_settings(temporary, monitors, count))
-            && discover_write_drafts(temporary, discover);
-        DWORD error = written ? ERROR_SUCCESS : GetLastError();
+        // Rebase and recheck the selected assignment on every retry.
+        WallpaperResult result = WALLPAPER_WRITE_FAILED;
+        if (CopyFileW(ini, temporary, FALSE)) {
+            if (wallpaper) result = write_wallpaper(temporary, wallpaper);
+            else if (write_all_changes(temporary, all)) result = WALLPAPER_SAVED;
+        }
+        DWORD error = GetLastError();
         WritePrivateProfileStringW(NULL, NULL, NULL, temporary);
-        if (written) {
+        if (result == WALLPAPER_STALE) {
+            DeleteFileW(temporary);
+            return result;
+        }
+        if (result == WALLPAPER_SAVED) {
             if (MoveFileExW(temporary, ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
                 WritePrivateProfileStringW(NULL, NULL, NULL, ini);
-                return TRUE;
+                return WALLPAPER_SAVED;
             }
             error = GetLastError();
         }
@@ -333,5 +441,20 @@ BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared,
         Sleep(retry_delays[attempt]);
     }
     DeleteFileW(temporary);
-    return FALSE;
+    return WALLPAPER_WRITE_FAILED;
+}
+
+WallpaperResult settings_save_wallpaper(const WCHAR *ini, const WallpaperChange *change) {
+    return save_transaction(ini, NULL, change);
+}
+
+BOOL settings_save_monitor_drafts(const WCHAR *ini, const SettingsDraft *shared, SettingsChoices choices,
+                                  const MonitorSettingsDraft *monitors, size_t count, int shared_mode,
+                                  int shared_wallpaper, const WeatherCamera *shared_weather_view,
+                                  const DiscoverDrafts *discover) {
+    if (!settings_draft_changed(shared, choices) && !count && shared_mode < 0 &&
+        shared_wallpaper < 0 && !shared_weather_view && !discover_drafts_changed(discover)) return TRUE;
+    SettingsChanges all = { shared, choices, monitors, count, shared_mode, shared_wallpaper,
+                            shared_weather_view, discover };
+    return save_transaction(ini, &all, NULL) == WALLPAPER_SAVED;
 }

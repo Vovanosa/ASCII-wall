@@ -2,17 +2,10 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <dwmapi.h>
-#include <psapi.h>
+#include "perf_counters.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
-
-/* The bundled MinGW headers can predate PROCESS_MEMORY_COUNTERS_EX2. */
-typedef struct {
-    PROCESS_MEMORY_COUNTERS_EX base;
-    SIZE_T private_working_set;
-    ULONG64 shared_commit;
-} MemoryCountersEx2;
 
 typedef struct {
     RECT monitor, work;
@@ -54,10 +47,6 @@ static BOOL read_state(DWORD pid, BenchmarkState *state) {
     return TRUE;
 }
 
-static unsigned long long time_ticks(FILETIME time) {
-    return ((unsigned long long)time.dwHighDateTime << 32) | time.dwLowDateTime;
-}
-
 static int sample(HANDLE process, DWORD pid, BOOL want_covered, unsigned long seconds) {
     BenchmarkState start;
     if (!read_state(pid, &start) || start.covered != want_covered) {
@@ -87,17 +76,15 @@ static int sample(HANDLE process, DWORD pid, BOOL want_covered, unsigned long se
             return 1;
         }
 
-        MemoryCountersEx2 memory = { .base.cb = sizeof memory };
-        FILETIME created, exited, kernel, user;
+        MemoryCountersEx2 memory;
+        unsigned long long cpu;
         LARGE_INTEGER now;
-        if (!GetProcessMemoryInfo(process, (PROCESS_MEMORY_COUNTERS *)&memory, sizeof memory) ||
-            !memory.private_working_set || !GetProcessTimes(process, &created, &exited, &kernel, &user) ||
+        if (!process_sample(process, &memory, &cpu) ||
             WaitForSingleObject(process, 0) != WAIT_TIMEOUT) {
             fputws(L"The wallpaper exited or the Windows process counters are unavailable.\n", stderr);
             return 1;
         }
         QueryPerformanceCounter(&now);
-        unsigned long long cpu = time_ticks(kernel) + time_ticks(user);
         if (i == 0) cpu_origin = cpu;
         double elapsed = (now.QuadPart - origin.QuadPart) / (double)frequency.QuadPart;
         double cpu_seconds = (cpu - cpu_origin) / 10000000.0;

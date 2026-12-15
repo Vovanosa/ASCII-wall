@@ -1155,7 +1155,8 @@ static BOOL add_tray_icon(void) {
     g.tray.uID = ID_TRAY_ICON;
     g.tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g.tray.uCallbackMessage = WM_APP_TRAY;
-    g.tray.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_APP_ICON));
+    g.tray.hIcon = LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+                              GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     if (!g.tray.hIcon) g.tray.hIcon = LoadIconW(NULL, IDI_APPLICATION);
     wcscpy(g.tray.szTip, L"AsciiWall - animated ASCII wallpaper");
     g.tray_added = Shell_NotifyIconW(NIM_ADD, &g.tray);
@@ -1185,7 +1186,10 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (l == WM_RBUTTONUP || l == WM_CONTEXTMENU) show_tray_menu();
         return 0;
     }
-    if (m == WM_APP_SETTINGS) { show_settings(check_reload); return 0; }
+    if (m == WM_APP_SETTINGS) {
+        if (show_settings(check_reload) && w) settings_ui_open_screensaver();
+        return 0;
+    }
     switch (m) {
     case WM_TIMER:
         KillTimer(h, w);
@@ -1280,6 +1284,7 @@ static BOOL has_screensaver_config_argument(int count, LPWSTR *arguments) {
 static int run_screensaver_settings(void) {
     HWND settings = show_settings(NULL);
     if (!settings) return 1;
+    settings_ui_open_screensaver();
     MSG message;
     while (IsWindow(settings)) {
         BOOL received = GetMessageW(&message, NULL, 0, 0);
@@ -1322,7 +1327,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     if (uninstall) return autostart_set(FALSE) ? 0 : 1;
     if (open_settings || configure_saver) {
         HWND existing = FindWindowW(CLS_CTL, NULL);
-        if (existing && PostMessageW(existing, WM_APP_SETTINGS, 0, 0)) return 0;
+        if (existing && PostMessageW(existing, WM_APP_SETTINGS, configure_saver, 0)) return 0;
     }
 
     if (g.preview_parent) {

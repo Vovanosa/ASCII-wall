@@ -45,10 +45,11 @@ foreach ($directory in @($userData, $packageData)) {
     }
 }
 
-$startupCommand = Get-ItemPropertyValue -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' `
-    -Name AsciiWall -ErrorAction SilentlyContinue
-$saverSelection = Get-ItemPropertyValue -Path 'HKCU:\Control Panel\Desktop' `
-    -Name 'SCRNSAVE.EXE' -ErrorAction SilentlyContinue
+# Missing values mean the integration is off. Let the phase-specific checks report it.
+$startupCommand = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' `
+    -Name AsciiWall -ErrorAction SilentlyContinue).AsciiWall
+$saverSelection = (Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\Desktop' `
+    -Name 'SCRNSAVE.EXE' -ErrorAction SilentlyContinue).'SCRNSAVE.EXE'
 $startup = (Get-RegisteredExecutable $startupCommand) -ieq (Join-Path $package.InstallLocation 'asciiwall.exe')
 $saver = (Get-RegisteredExecutable $saverSelection) -ieq (Join-Path $package.InstallLocation 'asciiwall.scr')
 

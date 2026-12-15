@@ -164,7 +164,7 @@ static const DiscoverEntry entries[] = {
     },
     {
         .name = L"Wildflower Bouquet",
-        .description = L"Drag to orbit and tilt the bouquet. Scroll to zoom.",
+        .description = L"On the desktop, drag to rotate and tilt the bouquet. Scroll to zoom.",
         .search_terms = L"3D flowers vase paper wrap daisy daisies poppy poppies cornflowers sunflowers lavender tulip tulips rose roses foliage stems wind sway seed",
         .settings_key = L"bouquet",
         .resource = IDR_DISCOVER_BOUQUET,

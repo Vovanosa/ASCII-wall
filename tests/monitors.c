@@ -2,8 +2,10 @@
 #include "../src/discover/weather_data.h"
 #include <stdio.h>
 #include <windows.h>
+#include <imm.h>
 #include "../src/host/monitors.h"
 #include "../src/settings/settings_data.h"
+#include "ui_resources.h"
 
 static HWND shell_manager;
 static size_t display_count = 2;
@@ -316,6 +318,12 @@ int wmain(int argc, WCHAR **argv) {
     HDESK original = GetThreadDesktop(GetCurrentThreadId());
     HDESK desktop = CreateDesktopW(name, NULL, NULL, 0, GENERIC_ALL, NULL);
     assert(desktop && SetThreadDesktop(desktop));
+    // This synchronous fixture has no host message loop. Don't let Windows
+    // create ghost windows for the mock shell during long runs.
+    DisableProcessWindowsGhosting();
+    // This fixture has no text input. Keep asynchronous IME windows and
+    // their GDI allocations out of the process-wide scene switch counts.
+    assert(ImmDisableIME((DWORD)-1));
     check_overlay_rendering();
     check_tile_rendering();
     check_bouquet_pixels();
@@ -531,7 +539,9 @@ int wmain(int argc, WCHAR **argv) {
     assert(portrait->runtime.running && portrait->runtime.lua == portrait_lua && portrait->window == portrait_window);
     assert(primary->runtime.lua == primary_lua);
 
-    for (size_t entry = 2; entry <= 3; entry++) {
+    UiResources switched = {0};
+    for (int step = 0; step < 12; ++step) {
+        size_t entry = 2 + step % 2;
         profile.wallpaper_scene = discover_wallpaper_id(entry);
         assert(profile.wallpaper_scene && monitor_profile_write(g.ini, &profile));
         reload_saved_ini();
@@ -547,7 +557,14 @@ int wmain(int argc, WCHAR **argv) {
         route_mouse_input(feed, TRUE, WM_LBUTTONUP, 0);
         scene_frame(&portrait->runtime, 0.375, 0.125, &portrait->mouse.frame, TRUE);
         assert(portrait->runtime.running && !portrait->runtime.error[0]);
+        // Finish pending paints before comparing resources. Leave timers and
+        // input to the fixture, which drives those messages explicitly.
+        MSG paint;
+        while (PeekMessageW(&paint, NULL, WM_PAINT, WM_PAINT, PM_REMOVE))
+            DispatchMessageW(&paint);
+        if (step == 3) switched = ui_resources();
     }
+    check_ui_resources("Portrait scene switches", switched);
 
     profile.wallpaper_scene = IDR_DISCOVER_DEEP_SEA;
     assert(monitor_profile_write(g.ini, &profile));
@@ -622,12 +639,34 @@ int wmain(int argc, WCHAR **argv) {
     watch_bouquet_close(&portrait->runtime, &bouquet_closed);
     portrait_lua = portrait->runtime.lua;
 
+    // Saving an inactive scene must leave both running renderers alone.
+    DesktopDisplays targets = { .items = fixture, .count = display_count };
+    WallpaperChange change = { .action = WALLPAPER_SAVE_TUNING, .wallpaper = IDR_DISCOVER_HANOI,
+        .expected_wallpaper = IDR_DISCOVER_BOUQUET, .identity = fixture[1].identity, .displays = &targets };
+    DiscoverPreferenceDraft inactive = { .loaded = TRUE };
+    discover_read_preferences(&inactive.saved, discover_wallpaper_entry(change.wallpaper), g.ini);
+    inactive.edited = inactive.saved;
+    inactive.edited.values[0] = inactive.saved.values[0] == 6 ? 7 : 6;
+    change.preferences = &inactive;
+    change.shared = TRUE;
+    assert(settings_save_wallpaper(g.ini, &change) == WALLPAPER_STALE);
+    change.shared = FALSE;
+    targets.count = 1;
+    assert(settings_save_wallpaper(g.ini, &change) == WALLPAPER_STALE);
+    targets.count = display_count;
+    assert(settings_save_wallpaper(g.ini, &change) == WALLPAPER_SAVED);
+    assert(GetPrivateProfileIntW(L"discover.hanoi", L"rings", 0, g.ini) == inactive.edited.values[0]);
+    check_reload();
+    assert(!bouquet_closed && portrait->wallpaper_scene == IDR_DISCOVER_BOUQUET);
+    assert(primary->runtime.lua == primary_lua && portrait->runtime.lua == portrait_lua);
+
     // An editor can briefly remove the original name while replacing settings.ini.
     // Reload and display notifications must keep the active scene during that gap.
     WCHAR held_ini[MAX_PATH];
     assert(join_path(held_ini, ARRAYSIZE(held_ini), config, L"settings-held.ini"));
     FILETIME bouquet_ini_time = g.ini_time;
     assert(MoveFileW(g.ini, held_ini));
+    assert(settings_save_wallpaper(g.ini, &change) == WALLPAPER_WRITE_FAILED);
     check_reload();
     relayout();
     assert(MoveFileW(held_ini, g.ini));
@@ -637,6 +676,7 @@ int wmain(int argc, WCHAR **argv) {
 
     HANDLE locked_ini = CreateFileW(g.ini, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     assert(locked_ini != INVALID_HANDLE_VALUE);
+    assert(settings_save_wallpaper(g.ini, &change) == WALLPAPER_WRITE_FAILED);
     check_reload();
     relayout();
     CloseHandle(locked_ini);
@@ -656,7 +696,9 @@ int wmain(int argc, WCHAR **argv) {
     assert(reader != INVALID_HANDLE_VALUE);
     HANDLE release = CreateThread(NULL, 0, release_settings_reader, reader, 0, NULL);
     assert(release);
-    assert(settings_save_monitor_drafts(g.ini, &settings, choices, NULL, 0, -1, -1, NULL, &discover_drafts));
+    change.wallpaper = IDR_DISCOVER_BOUQUET;
+    change.preferences = bouquet;
+    assert(settings_save_wallpaper(g.ini, &change) == WALLPAPER_SAVED);
     assert(WaitForSingleObject(release, 1000) == WAIT_OBJECT_0);
     DWORD released;
     assert(GetExitCodeThread(release, &released) && !released);
@@ -690,6 +732,25 @@ int wmain(int argc, WCHAR **argv) {
     scene_frame(&portrait->runtime, 2.2, 1.0 / 15, &portrait->mouse.frame, TRUE);
     assert(portrait->runtime.running && !portrait->runtime.error[0] && portrait->renderer.back);
     assert(!portrait->renderer.glow && !portrait->renderer.raster && !portrait->renderer.overlays);
+
+    // Round-trip the second display through its configured script. Neither
+    // scoped action should recreate the primary scene or change playback FPS.
+    int saved_fps = g.fps;
+    WallpaperChange restore = { .action = WALLPAPER_RESTORE, .expected_wallpaper = IDR_DISCOVER_BOUQUET,
+        .identity = fixture[1].identity, .displays = &targets };
+    assert(settings_save_wallpaper(g.ini, &restore) == WALLPAPER_SAVED);
+    reload_saved_ini();
+    assert(bouquet_closed && !portrait->wallpaper_scene && scene_marker(portrait) == 30);
+    assert(g.fps == saved_fps && primary->runtime.lua == primary_lua && portrait->window == portrait_window);
+    WallpaperChange set = { .action = WALLPAPER_SET, .wallpaper = IDR_DISCOVER_BOUQUET,
+        .identity = fixture[1].identity, .displays = &targets };
+    assert(settings_save_wallpaper(g.ini, &set) == WALLPAPER_SAVED);
+    reload_saved_ini();
+    assert(portrait->wallpaper_scene == IDR_DISCOVER_BOUQUET && portrait->runtime.running);
+    assert(g.fps == saved_fps && primary->runtime.lua == primary_lua && portrait->window == portrait_window);
+    assert(discover_read_value(&portrait->discover_preferences, L"stems", &bouquet_value) && bouquet_value == 25);
+    bouquet_closed = FALSE;
+    watch_bouquet_close(&portrait->runtime, &bouquet_closed);
 
     profile.wallpaper_scene = IDR_DISCOVER_WORLD;
     assert(monitor_profile_write(g.ini, &profile));

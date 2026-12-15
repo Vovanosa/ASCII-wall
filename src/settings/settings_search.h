@@ -6,6 +6,7 @@
 typedef struct {
     const WCHAR *key, *label, *page_label, *category_label;
     int page, control_index, command_id;
+    size_t entry; // Catalog owner of a wallpaper option.
 } SearchTarget;
 
 // The output array has one slot per target. Results are ordered by label.
