@@ -49,11 +49,11 @@ jobs:
 
       - name: Test native Settings and Windows registration
         shell: msys2 {0}
-        run: make test-windows
+        run: make ENVIRONMENT=PROD test-windows
 
       - name: Test scene and build portable ZIP
         shell: msys2 {0}
-        run: make test build/shortcut-check.exe package
+        run: make ENVIRONMENT=PROD test build/shortcut-check.exe package
 
       - name: Test installer task choices and build Setup
         shell: pwsh

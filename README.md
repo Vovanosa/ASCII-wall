@@ -94,6 +94,7 @@ To run Campfire on your laptop and Fractal Drawing on a second monitor, open **D
 
 - **Displays** controls which displays use AsciiWall, whether they share a scene, and their individual **Symbol size**. Use **Identify** to match the rows to your displays. AsciiWall remembers display settings across reconnects. **Reassign settings** moves a disconnected display’s profile to a connected display.
 - **Settings → Screen** controls wallpaper enablement, plugged-in and battery frame rates, and Windows startup. With one display, **Symbol size** appears here. Animation pauses when a window covers the display’s work area, when Windows locks, or when the display turns off.
+- **Run at Windows startup** starts AsciiWall when you sign in. If the Microsoft Store copy doesn't start, check **Windows Settings → Apps → Startup → AsciiWall**. If Windows disabled it, turn it back on there. If you have multiple copies, enable startup for only one.
 - **Settings → Screensaver** lets you preview the shared Campfire or configured Lua scene or set AsciiWall as your account’s screensaver. The full-screen saver uses the primary display. Windows handles the idle timeout and sign-in options.
 
 Settings are stored in `%APPDATA%\AsciiWall\settings.ini`. To load a custom Lua file as the regular wallpaper, set `scene` under `[engine]`. Relative paths resolve from AsciiWall’s executable directory. [Bundled campfire scene](dist/scenes/campfire.lua)
@@ -171,7 +172,7 @@ make test-windows
 make package
 ```
 
-`make` builds the wallpaper executable and screensaver in `dist/`. `make package` writes a portable ZIP and checksum to `build/`. To build the Setup installer, install Inno Setup 6 and run `make installer`. [Development and release guide](RELEASING.md)
+`make` defaults to `dist/asciiwall-dev.exe` and `dist/asciiwall-dev.scr`. DEV keeps its settings in `%APPDATA%\AsciiWall.Dev`, skips Store updates and leaves Windows startup and screensaver registration unchanged. Use `make ENVIRONMENT=PROD` for the standard binaries. `make package` builds PROD and writes a portable ZIP and checksum to `build/`. To build the Setup installer, install Inno Setup 6 and run `make installer`. [Development and release guide](RELEASING.md)
 
 ## Feedback
 

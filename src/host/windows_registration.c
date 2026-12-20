@@ -2,6 +2,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include "windows_registration.h"
+#include "environment.h"
+#include "store_startup.h"
 #include "windows_paths.h"
 #include <appmodel.h>
 #include <sddl.h>
@@ -189,12 +191,62 @@ static BOOL update_startup(const WCHAR *exe, BOOL on) {
     return ok;
 }
 
+static BOOL task_enabled(StartupState state) {
+    return state == TASK_ON || state == TASK_POLICY_ENABLED;
+}
+
+/* Only retire this package's legacy command. A ZIP or installer copy may
+ * own the same value name. Never write Explorer's approval data. */
+static BOOL legacy_startup_allowed(void) {
+    DWORD data[3], size = sizeof data;
+    LSTATUS result = RegGetValueW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+        L"AsciiWall", RRF_RT_REG_BINARY, NULL, data, &size);
+    return result == ERROR_FILE_NOT_FOUND ||
+        (result == ERROR_SUCCESS && size == sizeof data && data[0] == 2);
+}
+
+static BOOL package_startup(const WCHAR *exe, const WCHAR *family, StartupAction action) {
+    HKEY run;
+    BOOL legacy = FALSE;
+    LSTATUS result = RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_QUERY_VALUE, &run);
+    if (result == ERROR_SUCCESS) {
+        BOOL ok = read_startup_owner(run, exe, family, &legacy);
+        RegCloseKey(run);
+        if (!ok) return FALSE;
+    } else if (result != ERROR_FILE_NOT_FOUND) return FALSE;
+
+    /* On upgrade, migrate an existing opt-in once. Preserve it for retry
+     * if WinRT is temporarily unavailable. */
+    if (action == STARTUP_QUERY) {
+        if (!legacy) return TRUE;
+        if (legacy_startup_allowed()) action = STARTUP_ENABLE;
+    }
+    StartupState state = store_startup(action);
+    if (state == TASK_ERROR || (action == STARTUP_ENABLE && state == TASK_OFF)) return FALSE;
+    if (legacy) {
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &run)
+            != ERROR_SUCCESS) return FALSE;
+        BOOL ok = read_startup_owner(run, exe, family, &legacy);
+        if (ok && legacy) ok = write_registry_selection(run, L"AsciiWall", NULL);
+        RegCloseKey(run);
+        if (!ok) return FALSE;
+    }
+    return action == STARTUP_QUERY || task_enabled(state) == (action == STARTUP_ENABLE);
+}
+
 BOOL autostart_set(BOOL on) {
+    if (ASCIIWALL_DEV) return FALSE;
     WCHAR exe[MAX_PATH];
     if (!startup_executable(exe, on)) return FALSE;
+    WCHAR family[MAX_PATH];
+    UINT32 length = ARRAYSIZE(family);
+    LONG identity = GetCurrentPackageFamilyName(&length, family);
+    if (identity != ERROR_SUCCESS && identity != APPMODEL_ERROR_NO_PACKAGE) return FALSE;
     HANDLE mutex = lock_windows_settings();
     if (!mutex) return FALSE;
-    BOOL ok = update_startup(exe, on);
+    BOOL ok = identity == ERROR_SUCCESS ?
+        package_startup(exe, family, on ? STARTUP_ENABLE : STARTUP_DISABLE) : update_startup(exe, on);
     ReleaseMutex(mutex);
     CloseHandle(mutex);
     return ok;
@@ -202,6 +254,16 @@ BOOL autostart_set(BOOL on) {
 
 BOOL autostart_get(BOOL *on) {
     *on = FALSE;
+    if (ASCIIWALL_DEV) return FALSE;
+    WCHAR family[MAX_PATH];
+    UINT32 length = ARRAYSIZE(family);
+    LONG identity = GetCurrentPackageFamilyName(&length, family);
+    if (identity == ERROR_SUCCESS) {
+        StartupState state = store_startup(STARTUP_QUERY);
+        *on = task_enabled(state);
+        return state != TASK_ERROR;
+    }
+    if (identity != APPMODEL_ERROR_NO_PACKAGE) return FALSE;
     WCHAR exe[MAX_PATH];
     if (!startup_executable(exe, FALSE)) return FALSE;
     HKEY key;
@@ -407,6 +469,7 @@ static BOOL saver_selection_unchanged(HKEY desktop, const RegistryValue *expecte
 }
 
 BOOL screensaver_get(BOOL *on) {
+    if (ASCIIWALL_DEV) { *on = FALSE; return FALSE; }
     WCHAR current[MAX_PATH], target[MAX_PATH];
     RegistryValue raw = { 0 };
     HKEY desktop;
@@ -477,6 +540,7 @@ done:
 }
 
 BOOL screensaver_set(BOOL on) {
+    if (ASCIIWALL_DEV) return FALSE;
     WCHAR target[MAX_PATH];
     if (!screensaver_path(target, ARRAYSIZE(target))) return FALSE;
     HANDLE mutex = lock_windows_settings();
@@ -494,14 +558,7 @@ static void refresh_package_registrations(const WCHAR *family) {
     if (!startup_executable(exe, FALSE) || !screensaver_path(saver, ARRAYSIZE(saver))) return;
     HANDLE mutex = lock_windows_settings();
     if (!mutex) return;
-    HKEY run;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_QUERY_VALUE, &run) == ERROR_SUCCESS) {
-        BOOL owned, current;
-        if (read_startup_owner(run, exe, NULL, &current) && !current &&
-            read_startup_owner(run, exe, family, &owned) && owned)
-            update_startup(exe, TRUE);
-        RegCloseKey(run);
-    }
+    package_startup(exe, family, STARTUP_QUERY);
     BOOL changed = FALSE;
     update_screensaver(saver, TRUE, family, &changed);
     ReleaseMutex(mutex);
@@ -510,6 +567,7 @@ static void refresh_package_registrations(const WCHAR *family) {
 }
 
 void refresh_windows_package_registrations(void) {
+    if (ASCIIWALL_DEV) return;
     WCHAR family[MAX_PATH];
     UINT32 length = ARRAYSIZE(family);
     if (GetCurrentPackageFamilyName(&length, family) == ERROR_SUCCESS) refresh_package_registrations(family);
@@ -522,7 +580,7 @@ BOOL screensaver_start_now(void) {
     WCHAR *slash = wcsrchr(directory, L'\\');
     if (!slash) return FALSE;
     *slash = 0;
-    if (!join_path(path, ARRAYSIZE(path), directory, L"asciiwall.scr"))
+    if (!join_path(path, ARRAYSIZE(path), directory, ASCIIWALL_SAVER))
         return FALSE;
     DWORD attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))

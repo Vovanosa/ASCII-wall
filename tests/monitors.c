@@ -338,6 +338,25 @@ int wmain(int argc, WCHAR **argv) {
           "function update(t, dt, input) update_ran = true; put(0, 0, 'X', 0xffffff) end\n", source);
     assert(!fclose(source));
     assert(WritePrivateProfileStringW(L"scene", L"marker", L"17", g.ini));
+    /* A pre-existing PROD profile must never seed a DEV profile. */
+    WCHAR original_ini[MAX_PATH], prod[MAX_PATH], prod_ini[MAX_PATH];
+    wcscpy(original_ini, g.ini);
+    wcscpy(g.dir, config);
+    assert(join_path(prod, ARRAYSIZE(prod), config, L"AsciiWall") && CreateDirectoryW(prod, NULL));
+    assert(join_path(prod_ini, ARRAYSIZE(prod_ini), prod, L"settings.ini"));
+    assert(WritePrivateProfileStringW(L"scene", L"marker", L"42", prod_ini));
+    assert(initialize_profile(config));
+    assert(GetPrivateProfileIntW(L"scene", L"marker", 0, g.ini) == (ASCIIWALL_DEV ? 17 : 42));
+    assert(!wcscmp(CLS_CTL, ASCIIWALL_DEV ? L"AsciiWall.Dev.Ctl" : L"AsciiWall.Ctl"));
+    assert(WritePrivateProfileStringW(L"scene", L"marker", L"23", g.ini));
+    assert(initialize_profile(config) && GetPrivateProfileIntW(L"scene", L"marker", 0, g.ini) == 23);
+    if (ASCIIWALL_DEV) {
+        assert(GetPrivateProfileIntW(L"scene", L"marker", 0, prod_ini) == 42);
+        assert(DeleteFileW(g.ini) && RemoveDirectoryW(g.config_dir));
+    }
+    assert(DeleteFileW(prod_ini) && RemoveDirectoryW(prod));
+    wcscpy(g.ini, original_ini);
+    g.dir[0] = g.config_dir[0] = 0;
     assert(WritePrivateProfileStringW(L"engine", L"scene", g.scene, g.ini));
     assert(WritePrivateProfileStringW(L"engine", L"mouse_interactions", L"0", g.ini));
     g.scene_time = file_time(g.scene);

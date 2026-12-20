@@ -15,10 +15,12 @@ try {
     foreach ($path in $keep) { Set-Content -LiteralPath $path 'keep' }
     Set-Content build/app-1.2.3.res.o 'remove'
     Set-Content build/lua-check.exe 'remove'
+    Set-Content build/settings-check.exe.mode 'DEV'
     $clean = "$root/scripts/clean-temp.ps1"
     & $clean
     Assert-Result ((Test-Path build/lua-check.exe) -and (Test-Path build/app-1.2.3.res.o)) 'Dry run modified files'
     & $clean -Apply
+    Assert-Result (!(Test-Path build/settings-check.exe.mode)) 'Environment stamp remains'
     Assert-Result (!(Test-Path build/lua-check.exe) -and !(Test-Path build/app-1.2.3.res.o)) 'Generated files remain'
     foreach ($path in $keep) { Assert-Result ((Get-Content -LiteralPath $path) -eq 'keep') "Changed $path" }
     $null = New-Item -ItemType Directory -Path redirect

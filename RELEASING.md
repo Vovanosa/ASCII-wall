@@ -4,10 +4,13 @@ This guide covers local development, testing published builds, and creating GitH
 
 ## Development and published builds
 
-- The working source repository is `C:\asciiwall`. The development executable is `C:\asciiwall\dist\asciiwall.exe`.
-- To rebuild and run from the project directory in w64devkit, use `make run`. It requests a graceful exit from the current AsciiWall instance before rebuilding; if the app remains open, close it from the tray menu.
+- DEV builds produce `dist/asciiwall-dev.exe` and `dist/asciiwall-dev.scr`. PROD keeps `dist/asciiwall.exe` and `dist/asciiwall.scr`. Rebuild PROD before running a packaging script directly.
+- Set `ENVIRONMENT=DEV` or `ENVIRONMENT=PROD` in the ignored `.env` and rebuild. Local builds default to DEV when the key is absent. A command-line setting such as `make ENVIRONMENT=PROD` overrides the file. Package and installer targets build PROD and reject an explicit DEV override.
+- Use `make print-environment` to check the local selection and `./dist/asciiwall-dev.exe --environment | cat` in w64devkit to inspect a DEV binary. Windows package identity is independent of build mode.
+- `make run` requests exit in the selected mode before rebuilding and relaunching. Only one wallpaper can own the desktop. Exit the other mode from its tray menu before switching. With the other mode running, `--settings` opens a standalone editor for the requested profile.
 - Unchecking **Enable animated wallpaper** only hides the scene; it leaves the app running and can lock the executable.
-- Development and installed builds use the same single-instance lock and `%APPDATA%\AsciiWall\settings.ini`. They cannot run independently under the same Windows account, and their settings are shared.
+- DEV starts from the bundled defaults in a separate `%APPDATA%\AsciiWall.Dev` profile. It skips Store checks, disables the Store review action and leaves startup and screensaver registration alone. Manual screensaver previews remain available. Existing Run entries keep their original paths.
+- PROD uses `%APPDATA%\AsciiWall`. To test Windows registration and Store update behavior, use `make ENVIRONMENT=PROD test-windows` for the private registry and simulated Store cases.
 - For isolated release testing, use Windows Sandbox, a VM, or a separate Windows account. Avoid installing a test build over your regular per-user installation if you want to keep it unchanged.
 
 **Reset section** restores the controls on the current page. **Apply full size profile** updates the composition and scene values together. Scene presets preserve wallpaper enablement, startup, screensaver selection, and render FPS.
@@ -187,7 +190,7 @@ The check compares the INI and preset files and verifies that the startup and sc
 
 ### Build locally
 
-Build the native app first. From the project root, load the ignored `.env` and pass its package identity and the path to the Windows SDK's `MakeAppx.exe` to `scripts/build-msix.ps1`.
+Build the native app with `make ENVIRONMENT=PROD` before packaging for the Store. The MSIX script uses the existing binaries. From the project root, load the ignored `.env` and pass its package identity and the path to the Windows SDK's `MakeAppx.exe` to `scripts/build-msix.ps1`.
 
 ```powershell
 $store = Get-Content -LiteralPath .env -Raw | ConvertFrom-StringData

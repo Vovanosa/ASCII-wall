@@ -7,6 +7,27 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <stdio.h>
+#include <appmodel.h>
+#include "../src/host/store_startup.h"
+
+static const WCHAR *package_family;
+static StartupState task_state;
+static unsigned task_calls;
+static BOOL reject_enable;
+static LONG WINAPI test_family(UINT32 *length, WCHAR *name) {
+    if (!package_family) return APPMODEL_ERROR_NO_PACKAGE;
+    if (*length <= wcslen(package_family)) return ERROR_INSUFFICIENT_BUFFER;
+    wcscpy(name, package_family);
+    return ERROR_SUCCESS;
+}
+
+StartupState store_startup(StartupAction action) {
+    ++task_calls;
+    if (action == STARTUP_ENABLE && task_state == TASK_OFF && !reject_enable) task_state = TASK_ON;
+    if (action == STARTUP_DISABLE && task_state == TASK_ON) task_state = TASK_OFF;
+    return task_state;
+}
+#define GetCurrentPackageFamilyName test_family
 
 static LRESULT WINAPI no_broadcast(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
     UINT flags, UINT timeout, PDWORD_PTR result) {
@@ -118,6 +139,22 @@ int wmain(void) {
                          NULL, &desktop, NULL) == ERROR_SUCCESS);
     CHECK(screensaver_path(target, ARRAYSIZE(target)));
 
+    if (ASCIIWALL_DEV) {
+        CHECK(update_startup(wallpaper_module, TRUE));
+        CHECK(select_saver(desktop, old_saver, REG_SZ));
+        CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_QUERY_VALUE, &run) == ERROR_SUCCESS);
+        for (int packaged = 0; packaged <= 1; ++packaged) {
+            package_family = packaged ? L"Publisher.AsciiWall_abc123" : NULL;
+            refresh_windows_package_registrations();
+            CHECK(!autostart_get(&enabled) && !enabled && !autostart_set(TRUE) && !autostart_set(FALSE));
+            CHECK(!screensaver_get(&enabled) && !enabled && !screensaver_set(TRUE) && !screensaver_set(FALSE));
+            CHECK(!task_calls && has_value(desktop, old_saver, REG_SZ));
+            CHECK(read_startup_owner(run, wallpaper_module, NULL, &enabled) && enabled);
+        }
+        status = 0;
+        goto done;
+    }
+
     CHECK(autostart_get(&enabled) && !enabled);
     CHECK(autostart_set(TRUE) && autostart_get(&enabled) && enabled);
     CHECK(autostart_set(FALSE) && autostart_get(&enabled) && !enabled);
@@ -225,15 +262,50 @@ int wmain(void) {
     module_override = older_package;
     CHECK(autostart_set(TRUE) && screensaver_set(TRUE));
     module_override = current_package;
+    package_family = family;
     refresh_package_registrations(L"OtherApp_z4mew4smezehg");
+    CHECK(!task_calls);
     CHECK(autostart_get(&enabled) && !enabled && screensaver_get(&enabled) && !enabled);
+    task_state = TASK_ERROR;
     refresh_package_registrations(family);
+    CHECK(!autostart_get(&enabled));
+    task_state = TASK_OFF;
+    reject_enable = TRUE;
+    refresh_package_registrations(family);
+    CHECK(read_startup_owner(run, current_package, family, &enabled) && enabled);
+    reject_enable = FALSE;
+    refresh_package_registrations(family);
+    CHECK(task_state == TASK_ON);
+    CHECK(RegQueryValueExW(run, L"AsciiWall", NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND);
     refresh_package_registrations(family);
     CHECK(autostart_get(&enabled) && enabled && screensaver_get(&enabled) && enabled);
     CHECK(screensaver_set(FALSE) && has_value(desktop, old_saver, REG_EXPAND_SZ));
     CHECK(autostart_set(FALSE));
     refresh_package_registrations(family);
     CHECK(autostart_get(&enabled) && !enabled && has_value(desktop, old_saver, REG_EXPAND_SZ));
+    CHECK(autostart_set(TRUE) && autostart_get(&enabled) && enabled);
+    CHECK(RegQueryValueExW(run, L"AsciiWall", NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND);
+    task_state = TASK_USER_DISABLED;
+    CHECK(!autostart_set(TRUE) && autostart_get(&enabled) && !enabled);
+    CHECK(update_startup(older_package, TRUE));
+    refresh_package_registrations(family);
+    CHECK(task_state == TASK_USER_DISABLED);
+    task_state = TASK_POLICY_DISABLED;
+    CHECK(!autostart_set(TRUE) && autostart_get(&enabled) && !enabled);
+    task_state = TASK_POLICY_ENABLED;
+    CHECK(!autostart_set(FALSE) && autostart_get(&enabled) && enabled);
+    task_state = TASK_OFF;
+    CHECK(update_startup(second_wallpaper, TRUE));
+    CHECK(autostart_set(TRUE) && autostart_set(FALSE));
+    CHECK(read_startup_owner(run, second_wallpaper, NULL, &enabled) && enabled);
+    DWORD denied[3] = {3};
+    CHECK(RegSetKeyValueW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+        L"AsciiWall", REG_BINARY, denied, sizeof denied) == ERROR_SUCCESS);
+    CHECK(update_startup(current_package, TRUE));
+    refresh_package_registrations(family);
+    CHECK(task_state == TASK_OFF);
+    CHECK(RegQueryValueExW(run, L"AsciiWall", NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND);
 
     status = 0;
 done:
@@ -242,6 +314,7 @@ done:
     if (overridden && RegOverridePredefKey(HKEY_CURRENT_USER, NULL) != ERROR_SUCCESS) return 1;
     if (root) RegCloseKey(root);
     if (created && RegDeleteTreeW(HKEY_CURRENT_USER, sandbox) != ERROR_SUCCESS) return 1;
-    if (!status) puts("Isolated startup and screensaver ownership, transfers, rollback, and legacy backup checks passed");
+    if (!status) puts(ASCIIWALL_DEV ? "DEV preserves existing startup and screensaver registrations" :
+                      "Isolated startup and screensaver ownership, transfers, rollback, and legacy backup checks passed");
     return status;
 }

@@ -136,6 +136,18 @@ int wmain(void) {
         assert(!s_owner && !s_last_attempt);
     }
     package_family = L"Publisher.AsciiWall_abc123";
+    if (ASCIIWALL_DEV) {
+        assert(!store_update_supported());
+        assert(store_update_begin(owner, FALSE) == STORE_UPDATE_IDLE);
+        assert(store_update_begin(owner, TRUE) == STORE_UPDATE_IDLE);
+        assert(!s_owner && !s_last_attempt);
+        prepare_notice(owner);
+        assert(store_update_install(owner) == STORE_UPDATE_IDLE && !downloads && !installs);
+        store_update_cancel(owner);
+        DestroyWindow(owner);
+        puts("DEV Store checks and downloads blocked even with package identity");
+        return 0;
+    }
     assert(store_update_supported());
 
     ticks = 100;

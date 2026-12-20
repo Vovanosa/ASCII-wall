@@ -16,11 +16,13 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <wchar.h>
 #include <time.h>
 #include "scene_runtime.h"
+#include "environment.h"
 #include "legacy_visualizer.h"
 #include "../discover/discover.h"
 #include "../discover/resources.h"
@@ -36,8 +38,8 @@
 #define EVENT_OBJECT_UNCLOAKED 0x8018
 #endif
 
-#define CLS_CTL  L"AsciiWall.Ctl"
-#define CLS_SAVER_CTL L"AsciiWall.SaverCtl"
+#define CLS_CTL  ASCIIWALL_PROFILE L".Ctl"
+#define CLS_SAVER_CTL ASCIIWALL_PROFILE L".SaverCtl"
 #define CLS_WALL L"AsciiWall.View"
 enum { TM_RELOAD = 1, TM_OCCLUDE, TM_REATTACH, TM_WEATHER };
 #define WM_APP_TRAY (WM_APP + 1)
@@ -143,12 +145,9 @@ static BOOL settings_read_current(const BY_HANDLE_FILE_INFORMATION *before) {
         CompareFileTime(&before->ftLastWriteTime, &after.ftLastWriteTime) == 0;
 }
 
-static BOOL initialize_settings_path(void) {
-    WCHAR appdata[MAX_PATH], source[MAX_PATH];
-    if (FAILED(SHGetFolderPathW(NULL, CSIDL_APPDATA | CSIDL_FLAG_CREATE,
-                                NULL, SHGFP_TYPE_CURRENT, appdata)))
-        return FALSE;
-    if (!join_path(g.config_dir, ARRAYSIZE(g.config_dir), appdata, L"AsciiWall"))
+static BOOL initialize_profile(const WCHAR *appdata) {
+    WCHAR source[MAX_PATH];
+    if (!join_path(g.config_dir, ARRAYSIZE(g.config_dir), appdata, ASCIIWALL_PROFILE))
         return FALSE;
     if (!CreateDirectoryW(g.config_dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
         return FALSE;
@@ -165,6 +164,12 @@ static BOOL initialize_settings_path(void) {
     if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return FALSE;
     if (CopyFileW(source, g.ini, TRUE)) return TRUE;
     return GetLastError() == ERROR_FILE_EXISTS;
+}
+
+static BOOL initialize_settings_path(void) {
+    WCHAR appdata[MAX_PATH];
+    return SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA | CSIDL_FLAG_CREATE,
+                                     NULL, SHGFP_TYPE_CURRENT, appdata)) && initialize_profile(appdata);
 }
 
 static int target_fps(void) {
@@ -1138,14 +1143,15 @@ static void apply_prepared_alchemy(LegacyVisualizer *visualizer) {
 
 static HWND show_settings(SettingsReloadFn reload) {
     BOOL startup_enabled = FALSE, screensaver_enabled = FALSE;
-    if (!autostart_get(&startup_enabled) || !screensaver_get(&screensaver_enabled)) {
-        MessageBoxW(g.ctl, L"Could not read a Windows startup or screensaver setting.",
+    BOOL startup_available = autostart_get(&startup_enabled);
+    if (!ASCIIWALL_DEV && !screensaver_get(&screensaver_enabled)) {
+        MessageBoxW(g.ctl, L"Could not read the Windows screensaver setting.",
                     L"AsciiWall", MB_OK | MB_ICONERROR);
         return NULL;
     }
     const SettingsDiscoverActions discover = { world_creating, reload ? apply_prepared_alchemy : NULL };
-    return settings_ui_show(g.ctl, g.ini, reload, autostart_set, startup_enabled,
-                            screensaver_set, screensaver_enabled, screensaver_start_now, &discover);
+    return settings_ui_show(g.ctl, g.ini, reload, startup_available ? autostart_set : NULL, startup_enabled,
+                            ASCIIWALL_DEV ? NULL : screensaver_set, screensaver_enabled, screensaver_start_now, &discover);
 }
 
 static BOOL add_tray_icon(void) {
@@ -1158,7 +1164,7 @@ static BOOL add_tray_icon(void) {
     g.tray.hIcon = LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
                               GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     if (!g.tray.hIcon) g.tray.hIcon = LoadIconW(NULL, IDI_APPLICATION);
-    wcscpy(g.tray.szTip, L"AsciiWall - animated ASCII wallpaper");
+    wcscpy(g.tray.szTip, ASCIIWALL_LABEL L" - animated ASCII wallpaper");
     g.tray_added = Shell_NotifyIconW(NIM_ADD, &g.tray);
     return g.tray_added;
 }
@@ -1281,10 +1287,10 @@ static BOOL has_screensaver_config_argument(int count, LPWSTR *arguments) {
     return FALSE;
 }
 
-static int run_screensaver_settings(void) {
+static int run_standalone_settings(BOOL saver_page) {
     HWND settings = show_settings(NULL);
     if (!settings) return 1;
-    settings_ui_open_screensaver();
+    if (saver_page) settings_ui_open_screensaver();
     MSG message;
     while (IsWindow(settings)) {
         BOOL received = GetMessageW(&message, NULL, 0, 0);
@@ -1298,10 +1304,15 @@ static int run_screensaver_settings(void) {
 }
 
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
-    store_update_init();
     int count = 0;
     LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!arguments) return 1;
+    if (count == 2 && command_has_argument(count, arguments, L"--environment")) {
+        LocalFree(arguments);
+        puts(ASCIIWALL_ENVIRONMENT);
+        return 0;
+    }
+    if (!ASCIIWALL_DEV) store_update_init();
     int alchemy_worker = legacy_visualizer_worker(count, arguments);
     if (alchemy_worker >= 0) {
         LocalFree(arguments);
@@ -1316,8 +1327,13 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     BOOL remove_saver = command_has_argument(count, arguments, L"--screensaver-uninstall");
     BOOL install = command_has_argument(count, arguments, L"--install");
     BOOL uninstall = command_has_argument(count, arguments, L"--uninstall");
+    BOOL startup_status = command_has_argument(count, arguments, L"--startup-status");
     LocalFree(arguments);
     if (!preview_valid) return 1;
+    if (startup_status) {
+        BOOL enabled;
+        return !autostart_get(&enabled) ? 2 : enabled ? 0 : 1;
+    }
     if (quit) {
         HWND h = FindWindowW(CLS_CTL, NULL);
         return h && !PostMessageW(h, WM_CLOSE, 0, 0) ? 1 : 0;
@@ -1330,13 +1346,26 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
         if (existing && PostMessageW(existing, WM_APP_SETTINGS, configure_saver, 0)) return 0;
     }
 
+    BOOL standalone_settings = configure_saver;
     if (g.preview_parent) {
         if (!SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(g.preview_parent))) return 1;
     } else {
-        const WCHAR *mutex_name = configure_saver ? L"Local\\AsciiWall.ScreenSaverSettings" :
-            screen_saver ? L"Local\\AsciiWall.ScreenSaver" : L"Local\\AsciiWall";
-        CreateMutexW(NULL, FALSE, mutex_name);
-        if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;        /* один екземпляр */
+        /* Only one wallpaper or full-screen saver may own the desktop at a time.
+         * A Settings request can still edit its own profile in the other mode. */
+        if (!configure_saver) {
+            HANDLE lock = CreateMutexW(NULL, FALSE,
+                screen_saver ? L"Local\\AsciiWall.ScreenSaver" : L"Local\\AsciiWall");
+            if (!lock) return 1;
+            if (GetLastError() == ERROR_ALREADY_EXISTS) {
+                CloseHandle(lock);
+                if (screen_saver || !open_settings) return 0;
+                standalone_settings = TRUE;
+            }
+        }
+        if (standalone_settings) {
+            if (!CreateMutexW(NULL, FALSE, L"Local\\" ASCIIWALL_PROFILE L".ScreenSaverSettings")) return 1;
+            if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+        }
     }
 
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
@@ -1350,7 +1379,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     *wcsrchr(g.dir, L'\\') = 0;
     if (!initialize_settings_path()) {
         MessageBoxW(NULL,
-                    L"Could not initialize %APPDATA%\\AsciiWall\\settings.ini. "
+                    L"Could not initialize %APPDATA%\\" ASCIIWALL_PROFILE L"\\settings.ini. "
                     L"Make sure the app's settings.ini is beside the executable and that your user profile is writable.",
                     L"AsciiWall", MB_OK | MB_ICONERROR);
         return 1;
@@ -1361,7 +1390,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
                     MB_OK | MB_ICONERROR);
         return 1;
     }
-    if (configure_saver) return run_screensaver_settings();
+    if (standalone_settings) return run_standalone_settings(configure_saver);
     if (!screen_saver) refresh_windows_package_registrations();
 
     WNDCLASSW wc = { 0 };

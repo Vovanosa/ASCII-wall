@@ -25,6 +25,7 @@
 #include <wchar.h>
 #include <wctype.h>
 #include "settings_ui.h"
+#include "../host/environment.h"
 #include "settings_appearance.h"
 #include "settings_preset.h"
 #include "settings_resources.h"
@@ -44,7 +45,7 @@
 #define WIDEN_LITERAL_INNER(value) L##value
 #define WIDEN_LITERAL(value) WIDEN_LITERAL_INNER(value)
 
-#define CLS_SETTINGS L"AsciiWall.Settings"
+#define CLS_SETTINGS ASCIIWALL_PROFILE L".Settings"
 #define IDI_APP_ICON 1
 #define ID_NAV_BASE 160
 #define ID_PRESET_BASE 400
@@ -292,7 +293,6 @@ static const WCHAR s_alchemy_warning[] =
 static const WCHAR s_subtitle[] = L"v" WIDEN_LITERAL(ASCIIWALL_VERSION);
 static const WCHAR s_check_prompt[] = L"Click to check for updates";
 static const WCHAR s_auto_update_label[] = L"Check for and install updates automatically";
-static const WCHAR s_store_deferred[] = L"Microsoft Store couldn't install the update automatically right now.";
 static HWND s_store_notice;
 // Built-in actions, display controls, the configured Lua slot, Store checks and the catalog.
 enum { SEARCH_EXTRA_COUNT = 24 + PRESET_COUNT + DISCOVER_CATALOG_SIZE * (1 + DISCOVER_MAX_OPTIONS) };
@@ -1957,6 +1957,7 @@ static void save_settings_with_alchemy(LegacyVisualizer *prepared) {
     if (startup_enabled != s_startup_enabled) {
         startup_saved = s_set_startup && s_set_startup(startup_enabled);
         if (startup_saved) s_startup_enabled = startup_enabled;
+        else SendMessageW(s_run_at_startup, BM_SETCHECK, s_startup_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
     }
     BOOL screensaver_enabled =
         SendMessageW(s_screensaver_enabled, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -1998,7 +1999,8 @@ static void save_settings_with_alchemy(LegacyVisualizer *prepared) {
         const WCHAR *message = !startup_saved && !screensaver_saved
             ? L"Settings were saved, but the Windows startup and screensaver options could not both be updated."
             : (!startup_saved
-                ? L"Settings were saved, but the Windows startup option could not be updated."
+                ? L"Settings were saved, but Windows startup could not be changed. "
+                  L"Check AsciiWall in Windows Settings > Apps > Startup. Your organization may manage this option."
                 : L"Settings were saved, but the Windows screensaver option could not be updated.");
         MessageBoxW(s_window, message, L"AsciiWall settings", MB_OK | MB_ICONERROR);
     }
@@ -2572,24 +2574,149 @@ static void build_store_version(HWND h) {
     }
 }
 
-static INT_PTR CALLBACK store_notice_proc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
-    if (message == WM_TIMER && w == STORE_UPDATE_TIMER) {
+typedef struct {
+    const WCHAR *title, *detail;
+    HFONT fonts[FONT_COUNT];
+    SettingsPalette palette;
+    BOOL contrast;
+    ULONGLONG deadline;
+    UINT remaining;
+} UpdateDialog;
+
+static void update_dialog_theme(HWND dialog, UpdateDialog *view) {
+    HIGHCONTRASTW contrast = { .cbSize = sizeof contrast };
+    view->contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0)
+        && (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    BOOL dark = !view->contrast && settings_dark_mode();
+    view->palette = settings_palette(dark, view->contrast);
+    DwmSetWindowAttribute(dialog, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
+    RedrawWindow(dialog, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+static void update_dialog_fonts(HWND dialog, UpdateDialog *view) {
+    HFONT fonts[FONT_COUNT];
+    if (!settings_create_fonts(GetDpiForWindow(dialog), fonts)) return;
+    SendDlgItemMessageW(dialog, IDC_STORE_UPDATE_TITLE, WM_SETFONT, (WPARAM)fonts[FONT_HEADING], TRUE);
+    SendDlgItemMessageW(dialog, IDC_STORE_UPDATE_STATUS, WM_SETFONT, (WPARAM)fonts[FONT_BODY], TRUE);
+    for (int i = 0; i < FONT_COUNT; i++) {
+        if (view->fonts[i]) DeleteObject(view->fonts[i]);
+        view->fonts[i] = fonts[i];
+    }
+}
+
+static void update_countdown(HWND dialog, UpdateDialog *view, UINT remaining) {
+    view->remaining = remaining;
+    UINT seconds = (remaining + 999) / 1000;
+    WCHAR text[128];
+    swprintf(text, ARRAYSIZE(text),
+        L"Microsoft Store will start the update in %u second%ls. Settings will reopen after AsciiWall restarts.",
+        seconds, seconds == 1 ? L"" : L"s");
+    SetDlgItemTextW(dialog, IDC_STORE_UPDATE_STATUS, text);
+    InvalidateRect(GetDlgItem(dialog, IDC_STORE_UPDATE_TIME), NULL, FALSE);
+}
+
+static INT_PTR CALLBACK store_dialog_proc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
+    UpdateDialog *view = (UpdateDialog *)GetWindowLongPtrW(dialog, DWLP_USER);
+    if (message == WM_INITDIALOG) {
+        view = (UpdateDialog *)l;
+        SetWindowLongPtrW(dialog, DWLP_USER, l);
+        SetDlgItemTextW(dialog, IDC_STORE_UPDATE_TITLE, view->title);
+        if (view->detail) {
+            DestroyWindow(GetDlgItem(dialog, IDC_STORE_UPDATE_TIME));
+            SetDlgItemTextW(dialog, IDC_STORE_UPDATE_STATUS, view->detail);
+        } else {
+            DestroyWindow(GetDlgItem(dialog, IDOK));
+            SetWindowLongPtrW(dialog, GWL_STYLE, GetWindowLongPtrW(dialog, GWL_STYLE) & ~WS_SYSMENU);
+            update_countdown(dialog, view, STORE_UPDATE_NOTICE_MS);
+        }
+        update_dialog_theme(dialog, view);
+        update_dialog_fonts(dialog, view);
+        return TRUE;
+    }
+    if (!view) return FALSE;
+    SettingsPalette *p = &view->palette;
+    switch (message) {
+    case WM_THEMECHANGED:
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE:
+        update_dialog_theme(dialog, view);
+        break;
+    case WM_DPICHANGED:
+        // Let the dialog manager scale the controls before restoring the Settings fonts.
+        PostMessageW(dialog, WM_APP, 0, 0);
+        break;
+    case WM_APP:
+        update_dialog_fonts(dialog, view);
+        return TRUE;
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+        SetTextColor((HDC)w, GetDlgCtrlID((HWND)l) == IDC_STORE_UPDATE_TITLE ? p->text : p->muted);
+        SetBkColor((HDC)w, p->rail);
+        SetDCBrushColor((HDC)w, p->rail);
+        return (INT_PTR)GetStockObject(DC_BRUSH);
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT *item = (DRAWITEMSTRUCT *)l;
+        if (w == IDC_STORE_UPDATE_TIME) {
+            RECT bar = item->rcItem;
+            SetDCBrushColor(item->hDC, p->line);
+            FillRect(item->hDC, &bar, GetStockObject(DC_BRUSH));
+            bar.right = MulDiv(bar.right, view->remaining, STORE_UPDATE_NOTICE_MS);
+            SetDCBrushColor(item->hDC, p->accent);
+            FillRect(item->hDC, &bar, GetStockObject(DC_BRUSH));
+            return TRUE;
+        }
+        if (w == IDOK) {
+            SettingsAppearance theme = { view->fonts, GetDpiForWindow(dialog), view->contrast, p, TRUE };
+            return settings_draw_button(theme, item,
+                (SettingsButton){ .kind = SETTINGS_SAVE_BUTTON, .label = L"OK", .active = TRUE });
+        }
+        break;
+    }
+    case WM_COMMAND:
+        if (LOWORD(w) != IDOK && LOWORD(w) != IDCANCEL) break;
+        if (view->detail) EndDialog(dialog, LOWORD(w));
+        return TRUE;
+    case WM_CLOSE:
+        if (view->detail) EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    case WM_TIMER: {
+        if (w != STORE_UPDATE_TIMER || !view->deadline) break;
+        ULONGLONG now = GetTickCount64();
+        if (now < view->deadline) {
+            UINT remaining = (UINT)(view->deadline - now);
+            update_countdown(dialog, view, remaining);
+            if (remaining < 1000) SetTimer(dialog, STORE_UPDATE_TIMER, remaining, NULL);
+            return TRUE;
+        }
         KillTimer(dialog, STORE_UPDATE_TIMER);
-        HWND owner = GetWindow(dialog, GW_OWNER);
+        view->deadline = 0;
+        ShowWindow(GetDlgItem(dialog, IDC_STORE_UPDATE_TIME), SW_HIDE);
+        SetDlgItemTextW(dialog, IDC_STORE_UPDATE_TITLE, L"Update in progress");
         SetDlgItemTextW(dialog, IDC_STORE_UPDATE_STATUS,
             L"Microsoft Store is preparing the update. Settings will reopen after AsciiWall restarts.");
+        HWND owner = GetWindow(dialog, GW_OWNER);
         StoreUpdateState result = store_update_install(owner);
         if (result != STORE_UPDATE_CHECKING)
             PostMessageW(owner, STORE_UPDATE_RESULT, result == STORE_UPDATE_INSTALLED ? result : STORE_UPDATE_DEFERRED, 0);
         return TRUE;
     }
-    return message == WM_CLOSE;
+    case WM_NCDESTROY:
+        for (int i = 0; i < FONT_COUNT; i++)
+            if (view->fonts[i]) DeleteObject(view->fonts[i]);
+        SetWindowLongPtrW(dialog, DWLP_USER, 0);
+        break;
+    }
+    return FALSE;
 }
 
 static BOOL show_store_notice(HWND window) {
-    HWND notice = CreateDialogParamW(s_instance, MAKEINTRESOURCEW(IDD_STORE_UPDATE), window, store_notice_proc, 0);
+    static UpdateDialog notice_view;
+    notice_view = (UpdateDialog){ .title = L"Update available" };
+    HWND notice = CreateDialogParamW(s_instance, MAKEINTRESOURCEW(IDD_STORE_UPDATE), window,
+                                     store_dialog_proc, (LPARAM)&notice_view);
     if (!notice) return FALSE;
-    if (!SetTimer(notice, STORE_UPDATE_TIMER, STORE_UPDATE_NOTICE_MS, NULL)) {
+    notice_view.deadline = GetTickCount64() + STORE_UPDATE_NOTICE_MS;
+    if (!SetTimer(notice, STORE_UPDATE_TIMER, 1000, NULL)) {
         DestroyWindow(notice);
         return FALSE;
     }
@@ -2617,34 +2744,29 @@ static void show_store_update(HWND window, StoreUpdateState result) {
     s_manual_update = FALSE;
     if (!manual && result != STORE_UPDATE_DEFERRED && result != STORE_UPDATE_DRAFT_PENDING) return;
 
-    TASKDIALOGCONFIG dialog = {
-        .cbSize = sizeof dialog,
-        .hwndParent = GetLastActivePopup(window),
-        .dwFlags = TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ALLOW_DIALOG_CANCELLATION,
-        .dwCommonButtons = TDCBF_OK_BUTTON,
-        .pszWindowTitle = L"AsciiWall Updates",
-        .pszMainIcon = TD_INFORMATION_ICON,
-    };
+    UpdateDialog view = {0};
     switch (result) {
     case STORE_UPDATE_DEFERRED:
-        dialog.pszMainInstruction = s_store_deferred;
+        view.title = L"Update postponed";
+        view.detail = L"Microsoft Store couldn't install the update automatically. Try again later in the Store.";
         break;
     case STORE_UPDATE_DRAFT_PENDING:
-        dialog.pszMainInstruction = L"An AsciiWall update is available.";
-        dialog.pszContent = L"Save or discard your Settings changes before checking again.";
+        view.title = L"Update available";
+        view.detail = L"Save or discard your Settings changes, then check for updates again.";
         break;
     case STORE_UPDATE_CURRENT:
-        dialog.pszMainInstruction = L"AsciiWall is up to date.";
+        view.title = L"AsciiWall is up to date";
+        view.detail = L"Microsoft Store has no newer version available for this device.";
         break;
     case STORE_UPDATE_FAILED:
-        dialog.pszMainInstruction = L"AsciiWall couldn't check for updates.";
-        dialog.pszMainIcon = TD_WARNING_ICON;
+        view.title = L"Couldn't check for updates";
+        view.detail = L"Check your connection and try again later.";
         break;
     default:
         return;
     }
-
-    TaskDialogIndirect(&dialog, NULL, NULL, NULL);
+    DialogBoxParamW(s_instance, MAKEINTRESOURCEW(IDD_STORE_UPDATE), GetLastActivePopup(window),
+                    store_dialog_proc, (LPARAM)&view);
 }
 
 static BOOL monitor_row_enabled(const MonitorRow *row) {
@@ -3476,7 +3598,17 @@ static BOOL build_controls(HWND h) {
             190, 366, 160, 32, ID_ABOUT_CONTACT)) return FALSE;
 
     SendMessageW(s_run_at_startup, BM_SETCHECK, s_startup_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (!s_set_startup) {
+        SetWindowTextW(s_run_at_startup, ASCIIWALL_DEV ? L"Run at Windows startup (disabled in DEV)" :
+                       L"Run at Windows startup (unavailable)");
+        EnableWindow(s_run_at_startup, FALSE);
+    }
     SendMessageW(s_screensaver_enabled, BM_SETCHECK, s_screensaver_initial ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (!s_set_screensaver) {
+        EnableWindow(s_screensaver_enabled, FALSE);
+        SetWindowTextW(s_screensaver_hint, L"You can preview the screensaver in DEV. Your Windows selection stays unchanged.");
+    }
+    if (ASCIIWALL_DEV) EnableWindow(s_about_review, FALSE);
 
     // Tab through Desktop and Playback in visual order. The FPS controls
     // are inserted after Restore FPS defaults on the first visit to Screen.
@@ -4501,11 +4633,11 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (w == LIVE_PAGE_TIMER) { poll_live_page(); return 0; }
         if (w != STORE_UPDATE_TIMER) break;
-        if (IsWindowEnabled(h)) show_store_update(h, store_update_poll(h, !IsWindowEnabled(s_save)));
+        if (s_store_version && IsWindowEnabled(h)) show_store_update(h, store_update_poll(h, !IsWindowEnabled(s_save)));
         return 0;
     }
     case STORE_UPDATE_RESULT:
-        show_store_update(h, (StoreUpdateState)w);
+        if (s_store_version) show_store_update(h, (StoreUpdateState)w);
         return 0;
     case WM_ERASEBKGND: return TRUE;
     case WM_PAINT: case WM_PRINTCLIENT: {
@@ -4860,6 +4992,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case ID_ABOUT_REVIEW:
         case ID_ABOUT_GITHUB:
         case ID_ABOUT_CONTACT: {
+            if (ASCIIWALL_DEV && id == ID_ABOUT_REVIEW) return 0;
             static const WCHAR *const links[] = {
                 L"ms-windows-store://review/?ProductId=9NH80RSL0XN7",
                 L"https://github.com/Vovanosa/ASCII-wall",
@@ -4906,7 +5039,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             break;
         case ID_START_SCREENSAVER:
             if (!s_start_screensaver_now || !s_start_screensaver_now())
-                MessageBoxW(s_window, L"Could not start the AsciiWall screensaver. Make sure asciiwall.scr is beside asciiwall.exe.",
+                MessageBoxW(s_window, L"Could not start the AsciiWall screensaver. Make sure " ASCIIWALL_SAVER L" is beside the app.",
                             L"AsciiWall", MB_OK | MB_ICONERROR);
             return 0;
         case ID_CLOSE: DestroyWindow(h); return 0;
@@ -5035,7 +5168,7 @@ HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
     GetCursorPos(&cursor);
     HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
     RECT r = fit_settings(monitor, GetDpiForSystem());
-    HWND h = CreateWindowExW(WS_EX_APPWINDOW, CLS_SETTINGS, L"AsciiWall Settings", s_window_style,
+    HWND h = CreateWindowExW(WS_EX_APPWINDOW, CLS_SETTINGS, ASCIIWALL_LABEL L" Settings", s_window_style,
         r.left, r.top, r.right - r.left, r.bottom - r.top,
         owner, NULL, s_instance, NULL);
     if (!h) {
@@ -5055,7 +5188,7 @@ HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
 void settings_ui_open_screensaver(void) {
     if (!s_window || !IsWindowEnabled(s_window)) return;
     show_page(PAGE_SCREENSAVER);
-    SetFocus(s_screensaver_enabled);
+    SetFocus(s_set_screensaver ? s_screensaver_enabled : s_start_screensaver);
 }
 
 void settings_ui_close(void) {

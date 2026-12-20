@@ -1,6 +1,8 @@
 /build/
 /dist/asciiwall.exe
 /dist/asciiwall.scr
+/dist/asciiwall-dev.exe
+/dist/asciiwall-dev.scr
 /.env
 *.o
 *.obj

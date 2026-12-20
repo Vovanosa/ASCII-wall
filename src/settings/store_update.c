@@ -4,6 +4,7 @@
 #define _WIN32_WINNT 0x0A00
 #endif
 #include "store_update.h"
+#include "../host/environment.h"
 #include <appmodel.h>
 #include <asyncinfo.h>
 #include <roapi.h>
@@ -115,6 +116,7 @@ void store_update_init(void) {
 }
 
 BOOL store_update_supported(void) {
+    if (ASCIIWALL_DEV) return FALSE;
     WCHAR family[128];
     UINT32 length = ARRAYSIZE(family);
     if (GetCurrentPackageFamilyName(&length, family) != ERROR_SUCCESS) return FALSE;
@@ -180,6 +182,7 @@ static void finish_update(BOOL cancel) {
 }
 
 StoreUpdateState store_update_begin(HWND owner, BOOL manual) {
+    if (ASCIIWALL_DEV) return STORE_UPDATE_IDLE;
     if (s_transfer_timer) {
         s_owner = owner;
         return STORE_UPDATE_CHECKING;
@@ -289,6 +292,7 @@ static void CALLBACK poll_transfer(HWND window, UINT message, UINT_PTR timer, DW
 }
 
 StoreUpdateState store_update_install(HWND owner) {
+    if (ASCIIWALL_DEV) return STORE_UPDATE_IDLE;
     if (owner != s_owner || !s_packages || s_transfer_timer) return STORE_UPDATE_IDLE;
     /* Poll the Store operation on the UI thread, independently of the Settings window. */
     s_transfer_timer = SetTimer(NULL, 0, INSTALL_TIMER_MS, poll_transfer);

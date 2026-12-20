@@ -51,6 +51,13 @@ $startupCommand = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windo
 $saverSelection = (Get-ItemProperty -LiteralPath 'HKCU:\Control Panel\Desktop' `
     -Name 'SCRNSAVE.EXE' -ErrorAction SilentlyContinue).'SCRNSAVE.EXE'
 $startup = (Get-RegisteredExecutable $startupCommand) -ieq (Join-Path $package.InstallLocation 'asciiwall.exe')
+$manifest = Get-AppxPackageManifest -Package $package.PackageFullName
+if ($manifest.SelectSingleNode("//*[local-name()='StartupTask' and @TaskId='AsciiWallStartup']")) {
+    $probe = Start-Process -FilePath (Join-Path $package.InstallLocation 'asciiwall.exe') `
+        -ArgumentList '--startup-status' -PassThru -Wait -WindowStyle Hidden
+    if ($probe.ExitCode -notin 0,1) { throw 'Could not query the packaged startup task.' }
+    $startup = $probe.ExitCode -eq 0
+}
 $saver = (Get-RegisteredExecutable $saverSelection) -ieq (Join-Path $package.InstallLocation 'asciiwall.scr')
 
 if ($Phase -eq 'Before') {
@@ -76,7 +83,7 @@ if ($Phase -eq 'Before') {
 }
 
 $failures = @(
-    if (-not $startup) { 'Windows startup does not point to the upgraded Store executable.' }
+    if (-not $startup) { 'Windows startup is not enabled for the upgraded Store app.' }
     if (-not $saver) { 'Windows screensaver selection does not point to the upgraded Store screensaver.' }
     if (-not $ini -or (Get-FileHash -LiteralPath $ini).Hash -ne $baseline.SettingsHash) {
         'The original settings.ini is missing or changed.'

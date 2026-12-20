@@ -93,7 +93,8 @@ static BOOL monitor_info(HMONITOR monitor, LPMONITORINFO info) {
     return TRUE;
 }
 
-static HRESULT WINAPI test_store_dialog(const TASKDIALOGCONFIG *dialog, int *choice, int *radio, BOOL *verified);
+static BOOL WINAPI fixture_show_window(HWND window, int mode);
+static INT_PTR WINAPI test_store_dialog(HINSTANCE instance, LPCWSTR resource, HWND owner, DLGPROC proc, LPARAM data);
 static const WCHAR *opened_about_link;
 static BOOL test_store_link_unavailable;
 
@@ -147,7 +148,8 @@ static void fixture_present_preview(CellRenderer *renderer, HDC dc) {
 #define SystemParametersInfoW fixture_system_parameters
 #define settings_dark_mode() (test_theme == SYSTEM_THEME ? settings_dark_mode() : test_theme == DARK_THEME)
 #define ShellExecuteW fixture_open_about_link
-#define TaskDialogIndirect test_store_dialog
+#define DialogBoxParamW test_store_dialog
+#define ShowWindow fixture_show_window
 #define GetMonitorInfoW monitor_info
 #define desktop_displays_read test_displays
 #define discover_thumbnail fixture_discover_thumbnail
@@ -172,7 +174,8 @@ static void fixture_present_preview(CellRenderer *renderer, HDC dc) {
 #undef discover_thumbnail
 #undef desktop_displays_read
 #undef GetMonitorInfoW
-#undef TaskDialogIndirect
+#undef DialogBoxParamW
+#undef ShowWindow
 #include <oleacc.h>
 
 static int reloads, startup_writes, saver_writes;
@@ -189,7 +192,7 @@ static BOOL allow_store_install;
 static int update_installs;
 static ULONGLONG notice_shown;
 static const WCHAR *expected_update_message;
-static int expected_update_button, update_dialogs;
+static int update_dialogs;
 
 BOOL store_update_supported(void) { return update_supported; }
 StoreUpdateState store_update_begin(HWND owner, BOOL manual) {
@@ -207,7 +210,7 @@ StoreUpdateState store_update_poll(HWND owner, BOOL can_install) {
     return update_result;
 }
 StoreUpdateState store_update_install(HWND owner) {
-    assert(owner == s_window && notice_shown && GetTickCount64() - notice_shown >= STORE_UPDATE_NOTICE_MS);
+    assert(owner == s_window && notice_shown && preview_clock - notice_shown >= STORE_UPDATE_NOTICE_MS);
     update_installs++;
     assert(PostMessageW(owner, STORE_UPDATE_RESULT, STORE_UPDATE_INSTALLED, 0));
     return STORE_UPDATE_CHECKING;
@@ -216,41 +219,54 @@ void store_update_cancel(HWND owner) { assert(owner == s_window); update_cancels
 
 static void check_update_notice(int previous_installs) {
     HWND notice = s_store_notice;
-    WCHAR status[96];
-    assert(notice && IsWindowVisible(notice) && GetWindow(notice, GW_OWNER) == s_window);
+    WCHAR status[128];
+    assert(notice && GetWindow(notice, GW_OWNER) == s_window);
     assert(!IsWindowEnabled(s_window) && !GetDlgItem(notice, IDOK));
     assert(GetDlgItemTextW(notice, IDC_STORE_UPDATE_STATUS, status, ARRAYSIZE(status)) &&
-           !wcscmp(status, L"The update will start automatically in 5 seconds."));
+           wcsstr(status, L"5 seconds"));
+    assert(last_timer == STORE_UPDATE_TIMER && last_delay == 1000);
+    SendMessageW(notice, WM_CLOSE, 0, 0);
+    preview_clock += STORE_UPDATE_NOTICE_MS - 1;
+    SendMessageW(notice, WM_TIMER, STORE_UPDATE_TIMER, 0);
+    assert(GetDlgItemTextW(notice, IDC_STORE_UPDATE_STATUS, status, ARRAYSIZE(status)) &&
+           wcsstr(status, L"1 second."));
     assert(update_installs == previous_installs);
+    ++preview_clock;
+    SendMessageW(notice, WM_TIMER, STORE_UPDATE_TIMER, 0);
+    SendMessageW(notice, WM_TIMER, STORE_UPDATE_TIMER, 0);
+    assert(update_installs == previous_installs + 1);
+    preview_clock = 0;
     MSG message;
-    while (s_store_notice) {
-        assert(GetMessageW(&message, NULL, 0, 0) > 0);
-        DispatchMessageW(&message);
-    }
-    assert(!IsWindow(notice) && IsWindowEnabled(s_window) && update_installs == previous_installs + 1);
+    assert(PeekMessageW(&message, s_window, STORE_UPDATE_RESULT, STORE_UPDATE_RESULT, PM_REMOVE));
+    DispatchMessageW(&message);
+    assert(!IsWindow(notice) && IsWindowEnabled(s_window));
 }
 
-static HRESULT CALLBACK select_update_button(HWND dialog, UINT notification, WPARAM w, LPARAM l, LONG_PTR choice) {
-    if (notification == TDN_CREATED) {
-        assert(dialog != s_window && GetWindow(dialog, GW_OWNER) == s_window);
-        assert(PostMessageW(dialog, TDM_CLICK_BUTTON, choice, 0));
-    }
-    return S_OK;
+static BOOL WINAPI fixture_show_window(HWND window, int mode) {
+    if (window == s_store_notice && mode == SW_SHOW) return FALSE;
+    return ShowWindow(window, mode);
 }
 
-static HRESULT WINAPI test_store_dialog(const TASKDIALOGCONFIG *dialog, int *choice, int *radio, BOOL *verified) {
-    assert(!wcscmp(dialog->pszWindowTitle, L"AsciiWall Updates"));
-    assert(expected_update_message && !wcscmp(dialog->pszMainInstruction, expected_update_message));
-    assert(!dialog->cButtons && dialog->dwCommonButtons == TDCBF_OK_BUTTON);
-    TASKDIALOGCONFIG interactive = *dialog;
-    interactive.pfCallback = select_update_button;
-    interactive.lpCallbackData = expected_update_button;
-    int selected = 0;
-    HRESULT hr = TaskDialogIndirect(&interactive, choice ? choice : &selected, radio, verified);
-    assert(SUCCEEDED(hr) && (choice ? *choice : selected) == expected_update_button);
+// Exercise the native modal path, dismissing during initialization before it becomes visible.
+static INT_PTR CALLBACK check_result_proc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
+    INT_PTR handled = store_dialog_proc(dialog, message, w, l);
+    if (message != WM_INITDIALOG) return handled;
+    WCHAR title[80];
+    assert(GetDlgItem(dialog, IDOK) && !GetDlgItem(dialog, IDC_STORE_UPDATE_TIME));
+    assert(GetDlgItemTextW(dialog, IDC_STORE_UPDATE_TITLE, title, ARRAYSIZE(title)) &&
+           !wcscmp(title, expected_update_message));
+    assert(GetWindowTextLengthW(GetDlgItem(dialog, IDC_STORE_UPDATE_STATUS)) > 0);
+    SendDlgItemMessageW(dialog, IDOK, BM_CLICK, 0, 0);
+    return FALSE;
+}
+
+static INT_PTR WINAPI test_store_dialog(HINSTANCE instance, LPCWSTR resource, HWND owner, DLGPROC proc, LPARAM data) {
+    assert(owner == s_window && expected_update_message && proc == store_dialog_proc);
+    INT_PTR result = DialogBoxParamW(instance, resource, owner, check_result_proc, data);
+    assert(result == IDOK && IsWindowEnabled(owner));
     update_dialogs++;
     expected_update_message = NULL;
-    return hr;
+    return result;
 }
 
 static void reload(void) { reloads++; }
@@ -1134,12 +1150,18 @@ int wmain(int argc, WCHAR **argv) {
     assert(IsWindowVisible(s_about_review) && IsWindowVisible(s_about_github) && IsWindowVisible(s_about_contact));
     assert(!IsWindowEnabled(s_save));
     check_accessible_name(s_about_contact, L"Contact me");
-    SendMessageW(s_about_review, BM_CLICK, 0, 0);
-    assert(!wcscmp(opened_about_link, L"ms-windows-store://review/?ProductId=9NH80RSL0XN7"));
-    test_store_link_unavailable = TRUE;
-    SendMessageW(s_about_review, BM_CLICK, 0, 0);
-    assert(!wcscmp(opened_about_link, L"https://apps.microsoft.com/detail/9NH80RSL0XN7"));
-    test_store_link_unavailable = FALSE;
+    if (ASCIIWALL_DEV) {
+        assert(!IsWindowEnabled(s_about_review));
+        SendMessageW(s_window, WM_COMMAND, ID_ABOUT_REVIEW, (LPARAM)s_about_review);
+        assert(!opened_about_link);
+    } else {
+        SendMessageW(s_about_review, BM_CLICK, 0, 0);
+        assert(!wcscmp(opened_about_link, L"ms-windows-store://review/?ProductId=9NH80RSL0XN7"));
+        test_store_link_unavailable = TRUE;
+        SendMessageW(s_about_review, BM_CLICK, 0, 0);
+        assert(!wcscmp(opened_about_link, L"https://apps.microsoft.com/detail/9NH80RSL0XN7"));
+        test_store_link_unavailable = FALSE;
+    }
     SendMessageW(s_about_github, BM_CLICK, 0, 0);
     assert(!wcscmp(opened_about_link, L"https://github.com/Vovanosa/ASCII-wall"));
     SendMessageW(s_about_contact, BM_CLICK, 0, 0);
@@ -1167,18 +1189,17 @@ int wmain(int argc, WCHAR **argv) {
     SetFocus(s_store_version);
     MSG check_enter = { .hwnd = s_store_version, .message = WM_KEYDOWN, .wParam = VK_RETURN };
     assert(settings_ui_translate(&check_enter) && manual_checks == 1 && !update_dialogs);
-    expected_update_message = L"AsciiWall is up to date.";
-    expected_update_button = IDOK;
+    expected_update_message = L"AsciiWall is up to date";
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
     assert(update_dialogs == 1);
 
-    expected_update_message = L"AsciiWall couldn't check for updates.";
+    expected_update_message = L"Couldn't check for updates";
     update_start = STORE_UPDATE_FAILED;
     SendMessageW(s_store_version, BM_CLICK, 0, 0);
     assert(manual_checks == 2 && update_dialogs == 2);
     update_start = STORE_UPDATE_CHECKING;
     SendMessageW(s_store_version, BM_CLICK, 0, 0);
-    expected_update_message = L"AsciiWall couldn't check for updates.";
+    expected_update_message = L"Couldn't check for updates";
     update_result = STORE_UPDATE_FAILED;
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
     assert(manual_checks == 3 && update_dialogs == 3);
@@ -1188,7 +1209,7 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_store_version, BM_CLICK, 0, 0);
     assert(manual_checks == 4 && update_dialogs == 3);
     update_result = STORE_UPDATE_READY;
-    notice_shown = GetTickCount64();
+    notice_shown = preview_clock = GetTickCount64();
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
     check_update_notice(0);
     assert(allow_store_install && update_dialogs == 3 && !IsWindowEnabled(s_save));
@@ -1310,7 +1331,7 @@ int wmain(int argc, WCHAR **argv) {
     show_page(PAGE_PRESETS);
     assert(update_checks == 2 && IsWindowVisible(s_store_version) && update_dialogs == 3);
     update_result = STORE_UPDATE_READY;
-    notice_shown = GetTickCount64();
+    notice_shown = preview_clock = GetTickCount64();
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
     check_update_notice(1);
     assert(update_dialogs == 3);
@@ -1355,20 +1376,19 @@ int wmain(int argc, WCHAR **argv) {
     assert(update_checks == 3 && !checked(s_auto_update) && !IsWindowEnabled(s_save));
     SendMessageW(s_store_version, BM_CLICK, 0, 0);
     assert(manual_checks == 5 && update_dialogs == 3);
-    expected_update_message = L"AsciiWall is up to date.";
-    expected_update_button = IDOK;
+    expected_update_message = L"AsciiWall is up to date";
     update_result = STORE_UPDATE_CURRENT;
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
     assert(update_dialogs == 4);
     SendMessageW(s_store_version, BM_CLICK, 0, 0);
-    expected_update_message = L"Microsoft Store couldn't install the update automatically right now.";
+    expected_update_message = L"Update postponed";
     SendMessageW(s_window, STORE_UPDATE_RESULT, STORE_UPDATE_DEFERRED, 0);
     assert(update_dialogs == 5);
     show_page(PAGE_SCREEN);
     SendMessageW(s_auto_update, BM_CLICK, 0, 0);
     assert(checked(s_auto_update) && IsWindowEnabled(s_save));
     SendMessageW(s_store_version, BM_CLICK, 0, 0);
-    expected_update_message = L"An AsciiWall update is available.";
+    expected_update_message = L"Update available";
     update_result = STORE_UPDATE_DRAFT_PENDING;
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
     assert(!allow_store_install && update_dialogs == 6 && IsWindowEnabled(s_save));
@@ -1382,7 +1402,9 @@ int wmain(int argc, WCHAR **argv) {
 
     write_bytes(ini, "[engine]\nautomatic_update_checks=1\n[scene]\ncloud_coverage=0.04\nmouse_fire_power=1.037\n");
     update_supported = FALSE;
-    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    settings_ui_show(NULL, ini, reload, NULL, FALSE, NULL, FALSE, NULL, NULL);
+    assert(!IsWindowEnabled(s_run_at_startup) && !IsWindowEnabled(s_screensaver_enabled));
+    SendMessageW(s_window, STORE_UPDATE_RESULT, STORE_UPDATE_DRAFT_PENDING, 0);
     show_page(PAGE_PRESETS);
     assert(update_checks == 4 && !s_store_version && !s_store_tooltip && !s_auto_update && update_dialogs == 6);
     int previous_manual_checks = manual_checks;
