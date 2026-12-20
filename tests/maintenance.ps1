@@ -7,9 +7,9 @@ function Assert-Result($Condition, $Message) {
 }
 Push-Location $fixture
 try {
-    $null = New-Item -ItemType Directory -Path build,dist,local-media,build/check,build/store
+    $null = New-Item -ItemType Directory -Path build,dist,local-media,build/check,build/store,docs/local/history
     Set-Content VERSION '1.2.3'
-    $keep = 'dist/asciiwall.exe','dist/asciiwall.scr','dist/settings.ini','notes.local.md',
+    $keep = 'dist/asciiwall.exe','dist/asciiwall.scr','dist/settings.ini','docs/local/notes.local.md',
         '.env','local-media/sample.png','build/store/final.png','build/unknown.log',
         'build/check/settings.log','build/other.exe','source.c'
     foreach ($path in $keep) { Set-Content -LiteralPath $path 'keep' }
@@ -67,9 +67,13 @@ exit $LASTEXITCODE
         Assert-Result ("$report" -match $pattern) "Missing audit diagnostic $pattern"
     }
     Set-Content Makefile 'test:'
-    Set-Content README.md @('# Demo','[ok](#demo)','[bad](#gone)','![image](missing.png)','[local](notes.local.md)','make obsolete')
+    Set-Content README.md @('# Demo','[ok](#demo)','[bad](#gone)','![image](missing.png)','[local](docs/local/notes.local.md)','make obsolete')
+    Set-Content docs/local/notes.local.md @('[ok](../../README.md#demo)','[bad](../../README.md#absent)','`dist/settings.ini`')
+    Set-Content docs/local/history/log.local.md '[old](missing.txt)'
     $report = powershell.exe -NoProfile -ExecutionPolicy Bypass -File mock.ps1 "$root/scripts/check-docs.ps1"
-    Assert-Result ($LASTEXITCODE -eq 1 -and "$report" -match '4 findings') "Docs regression: $report"
+    Assert-Result ($LASTEXITCODE -eq 1 -and "$report" -match '5 findings' -and
+        "$report" -match 'missing anchor ../../README.md#absent' -and
+        "$report" -match 'private or wrong case docs/local/notes.local.md') "Docs regression: $report"
 } finally {
     Pop-Location
     if ((Split-Path $fixture -Leaf) -match '^maintenance-[a-f0-9]{32}$' -and

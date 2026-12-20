@@ -4,7 +4,11 @@ $public = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 git -c core.quotePath=false ls-files --cached --others --exclude-standard | ForEach-Object { $null = $public.Add($_) }
 if ($LASTEXITCODE) { throw 'Cannot list public files' }
 $docs = @($public | Where-Object { $_ -match '\.md$|^dist/README.txt$' -and (Test-Path -LiteralPath $_) })
-$local = @(Get-ChildItem -File -Filter '*.local.md' | Where-Object Name -ne 'CHECKPOINT.local.md' | ForEach-Object Name)
+$local = @()
+if (Test-Path -LiteralPath docs/local -PathType Container) {
+    $local = @(Get-ChildItem docs/local -File -Filter '*.local.md' |
+        Where-Object Name -ne 'CHECKPOINT.local.md' | ForEach-Object { "docs/local/$($_.Name)" })
+}
 if (Test-Path AGENTS.md) { $local += 'AGENTS.md' }
 $targets = @{}
 foreach ($line in Get-Content Makefile) {
@@ -19,12 +23,12 @@ function Report-DocIssue($Message) {
     $script:issues++
 }
 
-function Test-DocLink([string]$Link) {
+function Test-DocLink([string]$Link, [switch]$FromRoot) {
     if ($Link -match '^(https?:|mailto:|//)') { return }
     $parts = [uri]::UnescapeDataString($Link).Split('#',2)
     $target = $file
     if ($parts[0]) {
-        $base = Split-Path -Parent ($root + $file)
+        $base = if ($FromRoot) { $root } else { Split-Path -Parent ($root + $file) }
         $full = [IO.Path]::GetFullPath([IO.Path]::Combine($base,$parts[0].Split('?')[0]))
         if (!$full.StartsWith($root,[StringComparison]::OrdinalIgnoreCase)) {
             Report-DocIssue 'link outside project'
@@ -67,7 +71,7 @@ foreach ($file in $docs + $local) {
             Test-DocLink $m.Groups[1].Value
         }
         foreach ($m in [regex]::Matches($line,'(?:^|\x60)(?:\.[\\/])?((?:scripts|src|tests|docs|dist)[\\/][\w./\\-]+\.(?:ps1|c|h|lua|png|gif|bmp|svg|ini|ico))(?=\x60|\s|$)')) {
-            Test-DocLink $m.Groups[1].Value
+            Test-DocLink $m.Groups[1].Value -FromRoot
         }
         foreach ($m in [regex]::Matches($line,'(?:^|\x60)make\s+([^\x60]+)')) {
             foreach ($word in $m.Groups[1].Value.Split(' ')) {
