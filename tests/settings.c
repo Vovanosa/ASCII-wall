@@ -93,6 +93,14 @@ static BOOL monitor_info(HMONITOR monitor, LPMONITORINFO info) {
     return TRUE;
 }
 
+static BOOL store_ui, fail_creation, fail_notice_timer;
+static int notice_shows;
+static HWND WINAPI fixture_create_dialog(HINSTANCE instance, LPCWSTR resource, HWND owner, DLGPROC proc, LPARAM data) {
+    assert(store_ui);
+    if (fail_creation) return NULL;
+    return CreateDialogParamW(instance, resource, owner, proc, data);
+}
+
 static BOOL WINAPI fixture_show_window(HWND window, int mode);
 static INT_PTR WINAPI test_store_dialog(HINSTANCE instance, LPCWSTR resource, HWND owner, DLGPROC proc, LPARAM data);
 static const WCHAR *opened_about_link;
@@ -123,6 +131,7 @@ static int preview_renders;
 static double rendered_season;
 
 static UINT_PTR WINAPI fixture_set_timer(HWND window, UINT_PTR id, UINT delay, TIMERPROC callback) {
+    if (fail_notice_timer && delay == 1000) return 0;
     if (preview_clock) {
         last_timer = id;
         last_delay = delay;
@@ -149,6 +158,7 @@ static void fixture_present_preview(CellRenderer *renderer, HDC dc) {
 #define settings_dark_mode() (test_theme == SYSTEM_THEME ? settings_dark_mode() : test_theme == DARK_THEME)
 #define ShellExecuteW fixture_open_about_link
 #define DialogBoxParamW test_store_dialog
+#define CreateDialogParamW fixture_create_dialog
 #define ShowWindow fixture_show_window
 #define GetMonitorInfoW monitor_info
 #define desktop_displays_read test_displays
@@ -175,6 +185,7 @@ static void fixture_present_preview(CellRenderer *renderer, HDC dc) {
 #undef desktop_displays_read
 #undef GetMonitorInfoW
 #undef DialogBoxParamW
+#undef CreateDialogParamW
 #undef ShowWindow
 #include <oleacc.h>
 
@@ -194,9 +205,27 @@ static ULONGLONG notice_shown;
 static const WCHAR *expected_update_message;
 static int update_dialogs;
 
+// A/M begin (automatic/manual), P poll, C cancel, I install. Validate the owner at dispatch.
+static char calls[64];
+static size_t call_count;
+static BOOL query_active;
+
+static void record_call(HWND owner, char event) {
+    assert(owner && owner == s_window && call_count + 1 < sizeof calls);
+    calls[call_count++] = event;
+    calls[call_count] = 0;
+}
+
+static void expect_calls(const char *expected) {
+    assert(!strcmp(calls, expected));
+    call_count = 0;
+    calls[0] = 0;
+}
+
 BOOL store_update_supported(void) { return update_supported; }
 StoreUpdateState store_update_begin(HWND owner, BOOL manual) {
-    assert(owner == s_window);
+    record_call(owner, manual ? 'M' : 'A');
+    query_active = !manual || update_start == STORE_UPDATE_CHECKING;
     if (manual) {
         manual_checks++;
         return update_start;
@@ -205,22 +234,30 @@ StoreUpdateState store_update_begin(HWND owner, BOOL manual) {
     return STORE_UPDATE_CHECKING;
 }
 StoreUpdateState store_update_poll(HWND owner, BOOL can_install) {
-    assert(owner == s_window);
+    record_call(owner, 'P');
+    if (!query_active) return STORE_UPDATE_IDLE;
+    query_active = update_result == STORE_UPDATE_CHECKING;
     allow_store_install = can_install;
     return update_result;
 }
 StoreUpdateState store_update_install(HWND owner) {
     assert(owner == s_window && notice_shown && preview_clock - notice_shown >= STORE_UPDATE_NOTICE_MS);
+    record_call(owner, 'I');
     update_installs++;
     assert(PostMessageW(owner, STORE_UPDATE_RESULT, STORE_UPDATE_INSTALLED, 0));
     return STORE_UPDATE_CHECKING;
 }
-void store_update_cancel(HWND owner) { assert(owner == s_window); update_cancels++; }
+void store_update_cancel(HWND owner) {
+    record_call(owner, 'C');
+    query_active = FALSE;
+    update_cancels++;
+}
 
 static void check_update_notice(int previous_installs) {
     HWND notice = s_store_notice;
     WCHAR status[128];
     assert(notice && GetWindow(notice, GW_OWNER) == s_window);
+    assert(notice_shows == previous_installs + 1 && IsWindowVisible(notice));
     assert(!IsWindowEnabled(s_window) && !GetDlgItem(notice, IDOK));
     assert(GetDlgItemTextW(notice, IDC_STORE_UPDATE_STATUS, status, ARRAYSIZE(status)) &&
            wcsstr(status, L"5 seconds"));
@@ -243,7 +280,7 @@ static void check_update_notice(int previous_installs) {
 }
 
 static BOOL WINAPI fixture_show_window(HWND window, int mode) {
-    if (window == s_store_notice && mode == SW_SHOW) return FALSE;
+    if (window == s_store_notice && mode == SW_SHOW) notice_shows++;
     return ShowWindow(window, mode);
 }
 
@@ -262,7 +299,9 @@ static INT_PTR CALLBACK check_result_proc(HWND dialog, UINT message, WPARAM w, L
 
 static INT_PTR WINAPI test_store_dialog(HINSTANCE instance, LPCWSTR resource, HWND owner, DLGPROC proc, LPARAM data) {
     assert(owner == s_window && expected_update_message && proc == store_dialog_proc);
-    INT_PTR result = DialogBoxParamW(instance, resource, owner, check_result_proc, data);
+    UpdateDialog *view = (UpdateDialog *)data;
+    assert(!wcscmp(view->title, expected_update_message) && view->detail && *view->detail);
+    INT_PTR result = store_ui ? DialogBoxParamW(instance, resource, owner, check_result_proc, data) : IDOK;
     assert(result == IDOK && IsWindowEnabled(owner));
     update_dialogs++;
     expected_update_message = NULL;
@@ -1112,6 +1151,329 @@ static void check_embedded_artwork(void) {
     }
 }
 
+typedef struct {
+    HDESK desktop;
+    const WCHAR *ini;
+} StoreUiFixture;
+
+static DWORD WINAPI run_store_ui(void *data) {
+    StoreUiFixture *fixture = data;
+    const WCHAR *ini = fixture->ini;
+    assert(SetThreadDesktop(fixture->desktop));
+    store_ui = TRUE;
+    assert(settings_ui_init(GetModuleHandleW(NULL)));
+    write_bytes(ini, "[engine]\nfps=23\n");
+    settings_ui_show(NULL, ini, reload, NULL, FALSE, NULL, FALSE, NULL, NULL);
+    assert(s_window && IsWindowVisible(s_window) && update_checks == 1);
+    update_result = STORE_UPDATE_READY;
+    for (int i = 0; i < 2; i++) {
+        if (i) SendMessageW(s_store_version, BM_CLICK, 0, 0);
+        notice_shown = preview_clock = GetTickCount64();
+        SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
+        check_update_notice(i);
+    }
+    expect_calls("APIMPI");
+    for (int i = 0; i < 2; i++) {
+        fail_creation = i == 0;
+        fail_notice_timer = i == 1;
+        expected_update_message = L"Update postponed";
+        SendMessageW(s_store_version, BM_CLICK, 0, 0);
+        SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
+        assert(!s_store_notice && IsWindowEnabled(s_window) && update_dialogs == i + 1);
+        assert(update_installs == 2 && notice_shows == 2);
+        expect_calls("MPC");
+    }
+    fail_notice_timer = FALSE;
+    const struct { StoreUpdateState result; LPCWSTR title; } feedback[] = {
+        { STORE_UPDATE_CURRENT, L"AsciiWall is up to date" },
+        { STORE_UPDATE_FAILED, L"Couldn't check for updates" },
+        { STORE_UPDATE_DRAFT_PENDING, L"Update available" }
+    };
+    for (size_t i = 0; i < ARRAYSIZE(feedback); i++) {
+        expected_update_message = feedback[i].title;
+        update_result = feedback[i].result;
+        SendMessageW(s_store_version, BM_CLICK, 0, 0);
+        SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
+        assert(!expected_update_message && IsWindowEnabled(s_window));
+        expect_calls("MP");
+    }
+    settings_ui_close();
+    assert(DeleteFileW(ini));
+    return 0;
+}
+
+// Windows can retain hidden input windows until thread exit, preventing a desktop switch.
+static void check_store_ui(const WCHAR *ini) {
+    WCHAR name[64];
+    swprintf(name, ARRAYSIZE(name), L"AsciiWall.Update.%lu", GetCurrentProcessId());
+    StoreUiFixture fixture = { CreateDesktopW(name, NULL, NULL, 0, GENERIC_ALL, NULL), ini };
+    assert(fixture.desktop);
+    HANDLE thread = CreateThread(NULL, 0, run_store_ui, &fixture, 0, NULL);
+    assert(thread && WaitForSingleObject(thread, 30000) == WAIT_OBJECT_0);
+    DWORD result;
+    assert(GetExitCodeThread(thread, &result) && result == 0);
+    assert(CloseHandle(thread) && CloseDesktop(fixture.desktop));
+}
+
+static void check_spring_presets(const WCHAR *ini, const WCHAR *profile, const WCHAR *invalid) {
+    WCHAR raw[96];
+    PresetDraft imported;
+    update_supported = FALSE;
+    write_bytes(ini, "[engine]\nfps=23\nscene=scenes\\custom.lua\n[scene]\nsize=2\nlegacy_unknown=12\n");
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    show_page(PAGE_PRESETS);
+    assert(draft(L"season") == SEASON_WINTER && draft(L"weather") == WEATHER_SNOW
+           && draft(L"time_of_day") == TIME_NIGHT && !IsWindowEnabled(s_save));
+    SendMessageW(s_preset_buttons[PRESET_SPRING_SHOWER], BM_CLICK, 0, 0);
+    assert(draft(L"season") == SEASON_SPRING && draft(L"weather") == WEATHER_RAIN
+           && draft(L"time_of_day") == TIME_DAY && fabs(draft(L"rain_density") - 1.4) < 0.0001);
+    assert(IsWindowEnabled(s_save) && GetPrivateProfileIntW(L"scene", L"season", -1, ini) == (UINT)-1);
+
+    SetWindowTextW(s_search_edit, L"time of day");
+    assert(s_search_match_count == 1);
+    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_LOOK);
+    check_accessible_name(s_controls[setting_index(L"season")].value_hwnd, L"Season");
+    check_accessible_name(s_controls[setting_index(L"weather")].value_hwnd, L"Weather");
+    HWND time_choice = s_controls[setting_index(L"time_of_day")].value_hwnd;
+    check_accessible_name(time_choice, L"Time of day");
+    WCHAR sunset[16];
+    assert(SendMessageW(time_choice, CB_GETLBTEXT, TIME_SUNSET, (LPARAM)sunset) > 0
+           && !wcscmp(sunset, L"Sunset"));
+    check_weather_options(L"Rain", 0);
+    show_page(PAGE_TREES);
+    assert(!IsWindowVisible(s_tree_lights) && !IsWindowEnabled(s_tree_lights)
+           && !IsWindowVisible(s_controls[setting_index(L"tree_light_count")].value_hwnd)
+           && !IsWindowVisible(s_controls[setting_index(L"tree_light_interval")].value_hwnd)
+           && !IsWindowVisible(s_section_preset));
+    SetWindowTextW(s_search_edit, L"tree lights");
+    assert(s_search_match_count == 0);
+    show_page(PAGE_LOOK);
+    select_choice(L"time_of_day", TIME_NIGHT);
+    assert(draft(L"season") == SEASON_SPRING && draft(L"weather") == WEATHER_RAIN);
+    select_choice(L"season", SEASON_WINTER);
+    assert(!checked(s_tree_lights) && GetPrivateProfileIntW(L"scene", L"tree_lights", 1, ini) == 1);
+    assert(draft(L"time_of_day") == TIME_NIGHT && draft(L"weather") == WEATHER_SNOW);
+    check_weather_options(L"Snow", 0);
+    show_page(PAGE_TREES);
+    assert(IsWindowVisible(s_tree_lights) && IsWindowEnabled(s_tree_lights) && IsWindowVisible(s_section_preset));
+    SendMessageW(s_tree_lights, BM_CLICK, 0, 0);
+    show_page(PAGE_LOOK);
+    select_choice(L"season", SEASON_WINTER);
+    assert(checked(s_tree_lights));
+    select_choice(L"weather", WEATHER_CLEAR);
+    assert(draft(L"time_of_day") == TIME_NIGHT && draft(L"season") == SEASON_WINTER);
+    select_choice(L"season", SEASON_SPRING);
+    assert(draft(L"weather") == WEATHER_CLEAR && !checked(s_tree_lights));
+    check_weather_options(L"Rain", 1);
+    select_choice(L"weather", 0);
+    show_page(PAGE_WEATHER);
+    assert(IsWindowVisible(s_controls[setting_index(L"rain_density")].value_hwnd)
+           && !IsWindowVisible(s_controls[setting_index(L"snow_density")].value_hwnd)
+           && IsWindowVisible(s_section_preset));
+    SetWindowTextW(s_search_edit, L"snow amount");
+    assert(s_search_match_count == 0);
+    SetWindowTextW(s_search_edit, L"rain amount");
+    assert(s_search_match_count == 1);
+    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
+    assert(s_current_page == PAGE_WEATHER
+           && IsWindowVisible(s_controls[setting_index(L"rain_density")].value_hwnd));
+    show_page(PAGE_LOOK);
+    select_choice(L"season", SEASON_WINTER);
+    show_page(PAGE_WEATHER);
+    assert(!IsWindowVisible(s_controls[setting_index(L"rain_density")].value_hwnd)
+           && IsWindowVisible(s_controls[setting_index(L"snow_density")].value_hwnd)
+           && IsWindowVisible(s_section_preset));
+    SendMessageW(s_cancel, BM_CLICK, 0, 0);
+    assert(!s_window && GetPrivateProfileIntW(L"scene", L"weather", -1, ini) == (UINT)-1);
+
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    show_page(PAGE_PRESETS);
+    SendMessageW(s_preset_buttons[PRESET_SPRING_SHOWER], BM_CLICK, 0, 0);
+    show_page(PAGE_LOOK);
+    select_choice(L"time_of_day", TIME_SUNSET);
+    assert(settings_preset_write(profile, &s_draft, draft_choices()));
+    assert(settings_preset_read(profile, &imported) && imported.version == 2);
+    assert(imported.values[setting_index(L"time_of_day")] == TIME_SUNSET);
+    SendMessageW(s_preset_buttons[PRESET_CLASSIC], BM_CLICK, 0, 0);
+    assert(draft(L"season") == SEASON_WINTER && draft(L"weather") == WEATHER_SNOW && draft(L"time_of_day") == TIME_NIGHT);
+    assert(checked(s_tree_lights));
+    apply_preset_draft(&imported);
+    write_bytes(invalid, "AsciiWall preset 2\nweather=0\ntree_lights=1\n");
+    assert(settings_preset_read(invalid, &imported));
+    apply_preset_draft(&imported);
+    assert(draft(L"season") == SEASON_SPRING && draft(L"weather") == WEATHER_RAIN && !checked(s_tree_lights));
+    write_bytes(invalid, "AsciiWall preset 2\nweather=2\nseason=0\n");
+    assert(settings_preset_read(invalid, &imported));
+    apply_preset_draft(&imported);
+    assert(draft(L"season") == SEASON_WINTER && draft(L"weather") == WEATHER_SNOW);
+    assert(settings_preset_read(profile, &imported));
+    apply_preset_draft(&imported);
+    write_bytes(invalid, "AsciiWall preset 1\nmoon_phase=2\nsnow_density=1.8\n");
+    assert(settings_preset_read(invalid, &imported) && imported.version == 1);
+    apply_preset_draft(&imported);
+    assert(draft(L"season") == SEASON_SPRING && draft(L"weather") == WEATHER_RAIN
+           && draft(L"time_of_day") == TIME_SUNSET && fabs(draft(L"rain_density") - 1.4) < 0.0001
+           && draft(L"moon_phase") == 2);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(!IsWindowEnabled(s_save));
+    assert(GetPrivateProfileIntW(L"scene", L"season", -1, ini) == SEASON_SPRING);
+    assert(GetPrivateProfileIntW(L"scene", L"weather", -1, ini) == WEATHER_RAIN);
+    assert(GetPrivateProfileIntW(L"scene", L"time_of_day", -1, ini) == TIME_SUNSET);
+    assert(GetPrivateProfileIntW(L"scene", L"legacy_unknown", 0, ini) == 12);
+    assert(GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 23);
+    GetPrivateProfileStringW(L"engine", L"scene", L"", raw, ARRAYSIZE(raw), ini);
+    assert(!wcscmp(raw, L"scenes\\custom.lua") && startup_writes == 0 && saver_writes == 0);
+    settings_ui_close();
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    show_page(PAGE_PRESETS);
+    assert(draft(L"season") == SEASON_SPRING && draft(L"weather") == WEATHER_RAIN
+           && draft(L"time_of_day") == TIME_SUNSET && !IsWindowEnabled(s_save));
+    settings_ui_close();
+}
+
+static void check_season_dependencies(const WCHAR *ini, const WCHAR *profile) {
+    WCHAR raw[96];
+    PresetDraft imported;
+    update_supported = FALSE;
+    write_bytes(ini, "[scene]\nweather=2\nseason=0\ntime_of_day=2\n");
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    show_page(PAGE_PRESETS);
+    show_page(PAGE_LOOK);
+    check_weather_options(L"Snow", 0);
+    assert(draft(L"weather") == WEATHER_SNOW && draft(L"time_of_day") == TIME_SUNSET
+           && !IsWindowEnabled(s_save));
+    WCHAR season_name[16];
+    HWND season_choice = s_controls[SETTING_SEASON].value_hwnd;
+    assert(SendMessageW(season_choice, CB_GETLBTEXT, SEASON_SUMMER, (LPARAM)season_name) > 0
+           && !wcscmp(season_name, L"Summer"));
+    select_choice(L"season", SEASON_SUMMER);
+    assert(draft(L"weather") == WEATHER_RAIN && draft(L"time_of_day") == TIME_SUNSET);
+    check_weather_options(L"Rain", 0);
+    assert(settings_preset_write(profile, &s_draft, draft_choices()));
+    assert(settings_preset_read(profile, &imported) && imported.values[SETTING_SEASON] == SEASON_SUMMER);
+    select_choice(L"season", SEASON_WINTER);
+    apply_preset_draft(&imported);
+    assert(draft(L"season") == SEASON_SUMMER && draft(L"weather") == WEATHER_RAIN);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"scene", L"season", -1, ini) == SEASON_SUMMER
+           && GetPrivateProfileIntW(L"scene", L"weather", -1, ini) == WEATHER_RAIN);
+    settings_ui_close();
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    show_page(PAGE_PRESETS);
+    show_page(PAGE_LOOK);
+    assert(draft(L"season") == SEASON_SUMMER && !IsWindowEnabled(s_save));
+    check_weather_options(L"Rain", 0);
+    season_choice = s_controls[SETTING_SEASON].value_hwnd;
+    assert(SendMessageW(season_choice, CB_GETLBTEXT, SEASON_AUTUMN, (LPARAM)season_name) > 0
+           && !wcscmp(season_name, L"Autumn"));
+    select_choice(L"season", SEASON_AUTUMN);
+    assert(draft(L"weather") == WEATHER_RAIN && draft(L"time_of_day") == TIME_SUNSET);
+    check_weather_options(L"Rain", 0);
+    select_choice(L"weather", WEATHER_CLEAR);
+    assert(settings_preset_write(profile, &s_draft, draft_choices()));
+    assert(settings_preset_read(profile, &imported) && imported.values[SETTING_SEASON] == SEASON_AUTUMN
+           && imported.values[SETTING_WEATHER] == WEATHER_CLEAR);
+    select_choice(L"season", SEASON_WINTER);
+    assert(draft(L"weather") == WEATHER_CLEAR);
+    apply_preset_draft(&imported);
+    assert(draft(L"season") == SEASON_AUTUMN && draft(L"weather") == WEATHER_CLEAR);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(GetPrivateProfileIntW(L"scene", L"season", -1, ini) == SEASON_AUTUMN
+           && GetPrivateProfileIntW(L"scene", L"weather", -1, ini) == WEATHER_CLEAR);
+    settings_ui_close();
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    show_page(PAGE_PRESETS);
+    show_page(PAGE_LOOK);
+    assert(draft(L"season") == SEASON_AUTUMN && !IsWindowEnabled(s_save));
+    check_weather_options(L"Rain", 1);
+    show_page(PAGE_PRESETS);
+    static const int expected[][3] = {
+        [PRESET_CLASSIC] = {SEASON_WINTER, WEATHER_SNOW, TIME_NIGHT},
+        [PRESET_QUIET_NIGHT] = {SEASON_WINTER, WEATHER_SNOW, TIME_NIGHT},
+        [PRESET_SNOWSTORM] = {SEASON_WINTER, WEATHER_SNOW, TIME_NIGHT},
+        [PRESET_WINTER_SUNSET] = {SEASON_WINTER, WEATHER_CLEAR, TIME_SUNSET},
+        [PRESET_SPRING_SHOWER] = {SEASON_SPRING, WEATHER_RAIN, TIME_DAY},
+        [PRESET_SPRING_AFTERNOON] = {SEASON_SPRING, WEATHER_CLEAR, TIME_DAY},
+        [PRESET_SUMMER_DAY] = {SEASON_SUMMER, WEATHER_CLEAR, TIME_DAY},
+        [PRESET_SUMMER_RAIN] = {SEASON_SUMMER, WEATHER_RAIN, TIME_DAY},
+        [PRESET_AUTUMN_GLOW] = {SEASON_AUTUMN, WEATHER_CLEAR, TIME_SUNSET},
+        [PRESET_AUTUMN_DRIZZLE] = {SEASON_AUTUMN, WEATHER_RAIN, TIME_SUNSET},
+    };
+    assert(ARRAYSIZE(expected) == PRESET_COUNT);
+    for (int i = 0; i < PRESET_COUNT; i++) {
+        assert(IsWindowVisible(s_preset_buttons[i]));
+        SendMessageW(s_preset_buttons[i], BM_CLICK, 0, 0);
+        assert(draft(L"season") == expected[i][0]
+               && draft(L"weather") == expected[i][1]
+               && draft(L"time_of_day") == expected[i][2]);
+        assert(settings_season_weather((int)draft(L"season"), (int)draft(L"weather")) == draft(L"weather"));
+        assert(startup_writes == 0 && saver_writes == 0 && selected_scene_size() == 1);
+    }
+
+    show_page(PAGE_LOOK);
+    select_choice(L"weather", WEATHER_CLEAR);
+    show_page(PAGE_WEATHER);
+    assert(!IsWindowEnabled(s_controls[setting_index(L"rain_density")].value_hwnd));
+    GetWindowTextW(s_subtab, raw, ARRAYSIZE(raw));
+    assert(!wcscmp(raw, L"Rain"));
+    SendMessageW(s_section_preset, CB_SETCURSEL, 3, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_SECTION_PRESET, CBN_SELCHANGE), (LPARAM)s_section_preset);
+    SendMessageW(s_section_apply, BM_CLICK, 0, 0);
+    assert(draft(L"weather") == WEATHER_RAIN && fabs(draft(L"rain_density") - 2.4) < 0.0001);
+    assert(IsWindowEnabled(s_controls[setting_index(L"rain_density")].value_hwnd));
+    apply_defaults();
+    assert(draft(L"season") == SEASON_AUTUMN && draft(L"weather") == WEATHER_RAIN
+           && draft(L"time_of_day") == TIME_SUNSET);
+
+    show_page(PAGE_TREES);
+    assert(!IsWindowVisible(s_controls[setting_index(L"tree_snow")].value_hwnd));
+    show_page(PAGE_INTERACTION);
+    assert(!IsWindowVisible(s_controls[setting_index(L"mouse_snow_radius")].value_hwnd));
+    int shake = setting_index(L"tree_shake_power");
+    assert(IsWindowVisible(s_controls[shake].value_hwnd) && IsWindowEnabled(s_controls[shake].value_hwnd));
+    check_accessible_name(s_controls[shake].value_hwnd, L"Leaf shake amount");
+    SetWindowTextW(s_search_edit, L"leaf shake");
+    assert(s_search_match_count == 1 && s_search_targets[s_search_matches[0]].control_index == shake);
+    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
+    show_page(PAGE_LOOK);
+    select_choice(L"time_of_day", TIME_DAY);
+    show_page(PAGE_SKY);
+    assert(!IsWindowVisible(s_controls[setting_index(L"moon_phase")].value_hwnd)
+           && !IsWindowVisible(s_controls[setting_index(L"shooting_stars")].value_hwnd)
+           && IsWindowVisible(s_controls[setting_index(L"cloud_coverage")].value_hwnd));
+    assert(SendMessageW(s_subtab, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Stars") == CB_ERR);
+    set_control_value(setting_index(L"fire_speed"), 0);
+    show_page(PAGE_GROUND);
+    assert(!IsWindowEnabled(s_controls[setting_index(L"glow_power")].value_hwnd));
+    set_control_value(setting_index(L"fire_speed"), 1);
+    update_effect_dependencies();
+    assert(IsWindowEnabled(s_controls[setting_index(L"glow_power")].value_hwnd));
+    apply_scene_preset(PRESET_CLASSIC);
+    show_page(PAGE_WEATHER);
+    GetWindowTextW(s_subtab, raw, ARRAYSIZE(raw));
+    assert(!wcscmp(raw, L"Snow"));
+    assert(SendMessageW(s_subtab, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Stars") != CB_ERR);
+    assert(IsWindowVisible(s_controls[setting_index(L"snow_density")].value_hwnd)
+           && !IsWindowVisible(s_controls[setting_index(L"rain_density")].value_hwnd));
+    show_page(PAGE_INTERACTION);
+    check_accessible_name(s_controls[shake].value_hwnd, L"Tree snow shower");
+    show_page(PAGE_LOOK);
+    select_choice(L"weather", WEATHER_CLEAR);
+    show_page(PAGE_INTERACTION);
+    assert(IsWindowVisible(s_controls[shake].value_hwnd) && IsWindowEnabled(s_controls[shake].value_hwnd));
+    assert(!IsWindowVisible(s_controls[setting_index(L"mouse_snow_radius")].value_hwnd));
+    double wind = draft(L"wind");
+    show_page(PAGE_FIRE);
+    apply_section_preset(SECTION_FIRE, 2);
+    assert(draft(L"wind") == wind);
+    set_control_value(setting_index(L"tree_light_count"), 7);
+    set_control_value(setting_index(L"tree_count"), 2);
+    show_page(PAGE_TREES);
+    assert(draft(L"tree_light_count") == 7);
+    settings_ui_close();
+}
+
 int wmain(int argc, WCHAR **argv) {
     int alchemy_worker = legacy_visualizer_worker(argc, argv);
     if (alchemy_worker >= 0) return alchemy_worker;
@@ -1127,6 +1489,12 @@ int wmain(int argc, WCHAR **argv) {
     assert(swprintf(ini, ARRAYSIZE(ini), L"%ls\\settings.ini", directory) > 0);
     assert(swprintf(profile, ARRAYSIZE(profile), L"%ls\\saved.awpreset", directory) > 0);
     assert(swprintf(invalid, ARRAYSIZE(invalid), L"%ls\\invalid.awpreset", directory) > 0);
+    if (argc == 2 && !wcscmp(argv[1], L"--store-ui")) {
+        check_store_ui(ini);
+        assert(RemoveDirectoryW(directory));
+        puts("Store notice and feedback checks passed");
+        return 0;
+    }
     if (argc == 2 && !wcscmp(argv[1], L"--preview")) {
         assert(settings_ui_init(GetModuleHandleW(NULL)));
         check_preview_cycles(ini);
@@ -1183,6 +1551,11 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_store_tooltip, TTM_GETTEXTW, ARRAYSIZE(tooltip), (LPARAM)&tool);
     assert(!wcscmp(tooltip, s_check_prompt));
     assert(update_checks == 1 && !update_dialogs && checked(s_auto_update));
+    expect_calls("A");
+    HWND existing = s_window;
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    assert(s_window == existing);
+    expect_calls("");
     update_result = STORE_UPDATE_CURRENT;
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
     assert(!update_dialogs);
@@ -1208,10 +1581,9 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetWindowRect(s_store_version, &version_before));
     SendMessageW(s_store_version, BM_CLICK, 0, 0);
     assert(manual_checks == 4 && update_dialogs == 3);
-    update_result = STORE_UPDATE_READY;
-    notice_shown = preview_clock = GetTickCount64();
+    update_result = STORE_UPDATE_CHECKING;
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
-    check_update_notice(0);
+    expect_calls("PMPMMPMP");
     assert(allow_store_install && update_dialogs == 3 && !IsWindowEnabled(s_save));
     assert(GetNextDlgTabItem(s_window, s_store_version, FALSE) == s_nav[0]);
     assert(GetWindowRect(s_store_version, &version_after) && EqualRect(&version_before, &version_after));
@@ -1330,10 +1702,10 @@ int wmain(int argc, WCHAR **argv) {
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     show_page(PAGE_PRESETS);
     assert(update_checks == 2 && IsWindowVisible(s_store_version) && update_dialogs == 3);
-    update_result = STORE_UPDATE_READY;
-    notice_shown = preview_clock = GetTickCount64();
+    expect_calls("CA");
+    update_result = STORE_UPDATE_FAILED;
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
-    check_update_notice(1);
+    expect_calls("P");
     assert(update_dialogs == 3);
     update_result = STORE_UPDATE_IDLE;
     assert(draft(L"moon_phase") == 2 && !IsWindowEnabled(s_save));
@@ -1347,6 +1719,7 @@ int wmain(int argc, WCHAR **argv) {
 
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     show_page(PAGE_PRESETS);
+    expect_calls("CA");
     assert(update_checks == 3 && update_dialogs == 3);
     SendMessageW(s_preset_buttons[1], BM_CLICK, 0, 0);
     assert(draft(L"moon_phase") == 1 && draft(L"fps") == 23);
@@ -1366,13 +1739,17 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 31 && draft(L"fps") == 31);
     assert(GetPrivateProfileIntW(L"engine", L"mouse_interactions", 1, ini) == 0 && !checked(s_mouse_interactions));
     assert(reloads == 2 && !IsWindowEnabled(s_save));
-    update_result = STORE_UPDATE_FAILED;
+    expect_calls("C");
+    assert(!query_active);
+    update_result = STORE_UPDATE_READY;
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
-    assert(update_dialogs == 3);
+    expect_calls("P");
+    assert(!query_active && !update_installs && update_dialogs == 3);
     settings_ui_close();
 
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     show_page(PAGE_PRESETS);
+    expect_calls("C");
     assert(update_checks == 3 && !checked(s_auto_update) && !IsWindowEnabled(s_save));
     SendMessageW(s_store_version, BM_CLICK, 0, 0);
     assert(manual_checks == 5 && update_dialogs == 3);
@@ -1398,6 +1775,18 @@ int wmain(int argc, WCHAR **argv) {
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     show_page(PAGE_PRESETS);
     assert(update_checks == 4 && checked(s_auto_update));
+    expect_calls("MPMMPCA");
+    show_page(PAGE_SCREEN);
+    SendMessageW(s_store_version, BM_CLICK, 0, 0);
+    SendMessageW(s_auto_update, BM_CLICK, 0, 0);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(query_active && !checked(s_auto_update) && !IsWindowEnabled(s_save));
+    expect_calls("M");
+    expected_update_message = L"AsciiWall is up to date";
+    update_result = STORE_UPDATE_CURRENT;
+    SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
+    assert(!expected_update_message && !query_active && !update_installs);
+    expect_calls("P");
     settings_ui_close();
 
     write_bytes(ini, "[engine]\nautomatic_update_checks=1\n[scene]\ncloud_coverage=0.04\nmouse_fire_power=1.037\n");
@@ -1406,7 +1795,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(!IsWindowEnabled(s_run_at_startup) && !IsWindowEnabled(s_screensaver_enabled));
     SendMessageW(s_window, STORE_UPDATE_RESULT, STORE_UPDATE_DRAFT_PENDING, 0);
     show_page(PAGE_PRESETS);
-    assert(update_checks == 4 && !s_store_version && !s_store_tooltip && !s_auto_update && update_dialogs == 6);
+    assert(update_checks == 4 && !s_store_version && !s_store_tooltip && !s_auto_update && update_dialogs == 7);
     int previous_manual_checks = manual_checks;
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_STORE_CHECK, BN_CLICKED), 0);
     assert(!s_manual_update && manual_checks == previous_manual_checks);
@@ -1421,240 +1810,8 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetPrivateProfileIntW(L"engine", settings_automatic_updates_key, 0, ini) == 1);
     settings_ui_close();
 
-    write_bytes(ini, "[engine]\nfps=23\nscene=scenes\\custom.lua\n[scene]\nsize=2\nlegacy_unknown=12\n");
-    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
-    show_page(PAGE_PRESETS);
-    assert(draft(L"season") == SEASON_WINTER && draft(L"weather") == WEATHER_SNOW
-           && draft(L"time_of_day") == TIME_NIGHT && !IsWindowEnabled(s_save));
-    SendMessageW(s_preset_buttons[PRESET_SPRING_SHOWER], BM_CLICK, 0, 0);
-    assert(draft(L"season") == SEASON_SPRING && draft(L"weather") == WEATHER_RAIN
-           && draft(L"time_of_day") == TIME_DAY && fabs(draft(L"rain_density") - 1.4) < 0.0001);
-    assert(IsWindowEnabled(s_save) && GetPrivateProfileIntW(L"scene", L"season", -1, ini) == (UINT)-1);
-
-    SetWindowTextW(s_search_edit, L"time of day");
-    assert(s_search_match_count == 1);
-    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_LOOK);
-    check_accessible_name(s_controls[setting_index(L"season")].value_hwnd, L"Season");
-    check_accessible_name(s_controls[setting_index(L"weather")].value_hwnd, L"Weather");
-    HWND time_choice = s_controls[setting_index(L"time_of_day")].value_hwnd;
-    check_accessible_name(time_choice, L"Time of day");
-    WCHAR sunset[16];
-    assert(SendMessageW(time_choice, CB_GETLBTEXT, TIME_SUNSET, (LPARAM)sunset) > 0
-           && !wcscmp(sunset, L"Sunset"));
-    check_weather_options(L"Rain", 0);
-    show_page(PAGE_TREES);
-    assert(!IsWindowVisible(s_tree_lights) && !IsWindowEnabled(s_tree_lights)
-           && !IsWindowVisible(s_controls[setting_index(L"tree_light_count")].value_hwnd)
-           && !IsWindowVisible(s_controls[setting_index(L"tree_light_interval")].value_hwnd)
-           && !IsWindowVisible(s_section_preset));
-    SetWindowTextW(s_search_edit, L"tree lights");
-    assert(s_search_match_count == 0);
-    show_page(PAGE_LOOK);
-    select_choice(L"time_of_day", TIME_NIGHT);
-    assert(draft(L"season") == SEASON_SPRING && draft(L"weather") == WEATHER_RAIN);
-    select_choice(L"season", SEASON_WINTER);
-    assert(!checked(s_tree_lights) && GetPrivateProfileIntW(L"scene", L"tree_lights", 1, ini) == 1);
-    assert(draft(L"time_of_day") == TIME_NIGHT && draft(L"weather") == WEATHER_SNOW);
-    check_weather_options(L"Snow", 0);
-    show_page(PAGE_TREES);
-    assert(IsWindowVisible(s_tree_lights) && IsWindowEnabled(s_tree_lights) && IsWindowVisible(s_section_preset));
-    SendMessageW(s_tree_lights, BM_CLICK, 0, 0);
-    show_page(PAGE_LOOK);
-    select_choice(L"season", SEASON_WINTER);
-    assert(checked(s_tree_lights));
-    select_choice(L"weather", WEATHER_CLEAR);
-    assert(draft(L"time_of_day") == TIME_NIGHT && draft(L"season") == SEASON_WINTER);
-    select_choice(L"season", SEASON_SPRING);
-    assert(draft(L"weather") == WEATHER_CLEAR && !checked(s_tree_lights));
-    check_weather_options(L"Rain", 1);
-    select_choice(L"weather", 0);
-    show_page(PAGE_WEATHER);
-    assert(IsWindowVisible(s_controls[setting_index(L"rain_density")].value_hwnd)
-           && !IsWindowVisible(s_controls[setting_index(L"snow_density")].value_hwnd)
-           && IsWindowVisible(s_section_preset));
-    SetWindowTextW(s_search_edit, L"snow amount");
-    assert(s_search_match_count == 0);
-    SetWindowTextW(s_search_edit, L"rain amount");
-    assert(s_search_match_count == 1);
-    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_WEATHER
-           && IsWindowVisible(s_controls[setting_index(L"rain_density")].value_hwnd));
-    show_page(PAGE_LOOK);
-    select_choice(L"season", SEASON_WINTER);
-    show_page(PAGE_WEATHER);
-    assert(!IsWindowVisible(s_controls[setting_index(L"rain_density")].value_hwnd)
-           && IsWindowVisible(s_controls[setting_index(L"snow_density")].value_hwnd)
-           && IsWindowVisible(s_section_preset));
-    SendMessageW(s_cancel, BM_CLICK, 0, 0);
-    assert(!s_window && GetPrivateProfileIntW(L"scene", L"weather", -1, ini) == (UINT)-1);
-
-    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
-    show_page(PAGE_PRESETS);
-    SendMessageW(s_preset_buttons[PRESET_SPRING_SHOWER], BM_CLICK, 0, 0);
-    show_page(PAGE_LOOK);
-    select_choice(L"time_of_day", TIME_SUNSET);
-    assert(settings_preset_write(profile, &s_draft, draft_choices()));
-    assert(settings_preset_read(profile, &imported) && imported.version == 2);
-    assert(imported.values[setting_index(L"time_of_day")] == TIME_SUNSET);
-    SendMessageW(s_preset_buttons[PRESET_CLASSIC], BM_CLICK, 0, 0);
-    assert(draft(L"season") == SEASON_WINTER && draft(L"weather") == WEATHER_SNOW && draft(L"time_of_day") == TIME_NIGHT);
-    assert(checked(s_tree_lights));
-    apply_preset_draft(&imported);
-    write_bytes(invalid, "AsciiWall preset 2\nweather=0\ntree_lights=1\n");
-    assert(settings_preset_read(invalid, &imported));
-    apply_preset_draft(&imported);
-    assert(draft(L"season") == SEASON_SPRING && draft(L"weather") == WEATHER_RAIN && !checked(s_tree_lights));
-    write_bytes(invalid, "AsciiWall preset 2\nweather=2\nseason=0\n");
-    assert(settings_preset_read(invalid, &imported));
-    apply_preset_draft(&imported);
-    assert(draft(L"season") == SEASON_WINTER && draft(L"weather") == WEATHER_SNOW);
-    assert(settings_preset_read(profile, &imported));
-    apply_preset_draft(&imported);
-    write_bytes(invalid, "AsciiWall preset 1\nmoon_phase=2\nsnow_density=1.8\n");
-    assert(settings_preset_read(invalid, &imported) && imported.version == 1);
-    apply_preset_draft(&imported);
-    assert(draft(L"season") == SEASON_SPRING && draft(L"weather") == WEATHER_RAIN
-           && draft(L"time_of_day") == TIME_SUNSET && fabs(draft(L"rain_density") - 1.4) < 0.0001
-           && draft(L"moon_phase") == 2);
-    SendMessageW(s_save, BM_CLICK, 0, 0);
-    assert(!IsWindowEnabled(s_save));
-    assert(GetPrivateProfileIntW(L"scene", L"season", -1, ini) == SEASON_SPRING);
-    assert(GetPrivateProfileIntW(L"scene", L"weather", -1, ini) == WEATHER_RAIN);
-    assert(GetPrivateProfileIntW(L"scene", L"time_of_day", -1, ini) == TIME_SUNSET);
-    assert(GetPrivateProfileIntW(L"scene", L"legacy_unknown", 0, ini) == 12);
-    assert(GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 23);
-    GetPrivateProfileStringW(L"engine", L"scene", L"", raw, ARRAYSIZE(raw), ini);
-    assert(!wcscmp(raw, L"scenes\\custom.lua") && startup_writes == 0 && saver_writes == 0);
-    settings_ui_close();
-    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
-    show_page(PAGE_PRESETS);
-    assert(draft(L"season") == SEASON_SPRING && draft(L"weather") == WEATHER_RAIN
-           && draft(L"time_of_day") == TIME_SUNSET && !IsWindowEnabled(s_save));
-    settings_ui_close();
-    write_bytes(ini, "[scene]\nweather=2\nseason=0\ntime_of_day=2\n");
-    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
-    show_page(PAGE_PRESETS);
-    show_page(PAGE_LOOK);
-    check_weather_options(L"Snow", 0);
-    assert(draft(L"weather") == WEATHER_SNOW && draft(L"time_of_day") == TIME_SUNSET
-           && !IsWindowEnabled(s_save));
-    WCHAR season_name[16];
-    HWND season_choice = s_controls[SETTING_SEASON].value_hwnd;
-    assert(SendMessageW(season_choice, CB_GETLBTEXT, SEASON_SUMMER, (LPARAM)season_name) > 0
-           && !wcscmp(season_name, L"Summer"));
-    select_choice(L"season", SEASON_SUMMER);
-    assert(draft(L"weather") == WEATHER_RAIN && draft(L"time_of_day") == TIME_SUNSET);
-    check_weather_options(L"Rain", 0);
-    assert(settings_preset_write(profile, &s_draft, draft_choices()));
-    assert(settings_preset_read(profile, &imported) && imported.values[SETTING_SEASON] == SEASON_SUMMER);
-    select_choice(L"season", SEASON_WINTER);
-    apply_preset_draft(&imported);
-    assert(draft(L"season") == SEASON_SUMMER && draft(L"weather") == WEATHER_RAIN);
-    SendMessageW(s_save, BM_CLICK, 0, 0);
-    assert(GetPrivateProfileIntW(L"scene", L"season", -1, ini) == SEASON_SUMMER
-           && GetPrivateProfileIntW(L"scene", L"weather", -1, ini) == WEATHER_RAIN);
-    settings_ui_close();
-    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
-    show_page(PAGE_PRESETS);
-    show_page(PAGE_LOOK);
-    assert(draft(L"season") == SEASON_SUMMER && !IsWindowEnabled(s_save));
-    check_weather_options(L"Rain", 0);
-    season_choice = s_controls[SETTING_SEASON].value_hwnd;
-    assert(SendMessageW(season_choice, CB_GETLBTEXT, SEASON_AUTUMN, (LPARAM)season_name) > 0
-           && !wcscmp(season_name, L"Autumn"));
-    select_choice(L"season", SEASON_AUTUMN);
-    assert(draft(L"weather") == WEATHER_RAIN && draft(L"time_of_day") == TIME_SUNSET);
-    check_weather_options(L"Rain", 0);
-    select_choice(L"weather", WEATHER_CLEAR);
-    assert(settings_preset_write(profile, &s_draft, draft_choices()));
-    assert(settings_preset_read(profile, &imported) && imported.values[SETTING_SEASON] == SEASON_AUTUMN
-           && imported.values[SETTING_WEATHER] == WEATHER_CLEAR);
-    select_choice(L"season", SEASON_WINTER);
-    assert(draft(L"weather") == WEATHER_CLEAR);
-    apply_preset_draft(&imported);
-    assert(draft(L"season") == SEASON_AUTUMN && draft(L"weather") == WEATHER_CLEAR);
-    SendMessageW(s_save, BM_CLICK, 0, 0);
-    assert(GetPrivateProfileIntW(L"scene", L"season", -1, ini) == SEASON_AUTUMN
-           && GetPrivateProfileIntW(L"scene", L"weather", -1, ini) == WEATHER_CLEAR);
-    settings_ui_close();
-    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
-    show_page(PAGE_PRESETS);
-    show_page(PAGE_LOOK);
-    assert(draft(L"season") == SEASON_AUTUMN && !IsWindowEnabled(s_save));
-    check_weather_options(L"Rain", 1);
-    show_page(PAGE_PRESETS);
-    for (int i = 0; i < PRESET_COUNT; i++) {
-        assert(IsWindowVisible(s_preset_buttons[i]));
-        SendMessageW(s_preset_buttons[i], BM_CLICK, 0, 0);
-        assert(draft(L"season") == s_scene_presets[i].season
-               && draft(L"weather") == s_scene_presets[i].weather
-               && draft(L"time_of_day") == s_scene_presets[i].time);
-        assert(settings_season_weather((int)draft(L"season"), (int)draft(L"weather")) == draft(L"weather"));
-        assert(startup_writes == 0 && saver_writes == 0 && selected_scene_size() == 1);
-    }
-
-    show_page(PAGE_LOOK);
-    select_choice(L"weather", WEATHER_CLEAR);
-    show_page(PAGE_WEATHER);
-    assert(!IsWindowEnabled(s_controls[setting_index(L"rain_density")].value_hwnd));
-    GetWindowTextW(s_subtab, raw, ARRAYSIZE(raw));
-    assert(!wcscmp(raw, L"Rain"));
-    SendMessageW(s_section_preset, CB_SETCURSEL, 3, 0);
-    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_SECTION_PRESET, CBN_SELCHANGE), (LPARAM)s_section_preset);
-    SendMessageW(s_section_apply, BM_CLICK, 0, 0);
-    assert(draft(L"weather") == WEATHER_RAIN && fabs(draft(L"rain_density") - 2.4) < 0.0001);
-    assert(IsWindowEnabled(s_controls[setting_index(L"rain_density")].value_hwnd));
-    apply_defaults();
-    assert(draft(L"season") == SEASON_AUTUMN && draft(L"weather") == WEATHER_RAIN
-           && draft(L"time_of_day") == TIME_SUNSET);
-
-    show_page(PAGE_TREES);
-    assert(!IsWindowVisible(s_controls[setting_index(L"tree_snow")].value_hwnd));
-    show_page(PAGE_INTERACTION);
-    assert(!IsWindowVisible(s_controls[setting_index(L"mouse_snow_radius")].value_hwnd));
-    int shake = setting_index(L"tree_shake_power");
-    assert(IsWindowVisible(s_controls[shake].value_hwnd) && IsWindowEnabled(s_controls[shake].value_hwnd));
-    check_accessible_name(s_controls[shake].value_hwnd, L"Leaf shake amount");
-    SetWindowTextW(s_search_edit, L"leaf shake");
-    assert(s_search_match_count == 1 && s_search_targets[s_search_matches[0]].control_index == shake);
-    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
-    show_page(PAGE_LOOK);
-    select_choice(L"time_of_day", TIME_DAY);
-    show_page(PAGE_SKY);
-    assert(!IsWindowVisible(s_controls[setting_index(L"moon_phase")].value_hwnd)
-           && !IsWindowVisible(s_controls[setting_index(L"shooting_stars")].value_hwnd)
-           && IsWindowVisible(s_controls[setting_index(L"cloud_coverage")].value_hwnd));
-    assert(SendMessageW(s_subtab, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Stars") == CB_ERR);
-    set_control_value(setting_index(L"fire_speed"), 0);
-    show_page(PAGE_GROUND);
-    assert(!IsWindowEnabled(s_controls[setting_index(L"glow_power")].value_hwnd));
-    set_control_value(setting_index(L"fire_speed"), 1);
-    update_effect_dependencies();
-    assert(IsWindowEnabled(s_controls[setting_index(L"glow_power")].value_hwnd));
-    apply_scene_preset(PRESET_CLASSIC);
-    show_page(PAGE_WEATHER);
-    GetWindowTextW(s_subtab, raw, ARRAYSIZE(raw));
-    assert(!wcscmp(raw, L"Snow"));
-    assert(SendMessageW(s_subtab, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Stars") != CB_ERR);
-    assert(IsWindowVisible(s_controls[setting_index(L"snow_density")].value_hwnd)
-           && !IsWindowVisible(s_controls[setting_index(L"rain_density")].value_hwnd));
-    show_page(PAGE_INTERACTION);
-    check_accessible_name(s_controls[shake].value_hwnd, L"Tree snow shower");
-    show_page(PAGE_LOOK);
-    select_choice(L"weather", WEATHER_CLEAR);
-    show_page(PAGE_INTERACTION);
-    assert(IsWindowVisible(s_controls[shake].value_hwnd) && IsWindowEnabled(s_controls[shake].value_hwnd));
-    assert(!IsWindowVisible(s_controls[setting_index(L"mouse_snow_radius")].value_hwnd));
-    double wind = draft(L"wind");
-    show_page(PAGE_FIRE);
-    apply_section_preset(SECTION_FIRE, 2);
-    assert(draft(L"wind") == wind);
-    set_control_value(setting_index(L"tree_light_count"), 7);
-    set_control_value(setting_index(L"tree_count"), 2);
-    show_page(PAGE_TREES);
-    assert(draft(L"tree_light_count") == 7);
-    settings_ui_close();
+    check_spring_presets(ini, profile, invalid);
+    check_season_dependencies(ini, profile);
     write_bytes(ini, "[scene]\nseason=0\ntree_lights=1\n");
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     show_page(PAGE_PRESETS);
@@ -2248,6 +2405,9 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_discover.cards[7], BM_CLICK, 0, 0);
     assert(s_discover.detail && s_discover.entry == 6);
     HBITMAP old_world = cached_discover_thumbnail(6);
+    HBITMAP expected_world = LoadBitmapW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDB_DISCOVER_WORLD));
+    assert(expected_world && preview_hash(old_world) == preview_hash(expected_world));
+    DeleteObject(expected_world);
     assert(old_world && GetObjectW(old_world, sizeof preview, &preview) == sizeof preview);
     assert(preview.bmWidth == DISCOVER_THUMB_WIDTH && preview.bmHeight == DISCOVER_THUMB_HEIGHT);
     HDC preview_dc = CreateCompatibleDC(NULL);

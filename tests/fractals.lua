@@ -43,6 +43,16 @@ local function has_dots(left, top, right, bottom)
 end
 
 local pattern_count = 10
+-- Distinct high and low bands for each published pattern, independent of mode replay.
+local bands = {
+  {0x7797f0, 0xa2e7fb}, {0x55a580, 0xb9eca8}, {0x9b8bea, 0xf3c3e8},
+  {0xef9a72, 0xfbe0a5}, {0x83aee3, 0xf2f9ff}, {0xbf7951, 0xe0e98f},
+  {0x4ea69d, 0xb4f1de}, {0x65a0c9, 0xe2fcfa}, {0x9e79d3, 0xf3bce9}, {0xae806a, 0xfbd5ae},
+}
+local function check_bands(pattern)
+  local pair = bands[pattern]
+  assert(colors[pair[1]] and colors[pair[2]], "missing palette bands for pattern " .. pattern)
+end
 local palettes = {}
 for pattern = 1, pattern_count do
   restart(pattern)
@@ -51,12 +61,17 @@ for pattern = 1, pattern_count do
   assert(first_second > 100)
   update(60, 59)
   assert(dots > 4 * first_second and clears == 1)
+  check_bands(pattern)
   palettes[pattern] = colors
   if pattern == 1 then
     -- The triangle's center hole spans the middle of the canvas.
     assert(not cells[(VIS_ROWS * 2 // 3) * COLS + COLS // 2])
+  elseif pattern == 2 then
+    assert(has_dots(74, 60, 83, 73) and not has_dots(53, 60, 62, 73))
   elseif pattern == 3 then
     assert(not cells[(VIS_ROWS // 2) * COLS + COLS // 2])
+  elseif pattern == 4 then
+    assert(has_dots(24, 35, 54, 59) and has_dots(105, 15, 135, 42))
   elseif pattern == 5 then
     -- The snowflake's outline has two vertical tips and an empty center.
     assert(has_dots(74, 2, 85, 10) and has_dots(74, 65, 85, 73))
@@ -74,6 +89,9 @@ for pattern = 1, pattern_count do
     assert(has_dots(75, 34, 84, 41))
     assert(has_dots(11, 34, 19, 41) and has_dots(140, 34, 148, 41))
     assert(not has_dots(101, 29, 104, 32))
+  elseif pattern == 9 then
+    assert(has_dots(24, 22, 44, 54) and has_dots(115, 22, 135, 54))
+    assert(not has_dots(73, 40, 86, 52))
   elseif pattern == 10 then
     -- Cantor dust leaves both center strips empty.
     assert(has_dots(14, 5, 37, 17) and has_dots(122, 5, 145, 17))
@@ -87,6 +105,7 @@ for pattern = 1, pattern_count do
   update(68, 0.500001)
   assert(clears == 2 and dots == 0)
   update(69, 1)
+  assert(dots > 100, "empty fractal restart")
   for color in pairs(colors) do assert(palettes[pattern][color]) end
 end
 
@@ -96,6 +115,7 @@ for drawing = 1, pattern_count + 1 do
   update(0, 30)
   assert(clears == drawing and dots > 100)
   local pattern = (drawing - 1) % pattern_count + 1
+  check_bands(pattern)
   for color in pairs(colors) do assert(palettes[pattern][color]) end
   speed = 1
   update(0, 7)

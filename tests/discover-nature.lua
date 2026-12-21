@@ -209,12 +209,76 @@ for step = 1, 150 do
   end
 end
 
+local function state(name)
+  for i = 1, math.huge do
+    local key, value = debug.getupvalue(update, i)
+    assert(key, name)
+    if key == name then return value end
+  end
+end
+
+-- Follow an autonomous drop at simulation cadence. A bite zeroes life one tick
+-- before removal, while expiry counts down and clipping only affects drawing.
+start("aquarium", 24)
+local tank, spawn_y, eaten = state("tank"), {}
+for tick = 1, 30 * 24 do
+  update(tick / 30, 1 / 30, idle)
+  for _, pellet in ipairs(tank.food) do
+    if not spawn_y[pellet] and pellet.life > 1 then
+      spawn_y[pellet] = pellet.y
+    elseif spawn_y[pellet] and pellet.life == 0 and pellet.y > spawn_y[pellet] and pellet.y < tank.floor - 1 then
+      for _, fish in ipairs(tank.fish) do
+        if math.abs(fish.x - pellet.x) < 2.5 and math.abs(fish.y - pellet.y) < 1.5 then eaten = pellet end
+      end
+    end
+  end
+  if eaten then
+    update((tick + 1) / 30, 1 / 30, idle)
+    for _, pellet in ipairs(tank.food) do assert(pellet ~= eaten) end
+    break
+  end
+end
+assert(eaten, "autonomous sinking pellet must be consumed beside a fish")
+
+-- Observe the same carrier before and after a theft, including the cargo kind.
+start("ants")
+local field, transferred, delivered = state("field")
+local stolen_cargo = {}
+for tick = 1, 20 * 32 do
+  local cargo = {}
+  for _, ant in ipairs(field.ants) do cargo[ant] = ant.carrying end
+  update(tick / 20, 1 / 20, idle)
+  for carrier, kind in pairs(cargo) do
+    if kind and not carrier.carrying and (carrier.stunned_until or 0) > field.time then
+      for _, rival in ipairs(field.ants) do
+        if rival.colony ~= carrier.colony and not cargo[rival] and rival.carrying == kind
+          and rival.escape_until == carrier.stunned_until and math.abs(rival.x - carrier.x) <= 1
+          and math.abs(rival.y - carrier.y) <= 1 then
+          transferred, stolen_cargo[rival] = true, kind
+        end
+      end
+    end
+  end
+  for rival, kind in pairs(stolen_cargo) do
+    if rival.carrying ~= kind then
+      stolen_cargo[rival] = nil -- another theft before reaching home
+    elseif rival.x == rival.colony.x and rival.y == rival.colony.y then
+      delivered = true
+    end
+  end
+  if delivered then break end
+end
+assert(transferred, "stolen cargo must transfer to the rival")
+assert(delivered, "a rival must bring stolen cargo to its own nest")
+
 local function run_idle(scene, fps, seconds)
   fish_hidden = false
   start(scene)
   local fed, built_trail = false, false
   local sheltered_col, resumed, kelp_behind_fish
   local saw_amber, saw_blue, carried_leaf, delivered_leaf, stolen
+  local colony_field = scene == "ants" and state("field")
+  local leaf, destination
   local full_berry, small_berry, amber_berry, blue_berry, bug_left, bug_right, bug_spots
   for frame_number = 1, fps * seconds do
     update(frame_number / fps, 1 / fps, idle)
@@ -230,7 +294,10 @@ local function run_idle(scene, fps, seconds)
         end
       end
     else
-      local leaf_present = false
+      if leaf and colony_field.leaf ~= leaf then
+        assert(leaf.x == destination.x and leaf.y == destination.y, "leaf lost before its own nest")
+        delivered_leaf, leaf = true, nil
+      end
       for index, cell in pairs(frame) do
         if cell[2] == ant_cargo then
           local left, right = frame[index - 1], frame[index + 1]
@@ -253,7 +320,11 @@ local function run_idle(scene, fps, seconds)
           bug_spots = true
         end
         if cell[1] == 10087 and cell[2] == ant_leaf then
-          leaf_present = true
+          local active = colony_field.leaf
+          if active and active.helper then
+            assert(active.scout.colony == active.helper.colony)
+            leaf, destination = active, active.scout.colony
+          end
           local left, right = frame[index - 1], frame[index + 1]
           carried_leaf = carried_leaf or (left and right and left[1] == 111 and right[1] == 111
             and left[2] == right[2] and (left[2] == ant_body or left[2] == rival_body))
@@ -265,7 +336,6 @@ local function run_idle(scene, fps, seconds)
           built_trail = built_trail or (next_cell and next_cell[1] == 9472)
         end
       end
-      delivered_leaf = delivered_leaf or (carried_leaf and not leaf_present)
     end
   end
   assert(fed, scene .. " feeding at " .. fps .. " FPS")

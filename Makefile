@@ -43,7 +43,7 @@ HOST := $(addprefix src/host/,main.c renderer.c scene_runtime.c windows_registra
 HOST_HEADERS := $(addprefix src/host/,environment.h renderer.h scene_runtime.h windows_registration.h store_startup.h windows_paths.h monitors.h wallpaper_audio.h)
 STORE_LIBS := -lruntimeobject -luuid
 
-.PHONY: all run stop clean test test-windows test-ui test-preview check check-full check-plan test-check package installer FORCE
+.PHONY: all run stop clean test test-windows test-ui test-preview test-store-ui check check-full check-plan test-check package installer FORCE
 
 all: $(APP).exe $(APP).scr
 
@@ -116,6 +116,9 @@ build/settings-check.exe build/monitors-check.exe: $(wildcard lua/*.h) tests/ui_
 test-ui: build/settings-check.exe build/monitors-check.exe
 > @./build/settings-check.exe
 > @./build/monitors-check.exe
+
+test-store-ui: build/settings-check.exe
+> @./build/settings-check.exe --store-ui
 
 test-preview: build/settings-check.exe
 > @./build/settings-check.exe --preview

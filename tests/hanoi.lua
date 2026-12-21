@@ -8,6 +8,9 @@ local function check_stacks(puzzle)
       seen[ring], count = true, count + 1
     end
   end
+  for ring = 1, puzzle.rings do
+    assert(seen[ring] or (puzzle.flight and puzzle.flight.ring == ring), "missing ring " .. ring)
+  end
   assert(count == puzzle.rings - (puzzle.flight and 1 or 0))
   if puzzle.flight then
     local move = puzzle.flight

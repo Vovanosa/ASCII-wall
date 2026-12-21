@@ -53,7 +53,6 @@ begin
     else Log('ASC_TEST_STARTUP_OFF');
     if WizardIsTaskSelected('desktopsettings') then Log('ASC_TEST_DESKTOP_ON')
     else Log('ASC_TEST_DESKTOP_OFF');
-    if ExpandConstant('{param:FixtureHelperExit|}') = '' then Abort;
   end;
 end;
 "@ | Set-Content -LiteralPath $fixturePath -Encoding UTF8
@@ -84,6 +83,7 @@ foreach ($case in $cases) {
             $child.Kill()
             throw "Fixture timed out. See $log."
         }
+        if ($child.ExitCode -ne 0) { throw "Selection fixture exited with $($child.ExitCode). See $log." }
     } finally { $child.Dispose() }
 
     $startup = Select-String -LiteralPath $log -Pattern 'ASC_TEST_STARTUP_(ON|OFF)' | Select-Object -First 1

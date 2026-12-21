@@ -53,7 +53,7 @@ try {
         $env:CHECK_SUITE = 'hanoi'
         Set-Content Makefile 'build/lua-check.exe:' -Encoding Ascii
         Set-Content tests/hanoi.lua @(
-            'for i=1,250 do print(i) end'
+            'print(string.rep("x", 9000)); for i=1,250 do print(i) end'
             'assert(2 == 3, "ring count expected 3, actual 2")'
         ) -Encoding Ascii
         $report = powershell.exe -NoProfile -ExecutionPolicy Bypass -File $runner
@@ -61,7 +61,10 @@ try {
             "$report" -notmatch 'make check CHECK_SUITE=hanoi' -or "$report" -notmatch '0 passed, 1 failed') {
             throw "Expected a failing assertion with rerun instructions, actual: $report"
         }
-        if ((Get-Content build/check/hanoi.log).Count -gt 112) { throw 'Unbounded suite log' }
+        $lines = Get-Content build/check/hanoi.log
+        if ($lines.Count -gt 112 -or $lines[0] -cne ('x' * 4096) -or ($lines | Where-Object Length -gt 4096)) {
+            throw 'Expected a truncated long line and a bounded suite log'
+        }
         Set-Content tests/hanoi.lua 'assert(3 == 4)' -Encoding Ascii
         $report = powershell.exe -NoProfile -ExecutionPolicy Bypass -File $runner
         if (!$LASTEXITCODE -or "$report" -notmatch 'assert\(3 == 4\)') {
@@ -77,6 +80,47 @@ try {
         $report = powershell.exe -NoProfile -ExecutionPolicy Bypass -File $runner
         if (!$LASTEXITCODE -or "$report" -notmatch 'missing-input' -or "$report" -notmatch '1 blocked') {
             throw "Expected a blocked suite on build failure, actual: $report"
+        }
+
+        $env:CHECK_SUITE = ''
+        Set-Content git-failure.ps1 @(
+            'function git { $global:LASTEXITCODE = [int]($args[0] -eq $env:FAIL_GIT) }'
+            '& $args[0] -Mode check-plan'
+        ) -Encoding Ascii
+        foreach ($query in 'diff','ls-files') {
+            $env:FAIL_GIT = $query
+            $report = powershell.exe -NoProfile -ExecutionPolicy Bypass -File git-failure.ps1 $runner
+            if ($LASTEXITCODE -or !("$report".Contains("$all (full fallback:"))) {
+                throw "Failed Git $query must select every suite: $report"
+            }
+        }
+
+        # Drive the actual outer Makefile. A native failure must leave the
+        # next suite runnable and the nested build must retain the chosen mode.
+        $null = New-Item -ItemType Directory scripts
+        Copy-Item $runner scripts/
+        Copy-Item (Join-Path (Split-Path $runner) 'clean-temp.ps1') scripts/
+        Copy-Item (Join-Path (Split-Path (Split-Path $runner)) 'Makefile') outer.mk
+        Set-Content probe.c 'int main(void) { return STATUS; }' -Encoding Ascii
+        Set-Content Makefile @(
+            '.RECIPEPREFIX := >'
+            'build/lua-check.exe:'
+            'build/settings-check.exe build/monitors-check.exe:'
+            '> @test "$(ENVIRONMENT)" = PROD'
+            '> @gcc -DSTATUS=$(if $(findstring settings,$@),7,0) probe.c -o $@'
+        ) -Encoding Ascii
+        Set-Content build/check/monitors.log 'stale'
+        $parameters = @('--no-print-directory','-f','outer.mk',"SHELL=$env:CHECK_SHELL",
+                        'ENVIRONMENT=PROD','LUA_SUITES=hanoi','WINDOWS_SUITES=settings monitors','check-full')
+        # Windows PowerShell treats make's expected nonzero stderr as an error record.
+        try {
+            $ErrorActionPreference = 'Continue'
+            $report = make @parameters 2>&1
+        } finally { $ErrorActionPreference = 'Stop' }
+        if (!$LASTEXITCODE -or "$report" -notmatch 'FAIL settings expected exit 0, actual 7' -or
+            "$report" -notmatch '2 passed, 1 failed' -or !(Test-Path build/check/settings.log) -or
+            (Test-Path build/check/monitors.log)) {
+            throw "Expected a mixed native run in PROD: $report"
         }
     } finally { Pop-Location }
 } finally {

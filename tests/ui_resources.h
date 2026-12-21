@@ -23,6 +23,7 @@ static void check_ui_resources(const char *label, UiResources before) {
     printf("%s: GDI %lu -> %lu, USER %lu -> %lu, private %zu -> %zu KiB\n", label,
            before.gdi, after.gdi, before.user, after.user, before.bytes/1024, after.bytes/1024);
     fflush(stdout);
+    assert(before.gdi && before.user && after.gdi && after.user);
     assert(after.gdi <= before.gdi && after.user <= before.user);
     assert(after.bytes <= before.bytes + 8 * 1024 * 1024);
 }

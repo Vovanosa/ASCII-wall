@@ -8,6 +8,9 @@ local function upvalue(fn, wanted)
   end
 end
 
+local expected_palette = string.pack("<I4I4I4I4I4I4I4I4",
+  0xa99b73, 0x347697, 0x286491, 0x65979b, 0xb7a27c, 0x978a6c, 0x839253, 0x5f8345)
+
 local function start(machine, timestamp, start_time)
   local env = setmetatable({VIEW_WIDTH = 1920, VIEW_HEIGHT = 1080}, {__index = _G})
   local result = {paints = 0, changes = 0}
@@ -17,18 +20,20 @@ local function start(machine, timestamp, start_time)
     time = function() return timestamp end}
   env.terrain_raster = function(w, h, left, near, columns, rows, mesh)
     assert(w > 0 and h > 0 and #mesh == columns * rows * 8)
-    return {w = w, h = h, mesh = mesh:sub(1, 128), near = near, far = near + (rows - 1) * 2}
+    return {w = w, h = h, mesh = mesh, near = near, far = near + (rows - 1) * 2}
   end
   local clock = 0
   env.terrain_clock = function() clock = clock + (result.clock_step or 1e-8); return clock end
   env.terrain_draw = function(mesh, x, z, water, palette)
     assert(#palette == 32 and z >= mesh.near and z + 228 <= mesh.far)
+    assert(palette == expected_palette, "incorrect water and bank palette")
+    result.mesh = mesh.mesh
     local signature = 0
     for id, color in pairs(water) do signature = signature ~ ((id * 16777619) + color) end
-    local pixels = string.pack("<i8i8i8i4i4", math.floor(x * 10000 + 0.5), math.floor(z * 10000 + 0.5),
-      signature, mesh.w, mesh.h) .. mesh.mesh
-    if pixels ~= result.pixels then result.changes = result.changes + 1 end
-    result.pixels, result.paints = pixels, result.paints + 1
+    local draw_inputs = string.pack("<i8i8i8i4i4", math.floor(x * 10000 + 0.5), math.floor(z * 10000 + 0.5),
+      signature, mesh.w, mesh.h) .. palette
+    if draw_inputs ~= result.draw_inputs then result.changes = result.changes + 1 end
+    result.draw_inputs, result.paints = draw_inputs, result.paints + 1
     result.camera_z = z
   end
   assert(loadfile("src/discover/world.lua", "t", env))()
@@ -46,7 +51,7 @@ end
 
 local env, result, world = start("fixture-a", 1765000000, 0.135)
 local other_env, other, other_world = start("fixture-a", 1765000000, 0.135)
-assert(world.seed == other_world.seed and result.pixels == other.pixels)
+assert(world.seed == other_world.seed and result.mesh == other.mesh and result.draw_inputs == other.draw_inputs)
 local _, _, later = start("fixture-a", 1765000000, 0.136)
 local _, _, another_machine = start("fixture-b", 1765000000, 0.135)
 local _, _, another_second = start("fixture-a", 1765000001, 0.135)
@@ -56,25 +61,26 @@ local function advance(scene, seconds, fps)
   for i = 1, seconds * fps do scene.update(i / fps, 1 / fps) end
 end
 
-local opening = result.pixels
+local opening = result.draw_inputs
 advance(env, 1, 15)
-assert(result.paints == 16 and result.changes > 2 and result.pixels ~= opening,
+assert(result.paints == 16 and result.changes > 2 and result.draw_inputs ~= opening,
   "movement must update inside a simulated year")
 advance(other_env, 1, 8)
-assert(other.paints == 9 and other.pixels == result.pixels, "FPS changed the end-of-year image")
+assert(other.paints == 9 and other.mesh == result.mesh and other.draw_inputs == result.draw_inputs, "FPS changed the end-of-year draw inputs")
 local fast_env, fast = start("fixture-a", 1765000000, 0.135)
 advance(fast_env, 1, 60)
-assert(fast.paints == 61 and fast.pixels == result.pixels, "60 FPS did not render each update at the same pace")
+assert(fast.paints == 61 and fast.mesh == result.mesh and fast.draw_inputs == result.draw_inputs, "60 FPS did not render each update at the same pace")
 advance(env, 22, 15)
 advance(other_env, 22, 8)
-assert(result.pixels == other.pixels and math.abs(upvalue(env.update, "elapsed") - 23) < 1e-8)
-local previous = result.pixels
+assert(result.mesh == other.mesh and result.draw_inputs == other.draw_inputs and math.abs(upvalue(env.update, "elapsed") - 23) < 1e-8)
+local previous, previous_mesh = result.draw_inputs, result.mesh
 local pre_resize = result.camera_z
 env.update(23, 0)
-assert(previous == result.pixels)
+assert(previous == result.draw_inputs and previous_mesh == result.mesh)
 env.VIEW_WIDTH, env.VIEW_HEIGHT = 1080, 1920
 env.update(23, 0)
-assert(result.pixels == previous and result.camera_z == pre_resize and not upvalue(env.update, "resizing"))
+assert(result.draw_inputs == previous and result.mesh == previous_mesh)
+assert(result.camera_z == pre_resize and not upvalue(env.update, "resizing"))
 result.clock_step = 0.006
 env.update(23.01, 0.01)
 assert(upvalue(env.update, "view").screen_width == 1920 and upvalue(env.update, "resizing"),
@@ -372,7 +378,7 @@ env.terrain_raster = function(w, h, left, near, columns, rows, mesh)
 end
 local first_view = make_view(view_world, 960, 540, 0, -99)
 draw(view_world, first_view, 65)
-local first_frame = result.pixels
+local first_inputs, first_mesh = result.draw_inputs, result.mesh
 local following = make_view(view_world, 960, 540, 3, -18)
 draw(view_world, following, 65)
 for z, samples in pairs(first_view.terrain.terrain_rows) do
@@ -390,7 +396,7 @@ assert(shared_water > 50, "expected the views to share a substantial stretch of 
 view_world.drainage, view_world.drainage_order = {}, {}
 local revisit = make_view(view_world, 960, 540, 0, -99)
 draw(view_world, revisit, 65)
-assert(result.pixels == first_frame, "rebuilding a region reset its river or pond history")
+assert(result.mesh == first_mesh and result.draw_inputs == first_inputs, "rebuilding a region reset its river or pond history")
 
 local opening_reach = upvalue(upvalue(env.update, "poll_replacement"), "opening_reach")
 for seed = 1, 64 do

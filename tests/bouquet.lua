@@ -133,9 +133,29 @@ active(1 / 15, { inside = true, pressed = true, down = true,
   press_x = 20, press_y = 30, drag_x = 20, drag_y = 30 })
 local rotated = active(1 / 15, { inside = true, released = true, drag_x = 138, drag_y = 44 })
 assert(not same(first, rotated), "a drag should orbit even when the release arrives in the same frame")
-local settled = active(1)
-local zoomed = active(1 / 15, { wheel = 2 })
-assert(not same(settled, zoomed), "wheel input should zoom")
+-- Replay the same unfinished orbit so inertia alone cannot satisfy the zoom check.
+local function projection(wheel)
+  local view = scene(tuning, 195, 72, 69)
+  view(0)
+  view(1/15, {inside = true, pressed = true, down = true,
+    press_x = 20, press_y = 30, drag_x = 20, drag_y = 30})
+  view(1/15, {inside = true, released = true, drag_x = 138, drag_y = 44})
+  local frame = view(1, {wheel = wheel})
+  local left, right = 195, 0
+  for index in pairs(frame) do
+    local x = (index - 1) % 195
+    left, right = math.min(left, x), math.max(right, x)
+  end
+  assert(right > left)
+  return right - left, frame
+end
+local normal = projection(0)
+assert(projection(2) > normal and projection(-2) < normal, "wheel must change projected width in both directions")
+for _, sign in ipairs({1, -1}) do
+  local width, limit = projection(sign * 6)
+  local _, beyond = projection(sign * 200)
+  assert((width - projection(sign * 2)) * sign > 0 and same(limit, beyond), "wheel zoom clamp")
+end
 
 tuning.stems, tuning.sway_speed = 25, 100
 local windy = active(0)
@@ -152,8 +172,10 @@ for i, size in ipairs({ {1, 1, 0}, {1, 1, 1}, {2, 20, 2}, {70, 185, 181}, {310, 
   tuning.seed = -50
   tuning.stems = 999
   tuning.base, tuning.tulips, tuning.roses = i % 3, 1, 1
-  active(1 / 8, { wheel = 200 })
-  active(1 / 8, { wheel = -400 })
+  for _, wheel in ipairs({200, -400}) do
+    local frame = active(1 / 8, {wheel = wheel})
+    if env.VIS_ROWS > 0 then assert(next(frame), "empty resized bouquet " .. i) end
+  end
   active(1 / 8, { inside = true, pressed = true, released = true,
     press_x = 0, press_y = env.ROWS - 1, drag_x = env.COLS - 1, drag_y = 0 })
 end

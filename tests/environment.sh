@@ -28,4 +28,36 @@ for target in package installer; do
     commands=$(check_make -n "$target")
     case "$commands" in *-DASCIIWALL_DEV=0*) ;; *) exit 1 ;; esac
 done
+# Use the real registration recipe with a tiny translation unit, so stale mode
+# flags are observable in the binary even on a filesystem with coarse timestamps.
+mkdir -p build
+fixture=$(mktemp -d build/environment-XXXXXX)
+cleanup_mode_fixture() {
+    rm -f "$fixture"/.env "$fixture"/Makefile "$fixture"/scripts/environment.awk \
+        "$fixture"/tests/registration.c "$fixture"/src/host/windows_registration.c \
+        "$fixture"/src/host/environment.h "$fixture"/src/host/windows_registration.h \
+        "$fixture"/src/host/store_startup.h "$fixture"/src/host/windows_paths.h \
+        "$fixture"/build/registration-check.exe "$fixture"/build/registration-check.exe.mode
+    rmdir "$fixture"/build "$fixture"/tests "$fixture"/scripts "$fixture"/src/host "$fixture"/src "$fixture"
+}
+trap cleanup_mode_fixture EXIT
+mkdir -p "$fixture"/scripts "$fixture"/src/host "$fixture"/tests "$fixture"/build
+cp Makefile "$fixture/"
+cp scripts/environment.awk "$fixture/scripts/"
+(
+    cd "$fixture"
+    for name in environment.h windows_registration.c windows_registration.h store_startup.h windows_paths.h; do
+        : > "src/host/$name"
+    done
+    printf '%s\n' '#include <stdio.h>' 'int wmain(void) { puts(ASCIIWALL_DEV ? "DEV" : "PROD"); return 0; }' > tests/registration.c
+    echo ENVIRONMENT=PROD > .env
+    test "$(check_make print-environment)" = PROD
+    test "$(check_make ENVIRONMENT=DEV print-environment)" = DEV
+    check_make build/registration-check.exe
+    test "$(./build/registration-check.exe)" = PROD
+    check_make ENVIRONMENT=DEV build/registration-check.exe
+    test "$(./build/registration-check.exe)" = DEV
+    check_make build/registration-check.exe
+    test "$(./build/registration-check.exe)" = PROD
+)
 echo 'Environment checks passed'

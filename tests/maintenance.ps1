@@ -71,9 +71,11 @@ exit $LASTEXITCODE
     Set-Content docs/local/notes.local.md @('[ok](../../README.md#demo)','[bad](../../README.md#absent)','`dist/settings.ini`')
     Set-Content docs/local/history/log.local.md '[old](missing.txt)'
     $report = powershell.exe -NoProfile -ExecutionPolicy Bypass -File mock.ps1 "$root/scripts/check-docs.ps1"
-    Assert-Result ($LASTEXITCODE -eq 1 -and "$report" -match '5 findings' -and
-        "$report" -match 'missing anchor ../../README.md#absent' -and
-        "$report" -match 'private or wrong case docs/local/notes.local.md') "Docs regression: $report"
+    Assert-Result ($LASTEXITCODE -eq 1 -and "$report" -match '5 findings') "Docs regression: $report"
+    foreach ($issue in 'missing anchor #gone','missing missing.png','private or wrong case docs/local/notes.local.md',
+                       'unknown make target obsolete','missing anchor ../../README.md#absent') {
+        Assert-Result ("$report".Contains($issue)) "Missing diagnostic $issue in $report"
+    }
 } finally {
     Pop-Location
     if ((Split-Path $fixture -Leaf) -match '^maintenance-[a-f0-9]{32}$' -and

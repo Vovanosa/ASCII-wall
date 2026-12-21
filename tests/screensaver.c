@@ -107,7 +107,7 @@ static BOOL check_invalid_preview(const WCHAR *saver, WCHAR *desktop_name) {
         return FALSE;
     DWORD exit_code;
     BOOL ok = wait_for_exit(process.hProcess, 5000) == WAIT_OBJECT_0 &&
-        GetExitCodeProcess(process.hProcess, &exit_code) && exit_code != 0;
+        GetExitCodeProcess(process.hProcess, &exit_code) && exit_code == 1;
     close_process(&process);
     if (!ok) fputs("Invalid screensaver preview did not report an error.\n", stderr);
     return ok;

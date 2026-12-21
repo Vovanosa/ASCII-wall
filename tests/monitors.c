@@ -30,6 +30,25 @@ static UINT fixture_dpi(HWND window);
 #undef wWinMain
 
 #include "lua.h"
+#include <math.h>
+
+static double hanoi_move_elapsed(lua_State *lua) {
+    int top = lua_gettop(lua);
+    lua_getglobal(lua, "update");
+    for (int i = 1; ; ++i) {
+        const char *name = lua_getupvalue(lua, -1, i);
+        assert(name);
+        if (!strcmp(name, "puzzle")) break;
+        lua_pop(lua, 1);
+    }
+    lua_getfield(lua, -1, "phase");
+    assert(lua_isstring(lua, -1) && !strcmp(lua_tostring(lua, -1), "move"));
+    lua_getfield(lua, -2, "elapsed");
+    assert(lua_isnumber(lua, -1));
+    double elapsed = lua_tonumber(lua, -1);
+    lua_settop(lua, top);
+    return elapsed;
+}
 
 static BOOL fixture_displays(DesktopDisplays *displays) {
     displays->count = display_count;
@@ -525,6 +544,11 @@ int wmain(int argc, WCHAR **argv) {
     const SceneInput input = {0};
     scene_frame(&portrait->runtime, 0.9, 0.9, &input, FALSE);
     portrait_lua = portrait->runtime.lua;
+    // After 650 ms of rest, sample the same 50 ms interval at 1x and 5x.
+    double start_move = hanoi_move_elapsed(portrait_lua);
+    scene_frame(&portrait->runtime, 0.95, 0.05, &input, FALSE);
+    double normal_move = hanoi_move_elapsed(portrait_lua);
+    assert(fabs(normal_move - start_move - 0.05) < 1e-8);
     WCHAR discover_dir[MAX_PATH], hanoi_ini[MAX_PATH];
     assert(join_path(discover_dir, ARRAYSIZE(discover_dir), config, L"Discover"));
     assert(CreateDirectoryW(discover_dir, NULL));
@@ -535,6 +559,9 @@ int wmain(int argc, WCHAR **argv) {
     assert(discover_read_value(&portrait->discover_preferences, L"speed", &speed) && speed == 500);
     assert(portrait->runtime.lua == portrait_lua && portrait->window == portrait_window);
     assert(primary->runtime.lua == primary_lua);
+
+    scene_frame(&portrait->runtime, 1, 0.05, &input, FALSE);
+    assert(fabs(hanoi_move_elapsed(portrait_lua) - normal_move - 0.25) < 1e-8);
 
     profile.wallpaper_scene = discover_wallpaper_id(1);
     assert(profile.wallpaper_scene && monitor_profile_write(g.ini, &profile));
@@ -855,6 +882,7 @@ int wmain(int argc, WCHAR **argv) {
         set_running(FALSE);
         assert(g.audio && g.legacy_audio && portrait->running);
     } else {
+        puts("SKIP Alchemy attachment, audio and sharing (no working instance)");
         assert(!g.audio && scene_marker(portrait) == 30);
     }
     assert(primary->runtime.lua == primary_lua);

@@ -141,7 +141,27 @@ assert(low_click > 0 and low_auto > 0 and high_click > low_click * 4 and high_au
 options.plankton_density = 100
 
 COLS, VIS_ROWS, CELL_WIDTH, CELL_HEIGHT = 134, 116, 9, 17
+frame, lights, moon_x, moon_y = nil, 0, nil, nil
 update(160, 0.1, idle)
-assert(next(frame))
+assert(frame and next(frame) and lights >= 8 and moon_x and moon_y, "missing fresh portrait draw")
+local portrait = frame
+local function extent(cells)
+  local bottom = 0
+  for index in pairs(cells) do bottom = math.max(bottom, index // COLS) end
+  return bottom
+end
+start()
+assert(extent(portrait) > 90 and extent(portrait) == extent(frame), "portrait must reach the lower rows")
+-- Resize preserves the session clock, so individual swimmers can be at different phases.
+local function lower_width(cells)
+  local left, right = COLS, 0
+  for index in pairs(cells) do
+    if index // COLS >= 80 then
+      left, right = math.min(left, index % COLS), math.max(right, index % COLS)
+    end
+  end
+  return right - left
+end
+assert(lower_width(portrait) > COLS * 0.8 and math.abs(lower_width(frame) - lower_width(portrait)) < 12)
 print("Deep Sea checks passed for drift direction, plankton density, both blooms, wakes, and portrait resize")
 

@@ -33,6 +33,39 @@ local function begin(settings, w, h)
   dofile(path)
   init()
 end
+-- Sample only the flame ramp above the logs, excluding coals and sparks.
+local function flames(power, speed, gust, frozen)
+  begin({fire_power = power, fire_speed = speed, wind = 0, tree_count = 0,
+    stars_density = 0, snow_density = 0}, 160, 57)
+  local function snapshot()
+    local sample, lit = {}, 0
+    for y = 33, 47 do
+      for x = 68, 92 do
+        local cell = cells[y * COLS + x]
+        local color = cell and cell[2]
+        if color == 0xc23306 or color == 0xe8550c or color == 0xff8420 or color == 0xffad3a then
+          lit = lit + 1
+          sample[lit] = string.pack("<I2I4", y * COLS + x, color) .. tostring(cell[1])
+        end
+      end
+    end
+    return table.concat(sample), lit
+  end
+  for i = 1, 24 do update(i / 8, 1 / 8) end
+  local before = snapshot()
+  update(3 + 1/8, frozen and 0 or 1/8, {inside = true, moved = gust, x = 88, y = 44,
+    dx = 16, dy = 0, vx = 128, vy = 0})
+  local after, lit = snapshot()
+  return after, before, lit
+end
+local moving, previous, lit = flames(1, 1, false)
+assert(lit >= 10 and moving ~= previous, "warm flame cells must move above the logs")
+assert(flames(0, 1, false) == "" and flames(1, 0, false) == "")
+local held, initial = flames(1, 1, false, true)
+assert(initial == previous and held == initial, "zero elapsed time freezes flame cells")
+local blown, calm = flames(1, 1, true)
+assert(calm == previous and blown ~= moving, "crossing the fire must disturb the flames")
+
 local function sky(moon_phase, coverage, shooting)
   return { moon_phase = moon_phase, cloud_coverage = coverage, shooting_stars = shooting,
            snow_density = 0, stars_density = 0, tree_count = 0, fire_power = 0 }
