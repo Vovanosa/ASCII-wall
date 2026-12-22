@@ -36,8 +36,9 @@ CFLAGS  := -O2 -Wall -DNDEBUG -Ilua -DASCIIWALL_VERSION=\"$(VERSION)\"
 LDFLAGS := -s -static -mwindows -municode
 LIBS    := -luser32 -lgdi32 -lgdiplus -ladvapi32 -lwtsapi32 -ldwmapi -lshell32 -lcomctl32 -lcomdlg32 -lwinhttp -lole32 -loleaut32
 LUA     := $(filter-out lua/lua.c lua/luac.c lua/onelua.c,$(wildcard lua/*.c))
-SETTINGS_MODULES := $(addprefix src/settings/,settings_appearance.c settings_data.c settings_preset.c settings_search.c live_weather_page.c) src/host/live_weather.c src/host/monitors.c src/host/legacy_visualizer.c $(addprefix src/discover/,discover.c bouquet_render.c weather_data.c weather_map.c puff.c)
-SETTINGS := src/settings/settings_ui.c $(SETTINGS_MODULES) src/settings/store_update.c
+SETTINGS_MODULES := $(addprefix src/settings/,settings_appearance.c settings_layout.c settings_navigation.c settings_gallery.c settings_options.c settings_data.c settings_rules.c settings_values.c settings_builtin.c settings_defaults.c settings_preset.c settings_search.c settings_search_ui.c live_weather_page.c) src/host/live_weather.c src/host/monitors.c src/host/legacy_visualizer.c $(addprefix src/discover/,discover.c bouquet_render.c weather_data.c weather_map.c puff.c)
+SETTINGS_UI := src/settings/settings_ui.c src/settings/settings_actions.c src/settings/settings_live.c src/settings/settings_custom.c src/settings/settings_monitors.c src/settings/settings_preview.c src/settings/settings_store_dialog.c
+SETTINGS := $(SETTINGS_UI) $(SETTINGS_MODULES) src/settings/store_update.c
 SETTINGS_HEADERS := $(SETTINGS:.c=.h) src/discover/resources.h src/settings/settings_resources.h
 HOST := $(addprefix src/host/,main.c renderer.c scene_runtime.c windows_registration.c store_startup.c wallpaper_audio.c)
 HOST_HEADERS := $(addprefix src/host/,environment.h renderer.h scene_runtime.h windows_registration.h store_startup.h windows_paths.h monitors.h wallpaper_audio.h)
@@ -128,7 +129,7 @@ build/store-update-check.exe: tests/store_update.c src/settings/store_update.c s
 > $(CC) $(WINDOWS_API_FLAGS) $(ENV_FLAGS) -O2 -Wall -municode tests/store_update.c -o $@ -luser32 -ladvapi32 $(STORE_LIBS)
 > @echo $(ENVIRONMENT) > $@.mode
 
-build/settings-check.exe: tests/settings.c src/settings/settings_ui.c $(SETTINGS_MODULES) $(SETTINGS_HEADERS) $(HOST_HEADERS) src/host/renderer.c src/host/scene_runtime.c $(APP_RESOURCES) $(LUA)
+build/settings-check.exe: tests/settings.c $(SETTINGS_UI) $(SETTINGS_MODULES) $(SETTINGS_HEADERS) $(HOST_HEADERS) src/host/renderer.c src/host/scene_runtime.c $(APP_RESOURCES) $(LUA)
 > $(CC) $(WINDOWS_API_FLAGS) $(ENV_FLAGS) -O2 -Wall -Ilua -municode tests/settings.c $(SETTINGS_MODULES) src/host/renderer.c src/host/scene_runtime.c $(APP_RESOURCES) $(LUA) -o $@ $(LIBS) -loleacc -luuid
 > @echo $(ENVIRONMENT) > $@.mode
 

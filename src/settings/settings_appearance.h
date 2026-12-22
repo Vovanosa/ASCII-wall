@@ -3,6 +3,9 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include "../host/environment.h"
+
+void settings_set_text(HWND control, const WCHAR *text);
 
 enum { FONT_BODY, FONT_HEADER, FONT_HEADING, FONT_LINK, FONT_TITLE, FONT_SMALL, FONT_COUNT };
 
@@ -20,6 +23,7 @@ typedef struct {
 
 // All layout distances are in 96-DPI units. Convert edges only at the HWND / GDI boundary.
 enum { SETTINGS_ROW = 48, SETTINGS_NAV_STEP = 44, SETTINGS_BUTTON = 34, SETTINGS_GAP = 8 };
+enum { SETTINGS_COMPACT_VERSION_WIDTH = ASCIIWALL_DEV ? 112 : 84 };
 typedef struct {
     int width, height, rail, top, footer, pad, left, right, content_height;
     int tab_line, desktop, playback, desktop_rows, playback_rows;
@@ -39,7 +43,6 @@ typedef struct {
 
 SettingsPalette settings_palette(BOOL dark, BOOL high_contrast);
 BOOL settings_dark_mode(void);
-SettingsLayout settings_layout(int width, int height, int scroll_width, BOOL screen, BOOL single, BOOL store);
 BOOL settings_create_fonts(UINT dpi, HFONT fonts[FONT_COUNT]);
 BOOL settings_draw_button(SettingsAppearance theme, const DRAWITEMSTRUCT *item, SettingsButton button);
 BOOL settings_draw_control(SettingsAppearance theme, const NMCUSTOMDRAW *draw, COLORREF background, BOOL link);

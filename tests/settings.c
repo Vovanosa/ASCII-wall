@@ -4,6 +4,7 @@
 #include <wchar.h>
 #include <windows.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <shellapi.h>
 #include "../src/host/monitors.h"
 #include "../src/host/legacy_visualizer.h"
@@ -15,6 +16,7 @@
 
 static RECT test_work_area;
 static size_t test_display_count;
+static BOOL swap_displays;
 static size_t test_poster_loads, test_alchemy_checks;
 static BOOL test_alchemy_available = TRUE;
 
@@ -83,7 +85,8 @@ static BOOL test_displays(DesktopDisplays *displays) {
     displays->count = test_display_count;
     displays->items = malloc(displays->count * sizeof *displays->items);
     assert(displays->items);
-    memcpy(displays->items, fixtures, displays->count * sizeof *displays->items);
+    for (size_t i = 0; i < displays->count; i++)
+        displays->items[i] = fixtures[swap_displays && i < 2 ? 1 - i : i];
     return TRUE;
 }
 
@@ -168,7 +171,91 @@ static void fixture_present_preview(CellRenderer *renderer, HDC dc) {
 #define legacy_visualizer_cancel_start fixture_alchemy_cancel
 #define legacy_visualizer_poll_start fixture_alchemy_poll
 #define legacy_visualizer_destroy fixture_alchemy_destroy
+#define ASCIIWALL_VERSION "1.2.3"
 #include "../src/settings/settings_ui.c"
+
+// Exercise search dispatch and completion offline instead of preloading the list box.
+static LiveCity fixture_city;
+static int city_starts, city_cancels;
+static UINT city_delay;
+
+static LiveCitySearch *fixture_city_start(const WCHAR *query) {
+    assert(!wcscmp(query, L"Bu"));
+    city_starts++;
+    return (LiveCitySearch *)&fixture_city;
+}
+
+static BOOL fixture_city_poll(LiveCitySearch **worker, LiveCity *cities, int *count) {
+    if (!*worker) return FALSE;
+    cities[0] = fixture_city;
+    *count = 1;
+    *worker = NULL;
+    return TRUE;
+}
+
+static void fixture_city_cancel(LiveCitySearch **worker) {
+    if (*worker) city_cancels++;
+    *worker = NULL;
+}
+
+static UINT_PTR WINAPI fixture_city_timer(HWND hwnd, UINT_PTR id, UINT delay, TIMERPROC callback) {
+    assert(hwnd == s_window && id == LIVE_PAGE_TIMER);
+    city_delay = delay;
+    return SetTimer(hwnd, id, delay, callback);
+}
+
+static BOOL WINAPI fixture_city_stop(HWND hwnd, UINT_PTR id) {
+    assert(hwnd == s_window && id == LIVE_PAGE_TIMER);
+    city_delay = 0;
+    return KillTimer(hwnd, id);
+}
+
+#undef SetTimer
+#define SetTimer fixture_city_timer
+#define KillTimer fixture_city_stop
+#define live_city_search_start fixture_city_start
+#define live_city_search_poll fixture_city_poll
+#define live_city_search_cancel fixture_city_cancel
+#include "../src/settings/settings_live.c"
+#undef live_city_search_cancel
+#undef live_city_search_poll
+#undef live_city_search_start
+#undef KillTimer
+#undef SetTimer
+#define SetTimer fixture_set_timer
+
+static WCHAR preset_path[MAX_PATH];
+static int preset_answer, preset_prompts;
+
+static BOOL fixture_preset_file(OPENFILENAMEW *dialog, BOOL saving) {
+    assert(dialog->Flags & (saving ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST));
+    assert(wcslen(preset_path) < dialog->nMaxFile);
+    wcscpy(dialog->lpstrFile, preset_path);
+    return TRUE;
+}
+
+static int fixture_preset_prompt(HWND owner, const WCHAR *message, const WCHAR *title, UINT flags) {
+    assert(!wcscmp(title, L"Preview preset") && (flags & MB_DEFBUTTON2));
+    assert(wcsstr(message, L"\r\n\u2022 Trees and Lights"));
+    preset_prompts++;
+    return preset_answer;
+}
+
+#define GetSaveFileNameW(dialog) fixture_preset_file(dialog, TRUE)
+#define GetOpenFileNameW(dialog) fixture_preset_file(dialog, FALSE)
+#define MessageBoxW fixture_preset_prompt
+#include "../src/settings/settings_custom.c"
+#undef MessageBoxW
+#undef GetOpenFileNameW
+#undef GetSaveFileNameW
+#include "../src/settings/settings_monitors.c"
+static int wallpaper_attempts;
+#define settings_save_wallpaper(ini, change) (++wallpaper_attempts, settings_save_wallpaper(ini, change))
+#include "../src/settings/settings_actions.c"
+#undef settings_save_wallpaper
+#include "../src/settings/settings_preview.c"
+// Keep the dialog clock, timer and window calls under the same fixture hooks.
+#include "../src/settings/settings_store_dialog.c"
 #undef renderer_present
 #undef SetTimer
 #undef GetTickCount64
@@ -391,7 +478,7 @@ static void check_version_focus_frame(void) {
     item.itemState = ODS_FOCUS;
     BOOL previous = s_keyboard_focus;
     s_keyboard_focus = FALSE;
-    if (!s_high_contrast) {
+    if (!s_view.high_contrast) {
         assert(draw_button(&item));
         for (int y = 0; y < bounds.bottom; y++)
             for (int x = 0; x < bounds.right; x++)
@@ -435,7 +522,7 @@ static void check_visible_in(HWND parent, HWND control) {
         child.right > bounds.right || child.bottom > bounds.bottom)
         fprintf(stderr, "Layout error: control %d at %ld,%ld..%ld,%ld outside %ldx%ld (page %d, scroll %d, dpi %u)\n",
                 GetDlgCtrlID(control), child.left, child.top, child.right, child.bottom,
-                bounds.right, bounds.bottom, active_page(), s_scroll, s_layout_dpi);
+                bounds.right, bounds.bottom, active_page(), s_view.scroll, s_view.dpi);
     assert(IsWindowVisible(control) && child.left >= 0 && child.top >= 0 &&
            child.right <= bounds.right && child.bottom <= bounds.bottom);
 }
@@ -449,7 +536,7 @@ static void check_separate(HWND parent, HWND *controls, size_t count) {
             assert(GetWindowRect(controls[j], &b));
             if (IntersectRect(&overlap, &a, &b)) {
                 fprintf(stderr, "Overlapping controls %d and %d at %u DPI\n",
-                        GetDlgCtrlID(controls[i]), GetDlgCtrlID(controls[j]), s_layout_dpi);
+                        GetDlgCtrlID(controls[i]), GetDlgCtrlID(controls[j]), s_view.dpi);
                 assert(FALSE);
             }
         }
@@ -486,7 +573,7 @@ static void check_return_action(HWND action, HWND primary) {
     check_visible_in(s_window, action);
     GetWindowRect(action, &button);
     GetWindowRect(s_viewport, &view);
-    assert(button.top >= view.bottom && button.left == view.left+px(s_layout.pad));
+    assert(button.top >= view.bottom && button.left == view.left+px(s_view.layout.pad));
     HWND neighbors[] = { s_status, s_save, primary, s_cancel };
     for (int i = 0; i < ARRAYSIZE(neighbors); i++) {
         GetWindowRect(neighbors[i], &other);
@@ -518,8 +605,39 @@ static void use_layout_work_area(HWND h) {
 static void use_wide_layout(HWND h) {
     use_layout_work_area(h);
     assert(SetWindowPos(h, NULL, 0, 0, px(1040), px(700), SWP_NOMOVE | SWP_NOZORDER));
-    assert(!s_layout.compact);
+    assert(!s_view.layout.compact);
     SetRectEmpty(&test_work_area);
+}
+
+// A correct draft can hide stale text or a stale thumb. Exercise both commit paths
+// on the existing private desktop before the layout checks move focus again.
+static void check_fps_edits(HWND edit, HWND track) {
+    WCHAR text[32];
+    SetFocus(edit);
+    assert(GetFocus() == edit);
+    SetWindowTextW(edit, L"42fps");
+    SendMessageW(edit, WM_KEYDOWN, VK_RETURN, 0);
+    GetWindowTextW(edit, text, ARRAYSIZE(text));
+    assert(draft(L"fps") == 19 && !wcscmp(text, L"19"));
+
+    SetWindowTextW(edit, L"99");
+    SendMessageW(edit, WM_KEYDOWN, VK_RETURN, 0);
+    GetWindowTextW(edit, text, ARRAYSIZE(text));
+    assert(draft(L"fps") == 60 && !wcscmp(text, L"60"));
+    assert(SendMessageW(track, TBM_GETPOS, 0, 0) == 59);
+
+    SetWindowTextW(edit, L"-4");
+    SetFocus(track);
+    GetWindowTextW(edit, text, ARRAYSIZE(text));
+    assert(GetFocus() == track && draft(L"fps") == 1 && !wcscmp(text, L"1"));
+    assert(SendMessageW(track, TBM_GETPOS, 0, 0) == 0);
+
+    // Restore the clean baseline so the slider must enable Save itself.
+    SetFocus(edit);
+    SetWindowTextW(edit, L"18.7");
+    SendMessageW(edit, WM_KEYDOWN, VK_RETURN, 0);
+    GetWindowTextW(edit, text, ARRAYSIZE(text));
+    assert(draft(L"fps") == 19 && !wcscmp(text, L"19") && !IsWindowEnabled(s_save));
 }
 
 static void check_screen_layout(const WCHAR *ini) {
@@ -540,9 +658,12 @@ static void check_screen_layout(const WCHAR *ini) {
     assert(GetNextDlgTabItem(h, s_controls[battery].value_hwnd, FALSE) == symbol);
     check_accessible_name(edit, L"Plugged-in FPS");
     check_accessible_name(symbol, L"Symbol size");
+    check_fps_edits(edit, track);
     SendMessageW(track, TBM_SETPOS, TRUE, 26);
     SendMessageW(GetParent(track), WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK,0), (LPARAM)track);
-    assert(draft(L"fps") == 27 && IsWindowEnabled(s_save));
+    WCHAR slider_text[32];
+    GetWindowTextW(edit, slider_text, ARRAYSIZE(slider_text));
+    assert(draft(L"fps") == 27 && !wcscmp(slider_text, L"27") && IsWindowEnabled(s_save));
     SendMessageW(symbol, CB_SETCURSEL, 3, 0);
     SendMessageW(GetParent(symbol), WM_COMMAND, MAKEWPARAM(ID_SINGLE_SYMBOL_SIZE,CBN_SELCHANGE), (LPARAM)symbol);
     int count = s_child_count;
@@ -552,12 +673,24 @@ static void check_screen_layout(const WCHAR *ini) {
     SendMessageW(h, WM_GETMINMAXINFO, 0, (LPARAM)&limits);
     assert(limits.ptMaxTrackSize.x == 2560 && limits.ptMaxTrackSize.y == 1600);
     for (UINT dpi = 96; dpi <= 192; dpi += 24) {
+        // Visibility alone misses focus lost when the rail collapses or returns.
+        SetFocus(s_navigation.rail[CATEGORY_GENERAL]);
+        assert(GetFocus() == s_navigation.rail[CATEGORY_GENERAL]);
         RECT r = { test_work_area.left, test_work_area.top };
         r.right = r.left + MulDiv(750,dpi,96);
         r.bottom = r.top + MulDiv(460,dpi,96);
         SendMessageW(h, WM_DPICHANGED, MAKELONG(dpi,dpi), (LPARAM)&r);
-        assert(s_layout_dpi == dpi && s_layout.compact && s_scroll_max > 0);
-        assert(IsWindowVisible(s_menu) && !IsWindowVisible(s_nav[0]));
+        assert(s_view.dpi == dpi && s_view.layout.compact && s_view.scroll_max > 0);
+        assert(GetFocus() == s_navigation.menu);
+        assert(IsWindowVisible(s_navigation.menu) && !IsWindowVisible(s_navigation.rail[0]));
+        // Inspect the native popup without starting a modal menu loop.
+        if (dpi == 96) {
+            HMENU menu = navigation_create_menu(&s_navigation);
+            assert(menu && GetMenuItemCount(menu) == 3);
+            assert(GetMenuState(menu, ID_NAV_BASE + CATEGORY_GENERAL, MF_BYCOMMAND) == MF_CHECKED);
+            assert(GetMenuState(menu, ID_NAV_BASE + CATEGORY_MONITORS, MF_BYCOMMAND) == MF_GRAYED);
+            DestroyMenu(menu);
+        }
         HWND footer_actions[] = { s_save, s_cancel };
         check_separate(h, footer_actions, ARRAYSIZE(footer_actions));
         SetFocus(s_wallpaper_enabled);
@@ -565,7 +698,7 @@ static void check_screen_layout(const WCHAR *ini) {
         RECT footer, after;
         GetWindowRect(s_save, &footer);
         SetFocus(symbol);
-        assert(s_scroll > 0);
+        assert(s_view.scroll > 0);
         check_visible_in(s_viewport, symbol);
         GetWindowRect(s_save, &after);
         assert(EqualRect(&footer, &after));
@@ -586,18 +719,21 @@ static void check_screen_layout(const WCHAR *ini) {
         GetClientRect(h, &client);
         r.right = r.left + px(1040) + outer.right-outer.left-client.right;
         r.bottom = r.top + px(664) + outer.bottom-outer.top-client.bottom;
+        SetFocus(s_navigation.menu);
+        assert(GetFocus() == s_navigation.menu);
         reflow(h, monitor, dpi, &r);
+        assert(GetFocus() == s_navigation.rail[CATEGORY_GENERAL]);
         assert(GetClientRect(h, &client));
         if (client.right != px(1040) || client.bottom != px(664))
             fprintf(stderr, "Settings at %u DPI requested %dx%d client, got %ldx%ld\n",
                     dpi, px(1040), px(664), client.right, client.bottom);
         assert(client.right == px(1040) && client.bottom == px(664));
-        assert(!s_layout.compact && !s_scroll && !s_scroll_max);
+        assert(!s_view.layout.compact && !s_view.scroll && !s_view.scroll_max);
         check_visible_in(s_viewport, symbol);
-        HWND tabs[] = { s_tabs[0], s_tabs[1], s_tabs[2] };
+        HWND tabs[] = { s_navigation.tabs[0], s_navigation.tabs[1], s_navigation.tabs[2] };
         check_separate(s_viewport, tabs, ARRAYSIZE(tabs));
     }
-    s_high_contrast = FALSE;
+    s_view.high_contrast = FALSE;
     s_palette = settings_palette(TRUE, FALSE);
     check_combo_paint(symbol);
     HDC edit_dc = GetDC(edit);
@@ -614,15 +750,15 @@ static void check_screen_layout(const WCHAR *ini) {
     SettingsPalette contrast = settings_palette(TRUE, TRUE);
     assert(contrast.canvas == GetSysColor(COLOR_WINDOW) && contrast.text == GetSysColor(COLOR_WINDOWTEXT));
     SendMessageW(h, WM_SYSCOLORCHANGE, 0, 0);
-    SendMessageW(s_tabs[1], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_SCREENSAVER && IsWindowVisible(s_start_screensaver));
+    SendMessageW(s_navigation.tabs[1], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_SCREENSAVER && IsWindowVisible(s_start_screensaver));
     show_page(PAGE_DISCOVER);
     settings_ui_open_screensaver();
-    assert(s_current_page == PAGE_SCREENSAVER && GetFocus() == s_screensaver_enabled && draft(L"fps") == 27);
-    SendMessageW(s_tabs[2], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_ABOUT && IsWindowVisible(s_about_contact));
-    SendMessageW(s_tabs[0], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_SCREEN && draft(L"fps") == 27);
+    assert(s_navigation.page == PAGE_SCREENSAVER && GetFocus() == s_screensaver_enabled && draft(L"fps") == 27);
+    SendMessageW(s_navigation.tabs[2], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_ABOUT && IsWindowVisible(s_about_contact));
+    SendMessageW(s_navigation.tabs[0], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_SCREEN && draft(L"fps") == 27);
     show_page(PAGE_DISCOVER);
     open_discover_entry(discover_wallpaper_entry(IDR_DISCOVER_HANOI));
     change_discover_option(0, 8);
@@ -636,14 +772,14 @@ static void check_screen_layout(const WCHAR *ini) {
     SetFocus(s_save_tuning);
     check_visible_in(s_viewport, s_save_tuning);
     show_page(PAGE_SCREEN);
-    assert(!(GetWindowLongW(s_viewport,GWL_STYLE) & WS_HSCROLL) && s_layout.stacked);
+    assert(!(GetWindowLongW(s_viewport,GWL_STYLE) & WS_HSCROLL) && s_view.layout.stacked);
     SetFocus(symbol);
     check_visible_in(s_viewport, symbol);
     check_visible_in(h, s_save);
     assert(reloads == before && GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 19);
     settings_ui_close();
     SetRectEmpty(&test_work_area);
-    assert(!s_content && !s_viewport && !s_scroll_max && !s_ready);
+    assert(!s_content && !s_viewport && !s_view.scroll_max && !s_ready);
 }
 
 static void check_fresh_library(const WCHAR *ini) {
@@ -653,8 +789,6 @@ static void check_fresh_library(const WCHAR *ini) {
     assert(GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES);
     HWND h = settings_ui_show(NULL,ini,reload,write_startup,FALSE,write_saver,FALSE,NULL,NULL);
     assert(h && library_open() && !saved_wallpaper() && !IsWindowEnabled(s_save));
-    assert(s_discover.choices[0] && s_discover.choices[DISCOVER_BOUQUET_BASE]);
-    assert(s_discover.sliders[1] && !s_discover.choices[1] && !s_discover.choices[2]);
     for (int i = 0; i < LIBRARY_SIZE; ++i)
         check_accessible_name(s_discover.cards[i], wallpaper_item(i).title);
     HWND first = s_discover.cards[0], last = s_discover.cards[LIBRARY_SIZE-1];
@@ -667,7 +801,7 @@ static void check_fresh_library(const WCHAR *ini) {
         r.right = r.left + MulDiv(750,dpi,96);
         r.bottom = r.top + MulDiv(460,dpi,96);
         SendMessageW(h, WM_DPICHANGED, MAKELONG(dpi,dpi), (LPARAM)&r);
-        assert(s_layout_dpi == dpi && GetFocus() == first && s_scroll_max > 0);
+        assert(s_view.dpi == dpi && GetFocus() == first && s_view.scroll_max > 0);
         assert(!(GetWindowLongW(s_viewport,GWL_STYLE) & WS_HSCROLL));
         MSG end = { .hwnd = first, .message = WM_KEYDOWN, .wParam = VK_END };
         assert(settings_ui_translate(&end) && GetFocus() == last);
@@ -684,7 +818,7 @@ static void check_fresh_library(const WCHAR *ini) {
         test_theme = themes[i];
         SendMessageW(h, WM_SETTINGCHANGE, SPI_SETHIGHCONTRAST, 0);
         SettingsPalette expected = settings_palette(test_theme == DARK_THEME, test_theme == CONTRAST_THEME);
-        assert(s_high_contrast == (test_theme == CONTRAST_THEME));
+        assert(s_view.high_contrast == (test_theme == CONTRAST_THEME));
         assert(s_palette.canvas == expected.canvas && s_palette.text == expected.text);
         assert(GetFocus() == s_discover.back && campfire_detail() && !IsWindowEnabled(s_save));
     }
@@ -693,11 +827,11 @@ static void check_fresh_library(const WCHAR *ini) {
     MSG escape = { .hwnd = GetFocus(), .message = WM_KEYDOWN, .wParam = VK_ESCAPE };
     assert(settings_ui_translate(&escape) && library_open() && GetFocus() == first);
     assert(test_poster_loads - loads <= discover_count());
-    HBITMAP poster = load_poster(0);
+    HBITMAP poster = preview_poster(&s_preview, 0);
     size_t cached = test_poster_loads;
-    assert(poster && load_poster(0) == poster && test_poster_loads == cached);
+    assert(poster && preview_poster(&s_preview, 0) == poster && test_poster_loads == cached);
     settings_ui_close();
-    assert(!s_discover.posters && !s_discover.poster_count && !s_discover.campfire);
+    assert(!s_preview.posters && !s_preview.poster_count && !s_preview.campfire);
     SetRectEmpty(&test_work_area);
     assert(reloads == before && GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES);
 }
@@ -710,7 +844,7 @@ static void check_tab_underline(HWND tab, BOOL selected) {
     HBITMAP image = CreateCompatibleBitmap(screen, w, h);
     HGDIOBJ old = SelectObject(dc, image);
     assert(old);
-    COLORREF line = s_high_contrast ? s_palette.text : s_palette.accent;
+    COLORREF line = s_view.high_contrast ? s_palette.text : s_palette.accent;
     for (int pressed = 0; pressed <= 1; ++pressed) {
         item.itemState = pressed ? ODS_SELECTED : 0;
         assert(draw_button(&item));
@@ -733,6 +867,10 @@ static void check_preview_cycles(const WCHAR *ini) {
         int renders = preview_renders;
         HWND h = settings_ui_show(NULL,ini,reload,write_startup,FALSE,write_saver,FALSE,NULL,NULL);
         assert(h && library_open());
+        assert(!wcscmp(s_subtitle, ASCIIWALL_DEV ? L"v1.2.3 (dev)" : L"v1.2.3"));
+        WCHAR current[160];
+        GetWindowTextW(s_discover.current, current, ARRAYSIZE(current));
+        assert(!wcscmp(current, L"In use \u00B7 Campfire  \u203A"));
         preview_clock = GetTickCount64() + 1;
         QueryPerformanceCounter(&start);
         SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
@@ -740,54 +878,106 @@ static void check_preview_cycles(const WCHAR *ini) {
         double ms = 1000. * (end.QuadPart-start.QuadPart) / frequency.QuadPart;
         total_ms += ms;
         peak_ms = max(peak_ms, ms);
-        assert(campfire_detail() && s_discover.snapshot && !s_discover.preview_due);
+        assert(campfire_detail() && s_preview.snapshot && !s_preview.due);
         WCHAR caption[80];
         GetWindowTextW(s_discover.caption, caption, ARRAYSIZE(caption));
-        assert(wcsstr(caption, L"Draft preview"));
+        assert(!wcscmp(caption, L"In use \u00B7 Draft preview"));
         assert(preview_renders == renders + 1 && rendered_season == SEASON_WINTER);
-        HBITMAP retained = s_discover.snapshot;
+        HBITMAP retained = s_preview.snapshot;
         unsigned winter = preview_hash(retained);
         check_tab_underline(s_discover.customize, TRUE);
         check_tab_underline(s_discover.presets, FALSE);
         SendMessageW(s_discover.presets, BM_CLICK, 0, 0);
         check_tab_underline(s_discover.customize, FALSE);
         check_tab_underline(s_discover.presets, TRUE);
-        assert(s_discover.snapshot == retained && !s_discover.preview_due);
+        assert(s_preview.snapshot == retained && !s_preview.due);
         const int edits[] = { PRESET_SPRING_SHOWER, PRESET_CLASSIC, PRESET_SUMMER_DAY };
         for (size_t i = 0; i < ARRAYSIZE(edits); ++i) {
             preview_clock += 100;
             last_timer = 0;
             SendMessageW(s_preset_buttons[edits[i]], BM_CLICK, 0, 0);
             assert(last_timer == CAMPFIRE_PREVIEW_TIMER && last_delay == 500);
-            assert(s_discover.preview_due == preview_clock + 500);
+            assert(s_preview.due == preview_clock + 500);
         }
         preview_clock += 499;
         SendMessageW(h, WM_TIMER, CAMPFIRE_PREVIEW_TIMER, 0);
         assert(last_timer == CAMPFIRE_PREVIEW_TIMER && last_delay == 1);
-        assert(preview_renders == renders + 1 && s_discover.snapshot == retained);
+        assert(preview_renders == renders + 1 && s_preview.snapshot == retained);
         assert(preview_hash(retained) == winter && draft(L"season") == SEASON_SUMMER);
         ++preview_clock;
         SendMessageW(h, WM_TIMER, CAMPFIRE_PREVIEW_TIMER, 0);
         SendMessageW(h, WM_TIMER, CAMPFIRE_PREVIEW_TIMER, 0);
-        assert(!s_discover.preview_due && preview_renders == renders + 2);
-        assert(rendered_season == SEASON_SUMMER && preview_hash(s_discover.snapshot) != winter);
+        assert(!s_preview.due && preview_renders == renders + 2);
+        assert(rendered_season == SEASON_SUMMER && preview_hash(s_preview.snapshot) != winter);
 
         SendMessageW(s_preset_buttons[PRESET_CLASSIC], BM_CLICK, 0, 0);
-        assert(s_discover.preview_due);
+        assert(s_preview.due);
         SendMessageW(s_discover.back, BM_CLICK, 0, 0);
-        assert(library_open() && !s_discover.preview_due && !s_discover.snapshot);
+        assert(library_open() && !s_preview.due && !s_preview.snapshot);
         size_t entry = discover_wallpaper_entry(IDR_DISCOVER_HANOI);
+        // Gallery, Campfire and optionless wallpapers should pay no editor cost.
+        assert(!GetDlgItem(s_content, ID_DISCOVER_OPTION));
+        if (!cycle) {
+            size_t neon = discover_wallpaper_entry(IDR_DISCOVER_NEON_GRID);
+            SendMessageW(s_discover.cards[neon+1], BM_CLICK, 0, 0);
+            assert(catalog_detail() && s_discover.entry == neon);
+            assert(!GetDlgItem(s_content, ID_DISCOVER_OPTION));
+            SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+
+            // Exhaust the registry after the first label and combo, then retry.
+            int saved = s_child_count;
+            s_child_count = ARRAYSIZE(s_children) - 2;
+            SetWindowTextW(s_status, L"");
+            SendMessageW(s_discover.cards[entry+1], BM_CLICK, 0, 0);
+            WCHAR status[64];
+            GetWindowTextW(s_status, status, ARRAYSIZE(status));
+            assert(!wcscmp(status, L"Could not open wallpaper options."));
+            assert(library_open() && s_child_count == ARRAYSIZE(s_children) - 2);
+            assert(!GetDlgItem(s_content, ID_DISCOVER_OPTION) && !s_discover.choices[0]);
+            s_child_count = saved;
+        }
         SendMessageW(s_discover.cards[entry+1], BM_CLICK, 0, 0);
+        HWND rings = s_discover.sliders[0];
+        assert(IsWindowVisible(rings) && GetNextDlgTabItem(h, s_discover.back, FALSE) == rings);
+        assert(s_discover.choices[0] && s_discover.choices[DISCOVER_BOUQUET_BASE]);
+        assert(s_discover.sliders[1] && !s_discover.choices[1] && !s_discover.choices[2]);
+        if (!cycle) {
+            SendMessageW(s_discover.back, BM_CLICK, 0, 0);
+            SendMessageW(s_discover.cards[entry+1], BM_CLICK, 0, 0);
+            assert(IsWindowVisible(rings) && s_discover.sliders[0] == rings);
+        }
         preview_clock += 500;
         SendMessageW(h, WM_TIMER, CAMPFIRE_PREVIEW_TIMER, 0);
         assert(catalog_detail() && s_discover.entry == entry);
         assert(!IsWindowVisible(s_discover.caption) && !GetWindowTextLengthW(s_discover.caption));
-        assert(cached_discover_thumbnail(entry) && !s_discover.variant && !s_discover.snapshot);
-        assert(!s_discover.preview_due && preview_renders == renders + 2);
+        assert(preview_cached(&s_preview, entry) && !s_preview.variant && !s_preview.snapshot);
+        assert(!s_preview.due && preview_renders == renders + 2);
         preview_clock = 0;
-        settings_ui_close();
-        assert(!s_window && !s_discover.posters && reloads == before);
+        // Check this window's cached poster before another opening can mask a missed release.
+        HBITMAP poster = preview_cached(&s_preview, entry);
+        BITMAP bitmap;
+        assert(GetObjectW(poster, sizeof bitmap, &bitmap) == sizeof bitmap);
+        if (cycle % 3 == 0) {
+            SendMessageW(h, WM_COMMAND, ID_NAV_BASE + CATEGORY_GENERAL, 0);
+            assert(s_navigation.category == CATEGORY_GENERAL);
+            SendMessageW(h, WM_COMMAND, ID_CLOSE, 0);
+            assert(IsWindow(h) && "Only menu navigation accepts a missing control");
+            SendMessageW(h, WM_COMMAND, MAKEWPARAM(ID_CLOSE, BN_CLICKED), (LPARAM)s_save);
+            assert(IsWindow(h) && s_window == h);
+            SendMessageW(s_cancel, BM_CLICK, 0, 0);
+        } else if (cycle % 3 == 1) {
+            SendMessageW(h, WM_CLOSE, 0, 0);
+        } else {
+            settings_ui_close();
+        }
+        assert(!IsWindow(h));
+        assert(!GetObjectW(poster, sizeof bitmap, &bitmap));
+        assert(!s_window && !s_preview.posters && reloads == before);
         assert(GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES);
+        // This synchronous fixture has no host loop. Let Windows service sent
+        // messages after teardown without consuming any queued notifications.
+        MSG pending;
+        PeekMessageW(&pending, NULL, 0, 0, PM_NOREMOVE);
         if (cycle == 1) warm = ui_resources();
     }
     printf("Campfire open (6 cycles) mean=%.2f ms peak=%.2f ms\n", total_ms/6, peak_ms);
@@ -810,11 +1000,18 @@ static void check_library(const WCHAR *ini) {
     assert(first.top == third.top && third.left > first.right && !(GetWindowLongW(s_viewport,GWL_STYLE) & WS_HSCROLL));
     MSG down = { .hwnd = s_discover.cards[0], .message = WM_KEYDOWN, .wParam = VK_DOWN };
     assert(settings_ui_translate(&down) && GetFocus() == s_discover.cards[3]);
+    // The last row has two cards. Down from the third column must stop at its right edge.
+    SetFocus(s_discover.cards[8]);
+    down.hwnd = s_discover.cards[8];
+    assert(settings_ui_translate(&down) && GetFocus() == s_discover.cards[10]);
+    // A mismatched button notification must not open Campfire from another card.
+    SendMessageW(h, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_CARD, BN_CLICKED), (LPARAM)down.hwnd);
+    assert(library_open() && GetFocus() == s_discover.cards[10]);
     assert(appearance().show_focus);
     MSG pointer = { .hwnd = h, .message = WM_LBUTTONDOWN };
     settings_ui_translate(&pointer);
-    assert(appearance().show_focus == s_high_contrast);
-    if (!s_high_contrast) {
+    assert(appearance().show_focus == s_view.high_contrast);
+    if (!s_view.high_contrast) {
         HWND link = s_discover.current;
         SendMessageW(link, BM_SETSTYLE, BS_DEFPUSHBUTTON, FALSE);
         assert((GetWindowLongW(link, GWL_STYLE) & BS_TYPEMASK) == BS_DEFPUSHBUTTON);
@@ -827,24 +1024,24 @@ static void check_library(const WCHAR *ini) {
     show_page(PAGE_SCREEN);
     set_control_value(setting_index(L"fps"), 27);
     update_draft_status(NULL);
-    SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
+    SendMessageW(s_navigation.rail[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
     SendMessageW(s_discover.displays, CB_SETCURSEL, 1, 0);
     SendMessageW(h, WM_COMMAND, MAKEWPARAM(ID_DISPLAY_TARGET,CBN_SELCHANGE), (LPARAM)s_discover.displays);
     assert(s_monitors.selected == 1 && s_monitors.editing == 1);
     SendMessageW(s_discover.current, BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_LOOK && !s_discover.preview_due);
-    assert(s_discover.snapshot && !IsWindowEnabled(s_set_scene));
-    unsigned winter = preview_hash(s_discover.snapshot);
+    assert(s_navigation.page == PAGE_LOOK && !s_preview.due);
+    assert(s_preview.snapshot && !IsWindowEnabled(s_set_scene));
+    unsigned winter = preview_hash(s_preview.snapshot);
     SettingsDraft precision = s_draft;
     SettingValue *width = &precision.values[setting_index(L"fire_width")];
     width->saved_raw = 1.037;
     width->saved = width->draft = 1.04;
     double preview;
-    assert(preview_value(&precision,L"fire_width",&preview) && preview == 1.037);
+    assert(preview_value(&(PreviewInput){ .draft = &precision },L"fire_width",&preview) && preview == 1.037);
     width->reset_requested = TRUE;
-    assert(preview_value(&precision,L"fire_width",&preview) && preview == 1.04);
+    assert(preview_value(&(PreviewInput){ .draft = &precision },L"fire_width",&preview) && preview == 1.04);
     SendMessageW(s_discover.presets, BM_CLICK, 0, 0);
-    assert(GetParent(s_discover.image) == s_viewport && s_scroll_max > 0);
+    assert(GetParent(s_discover.image) == s_viewport && s_view.scroll_max > 0);
     HWND pinned[] = { s_discover.back, s_heading, s_discover.presets, s_discover.customize, s_discover.image, s_hint, s_cancel };
     check_separate(h, pinned, ARRAYSIZE(pinned));
     RECT before_scroll[ARRAYSIZE(pinned)], scrolled, card, moved, body, bar;
@@ -854,68 +1051,68 @@ static void check_library(const WCHAR *ini) {
     assert(IsWindowVisible(s_scrollbar) && bar.top == body.top && bar.left == body.right);
     assert(body.left >= before_scroll[4].right && body.top >= before_scroll[2].bottom);
     GetWindowRect(s_preset_buttons[0], &card);
-    if (!s_high_contrast) {
-        RECT thumb = scroll_thumb(s_scrollbar);
-        assert(!thumb.top && thumb.bottom < s_page_size);
+    if (!s_view.high_contrast) {
+        RECT thumb = settings_scroll_thumb(&s_view, s_scrollbar);
+        assert(!thumb.top && thumb.bottom < s_view.page_size);
         HDC screen = GetDC(h), dc = CreateCompatibleDC(screen);
-        HBITMAP image = CreateCompatibleBitmap(screen, thumb.right, s_page_size);
+        HBITMAP image = CreateCompatibleBitmap(screen, thumb.right, s_view.page_size);
         HGDIOBJ original = SelectObject(dc,image);
         SendMessageW(s_scrollbar,WM_PRINTCLIENT,(WPARAM)dc,PRF_CLIENT);
         assert(GetPixel(dc,0,0) == s_palette.canvas);
         assert(GetPixel(dc,thumb.right/2,thumb.bottom/2) != s_palette.canvas);
         // Reuse the painted surface so an uncleared thumb leaves a visible trace.
-        scroll_to(s_scroll_max);
-        RECT end = scroll_thumb(s_scrollbar);
+        settings_scroll_to(&s_view, s_view.scroll_max);
+        RECT end = settings_scroll_thumb(&s_view, s_scrollbar);
         int old_y = min(thumb.bottom, end.top)/2;
         assert(GetPixel(dc,thumb.right/2,old_y) != s_palette.canvas);
         SendMessageW(s_scrollbar,WM_PRINTCLIENT,(WPARAM)dc,PRF_CLIENT);
         assert(GetPixel(dc,thumb.right/2,old_y) == s_palette.canvas);
         assert(GetPixel(dc,thumb.right/2,(end.top+end.bottom)/2) != s_palette.canvas);
-        scroll_to(0);
+        settings_scroll_to(&s_view, 0);
         SelectObject(dc,original);
         DeleteObject(image);
         DeleteDC(dc);
         ReleaseDC(h,screen);
         SendMessageW(s_scrollbar,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(4,2));
-        SendMessageW(s_scrollbar,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(4,s_page_size));
-        SendMessageW(s_scrollbar,WM_LBUTTONUP,0,MAKELPARAM(4,s_page_size));
-        assert(scroll_thumb(s_scrollbar).bottom == s_page_size && GetCapture() != s_scrollbar);
-    } else scroll_to(s_scroll_max);
-    assert(s_scroll == s_scroll_max);
+        SendMessageW(s_scrollbar,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(4,s_view.page_size));
+        SendMessageW(s_scrollbar,WM_LBUTTONUP,0,MAKELPARAM(4,s_view.page_size));
+        assert(settings_scroll_thumb(&s_view, s_scrollbar).bottom == s_view.page_size && GetCapture() != s_scrollbar);
+    } else settings_scroll_to(&s_view, s_view.scroll_max);
+    assert(s_view.scroll == s_view.scroll_max);
     for (int i = 0; i < ARRAYSIZE(pinned); i++) {
         GetWindowRect(pinned[i], &scrolled);
         assert(EqualRect(&before_scroll[i], &scrolled));
     }
     GetWindowRect(s_preset_buttons[0], &moved);
-    assert(moved.top == card.top - s_scroll);
-    scroll_to(0);
+    assert(moved.top == card.top - s_view.scroll);
+    settings_scroll_to(&s_view, 0);
     SendMessageW(s_preset_buttons[PRESET_SUMMER_DAY], BM_CLICK, 0, 0);
-    assert(s_discover.preview_due && draft(L"season") == SEASON_SUMMER);
+    assert(s_preview.due && draft(L"season") == SEASON_SUMMER);
     SendMessageW(h, WM_TIMER, CAMPFIRE_PREVIEW_TIMER, 0);
-    assert(preview_hash(s_discover.snapshot) == winter);
+    assert(preview_hash(s_preview.snapshot) == winter);
     ULONGLONG deadline = GetTickCount64() + 2000;
-    while (s_discover.preview_due && GetTickCount64() < deadline) {
+    while (s_preview.due && GetTickCount64() < deadline) {
         MSG timer;
         if (PeekMessageW(&timer, h, WM_TIMER, WM_TIMER, PM_REMOVE)) DispatchMessageW(&timer);
         else Sleep(10);
     }
-    assert(!s_discover.preview_due);
-    assert(s_discover.snapshot && IsWindowEnabled(s_set_scene));
-    assert(winter != preview_hash(s_discover.snapshot) && reloads == before);
+    assert(!s_preview.due);
+    assert(s_preview.snapshot && IsWindowEnabled(s_set_scene));
+    assert(winter != preview_hash(s_preview.snapshot) && reloads == before);
     assert(GetPrivateProfileIntW(L"scene",L"season",-1,ini) == SEASON_WINTER);
     assert(GetPrivateProfileIntW(L"monitor.2.scene",L"season",-1,ini) == (UINT)-1);
     schedule_preview();
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     SendMessageW(h, WM_TIMER, CAMPFIRE_PREVIEW_TIMER, 0);
-    assert(library_open() && !s_discover.snapshot && !s_discover.preview_due && GetFocus() == s_discover.cards[0]);
+    assert(library_open() && !s_preview.snapshot && !s_preview.due && GetFocus() == s_discover.cards[0]);
     assert(GetParent(s_hint) == s_viewport && GetParent(s_discover.current) == s_viewport);
     HWND tile = s_discover.cards[discover_wallpaper_entry(IDR_DISCOVER_BOUQUET)+1];
     SetFocus(tile);
     check_visible_in(s_viewport,tile);
-    int position = s_scroll;
+    int position = s_view.scroll;
     assert(position > 0);
     MSG enter = { .hwnd = tile, .message = WM_KEYDOWN, .wParam = VK_RETURN };
-    assert(settings_ui_translate(&enter) && bouquet_detail_open() && s_discover.variant);
+    assert(settings_ui_translate(&enter) && bouquet_detail_open() && s_preview.variant);
     assert(!IsWindowVisible(s_discover.caption));
     SendMessageW(s_discover.new_bouquet, BM_CLICK, 0, 0);
     change_discover_option(0, 21);
@@ -932,11 +1129,11 @@ static void check_library(const WCHAR *ini) {
     assert(GetPrivateProfileIntW(L"discover.bouquet", L"stems", 0, ini) == 21);
     assert(draft(L"fps") == 27 && GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 19);
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
-    assert(!s_discover.variant && GetFocus() == tile && s_scroll == position);
+    assert(!s_preview.variant && GetFocus() == tile && s_view.scroll == position);
     SendMessageW(s_discover.current, BM_CLICK, 0, 0);
     assert(bouquet_detail_open() && IsWindowVisible(s_discover.restore));
     SetWindowPos(h,NULL,0,0,px(750),px(460),SWP_NOMOVE|SWP_NOZORDER);
-    scroll_to(s_scroll_max);
+    settings_scroll_to(&s_view, s_view.scroll_max);
     check_return_action(s_discover.restore, s_discover.wallpaper);
     SetWindowPos(h,NULL,0,0,px(1040),px(700),SWP_NOMOVE|SWP_NOZORDER);
     SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
@@ -948,43 +1145,58 @@ static void check_library(const WCHAR *ini) {
     assert(left && !left->wallpaper_scene && !restored.shared);
     monitor_profiles_free(&restored);
     assert(GetPrivateProfileIntW(L"engine",L"fps",0,ini) == 19);
-    SetWindowTextW(s_search_edit,L"plankton density");
-    SendMessageW(s_search_result_buttons[0],BM_CLICK,0,0);
+    SetWindowTextW(s_search.edit,L"plankton density");
+    SendMessageW(s_search.buttons[0],BM_CLICK,0,0);
     assert(GetFocus() == s_discover.sliders[2] && discover_wallpaper_id(s_discover.entry) == IDR_DISCOVER_DEEP_SEA);
     check_visible_in(s_viewport,GetFocus());
-    SetWindowTextW(s_search_edit,L"wildflower");
-    assert(s_search_match_count >= 1 && s_search_targets[s_search_matches[0]].command_id == discover_wallpaper_entry(IDR_DISCOVER_BOUQUET));
+    SetWindowTextW(s_search.edit,L"wildflower");
+    assert(s_search.match_count >= 1 && s_search.targets[s_search.matches[0]].command_id == discover_wallpaper_entry(IDR_DISCOVER_BOUQUET));
     SetWindowPos(h,NULL,0,0,px(750),px(460),SWP_NOMOVE|SWP_NOZORDER);
     // Keep the first result fully visible beneath the fixed search hint.
-    scroll_to(px(4));
-    check_visible_in(s_body,s_search_result_buttons[0]);
-    int search_scroll = s_scroll;
+    settings_scroll_to(&s_view, px(4));
+    check_visible_in(s_body,s_search.buttons[0]);
+    int search_scroll = s_view.scroll;
     assert(search_scroll > 0);
-    SendMessageW(s_search_result_buttons[0],BM_CLICK,0,0);
+    SendMessageW(s_search.buttons[0],BM_CLICK,0,0);
     SetWindowPos(h,NULL,0,0,px(750),px(460),SWP_NOMOVE|SWP_NOZORDER);
-    assert(!(GetWindowLongW(s_viewport,GWL_STYLE) & WS_HSCROLL) && s_scroll_max > 0);
+    assert(!(GetWindowLongW(s_viewport,GWL_STYLE) & WS_HSCROLL) && s_view.scroll_max > 0);
     check_visible_in(h,s_discover.wallpaper);
     SetFocus(s_discover.checkboxes[DISCOVER_BOUQUET_BASE-1]);
     check_visible_in(s_viewport,GetFocus());
     MSG escape = { .hwnd = GetFocus(), .message = WM_KEYDOWN, .wParam = VK_ESCAPE };
-    assert(settings_ui_translate(&escape) && s_current_category == CATEGORY_SEARCH);
-    assert(GetFocus() == s_search_result_buttons[0] && s_search_match_count >= 1 && s_scroll == search_scroll);
-    SetWindowTextW(s_search_edit,L"wind speed");
-    assert(s_search_match_count && s_search_targets[s_search_matches[0]].command_id == ID_DISCOVER_OPTION+1);
-    SendMessageW(s_search_result_buttons[0],BM_CLICK,0,0);
+    assert(settings_ui_translate(&escape) && s_navigation.category == CATEGORY_SEARCH);
+    assert(GetFocus() == s_search.buttons[0] && s_search.match_count >= 1 && s_view.scroll == search_scroll);
+    // A first-row round trip cannot catch lost page offsets or row focus on Back.
+    SetWindowTextW(s_search.edit, L"discover");
+    SendMessageW(s_search.next, BM_CLICK, 0, 0);
+    WCHAR result[256];
+    GetWindowTextW(s_search.buttons[6], result, ARRAYSIZE(result));
+    assert(wcsstr(result, L"New bouquet") == result);
+    SendMessageW(s_search.buttons[6], BM_CLICK, 0, 0);
+    assert(bouquet_detail_open() && GetFocus() == s_discover.new_bouquet);
+    escape.hwnd = GetFocus();
+    assert(settings_ui_translate(&escape) && s_navigation.category == CATEGORY_SEARCH);
+    assert(GetFocus() == s_search.buttons[6]);
+    GetWindowTextW(s_search.buttons[6], result, ARRAYSIZE(result));
+    assert(wcsstr(result, L"New bouquet") == result);
+    SendMessageW(s_search.previous, BM_CLICK, 0, 0);
+    assert(!IsWindowEnabled(s_search.previous) && IsWindowEnabled(s_search.next));
+    SetWindowTextW(s_search.edit,L"wind speed");
+    assert(s_search.match_count && s_search.targets[s_search.matches[0]].command_id == ID_DISCOVER_OPTION+1);
+    SendMessageW(s_search.buttons[0],BM_CLICK,0,0);
     assert(bouquet_detail_open() && GetFocus() == s_discover.sliders[1]);
     check_visible_in(s_viewport,GetFocus());
     for (int pinned = 0; pinned <= 1; pinned++) {
         SetWindowPos(h,NULL,0,0,px(pinned ? 1040 : 750),px(pinned ? 700 : 460),SWP_NOMOVE|SWP_NOZORDER);
-        SetWindowTextW(s_search_edit,L"New bouquet");
-        assert(s_search_match_count && s_search_targets[s_search_matches[0]].command_id == ID_DISCOVER_NEW_BOUQUET);
-        SendMessageW(s_search_result_buttons[0],BM_CLICK,0,0);
+        SetWindowTextW(s_search.edit,L"New bouquet");
+        assert(s_search.match_count && s_search.targets[s_search.matches[0]].command_id == ID_DISCOVER_NEW_BOUQUET);
+        SendMessageW(s_search.buttons[0],BM_CLICK,0,0);
         assert(GetParent(s_discover.new_bouquet) == (pinned ? s_viewport : s_content));
         assert(GetFocus() == s_discover.new_bouquet);
         check_visible_in(s_viewport,GetFocus());
     }
     SendMessageW(s_cancel,BM_CLICK,0,0);
-    assert(!s_window && !s_discover.posters && !s_discover.variant && !s_discover.campfire);
+    assert(!s_window && !s_preview.posters && !s_preview.variant && !s_preview.campfire);
     SetRectEmpty(&test_work_area);
     assert(reloads == before+2 && GetPrivateProfileIntW(L"engine",L"fps",0,ini) == 19);
 }
@@ -1046,15 +1258,10 @@ static void check_wallpaper_actions(const WCHAR *ini) {
     WCHAR raw[64];
     GetPrivateProfileStringW(L"scene", L"fire_width", L"", raw, ARRAYSIZE(raw), ini);
     assert(!wcscmp(raw, L"1.037"));
-    SetWindowTextW(s_search_edit, L"Campfire");
-    assert(s_search_match_count && s_search_targets[s_search_matches[0]].command_id == ID_SET_SCENE);
-    int campfire = -1;
-    for (int i = 0; i < s_search_match_count; i++)
-        if (s_search_targets[s_search_matches[i]].command_id == ID_SET_SCENE)
-            campfire = s_search_matches[i];
-    assert(campfire >= 0);
-    open_search_target(campfire);
-    assert(s_current_page == PAGE_PRESETS && GetFocus() == s_preset_buttons[0]);
+    SetWindowTextW(s_search.edit, L"Campfire");
+    assert(s_search.match_count && s_search.targets[s_search.matches[0]].command_id == ID_SET_SCENE);
+    open_search_row(0);
+    assert(s_navigation.page == PAGE_PRESETS && GetFocus() == s_preset_buttons[0]);
     set_control_value(setting_index(L"fire_power"), 1);
     update_draft_status(NULL);
     MSG save_active = { .hwnd = s_set_scene, .message = WM_KEYDOWN, .wParam = VK_RETURN };
@@ -1074,17 +1281,21 @@ static void check_wallpaper_actions(const WCHAR *ini) {
     assert(!wcscmp(raw, L"Left display"));
     SendMessageW(s_preset_buttons[PRESET_SUMMER_DAY], BM_CLICK, 0, 0);
     assert(IsWindowEnabled(s_set_scene) && IsWindowVisible(s_save_tuning));
-    int before = reloads;
+    // A conflicting assignment must stop before persistence, even if a failed write would skip reload.
+    int before = reloads, attempts = wallpaper_attempts;
     SendMessageW(s_set_scene, BM_CLICK, 0, 0);
+    assert(wallpaper_attempts == attempts);
     assert(reloads == before && saved_wallpaper() == IDR_DISCOVER_BOUQUET);
     assert(s_monitors.rows[1].edit.profile.wallpaper_scene == IDR_DISCOVER_ANTS);
     set_wallpaper_draft(IDR_DISCOVER_BOUQUET);
     test_display_count = 1;
     SendMessageW(s_set_scene, BM_CLICK, 0, 0);
+    assert(wallpaper_attempts == attempts + 1); // Removal discovered by the transaction.
     assert(reloads == before && draft(L"season") == SEASON_SUMMER);
     SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
     SendMessageW(s_set_scene, BM_CLICK, 0, 0);
-    assert(reloads == before && s_monitors.target_lost);
+    assert(wallpaper_attempts == attempts + 1 && s_monitors.target_lost);
+    assert(reloads == before);
     test_display_count = 2;
     SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
     show_page(PAGE_MONITORS);
@@ -1092,6 +1303,7 @@ static void check_wallpaper_actions(const WCHAR *ini) {
     show_page(PAGE_PRESETS);
     assert(draft(L"season") == SEASON_SUMMER);
     SendMessageW(s_set_scene, BM_CLICK, 0, 0);
+    assert(wallpaper_attempts == attempts + 2 && reloads == before + 1);
     assert(wallpaper_playing(0) && !IsWindowEnabled(s_save));
     assert(GetPrivateProfileIntW(L"monitor.2", L"enabled", 0, ini) == 1);
     assert(GetPrivateProfileIntW(L"monitor.2", L"wallpaper_scene", 0, ini) == 0);
@@ -1102,7 +1314,7 @@ static void check_wallpaper_actions(const WCHAR *ini) {
     write_bytes(ini, "[engine]\nscene=scenes\\custom.lua\n[monitors]\nwallpaper_scene=240\n");
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     SendMessageW(s_discover.cards[0], BM_CLICK, 0, 0);
-    assert(s_monitors.custom_scene && !s_discover.preview_due && !IsWindowVisible(s_discover.image) && IsWindowVisible(s_preset_buttons[0]));
+    assert(s_monitors.custom_scene && !s_preview.due && !IsWindowVisible(s_discover.image) && IsWindowVisible(s_preset_buttons[0]));
     GetWindowTextW(s_hint, raw, ARRAYSIZE(raw));
     assert(!wcscmp(raw, L"scenes\\custom.lua"));
     SendMessageW(s_preset_buttons[PRESET_SUMMER_DAY], BM_CLICK, 0, 0);
@@ -1229,10 +1441,10 @@ static void check_spring_presets(const WCHAR *ini, const WCHAR *profile, const W
            && draft(L"time_of_day") == TIME_DAY && fabs(draft(L"rain_density") - 1.4) < 0.0001);
     assert(IsWindowEnabled(s_save) && GetPrivateProfileIntW(L"scene", L"season", -1, ini) == (UINT)-1);
 
-    SetWindowTextW(s_search_edit, L"time of day");
-    assert(s_search_match_count == 1);
-    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_LOOK);
+    SetWindowTextW(s_search.edit, L"time of day");
+    assert(s_search.match_count == 1);
+    SendMessageW(s_search.buttons[0], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_LOOK);
     check_accessible_name(s_controls[setting_index(L"season")].value_hwnd, L"Season");
     check_accessible_name(s_controls[setting_index(L"weather")].value_hwnd, L"Weather");
     HWND time_choice = s_controls[setting_index(L"time_of_day")].value_hwnd;
@@ -1246,8 +1458,8 @@ static void check_spring_presets(const WCHAR *ini, const WCHAR *profile, const W
            && !IsWindowVisible(s_controls[setting_index(L"tree_light_count")].value_hwnd)
            && !IsWindowVisible(s_controls[setting_index(L"tree_light_interval")].value_hwnd)
            && !IsWindowVisible(s_section_preset));
-    SetWindowTextW(s_search_edit, L"tree lights");
-    assert(s_search_match_count == 0);
+    SetWindowTextW(s_search.edit, L"tree lights");
+    assert(s_search.match_count == 0);
     show_page(PAGE_LOOK);
     select_choice(L"time_of_day", TIME_NIGHT);
     assert(draft(L"season") == SEASON_SPRING && draft(L"weather") == WEATHER_RAIN);
@@ -1271,12 +1483,12 @@ static void check_spring_presets(const WCHAR *ini, const WCHAR *profile, const W
     assert(IsWindowVisible(s_controls[setting_index(L"rain_density")].value_hwnd)
            && !IsWindowVisible(s_controls[setting_index(L"snow_density")].value_hwnd)
            && IsWindowVisible(s_section_preset));
-    SetWindowTextW(s_search_edit, L"snow amount");
-    assert(s_search_match_count == 0);
-    SetWindowTextW(s_search_edit, L"rain amount");
-    assert(s_search_match_count == 1);
-    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_WEATHER
+    SetWindowTextW(s_search.edit, L"snow amount");
+    assert(s_search.match_count == 0);
+    SetWindowTextW(s_search.edit, L"rain amount");
+    assert(s_search.match_count == 1);
+    SendMessageW(s_search.buttons[0], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_WEATHER
            && IsWindowVisible(s_controls[setting_index(L"rain_density")].value_hwnd));
     show_page(PAGE_LOOK);
     select_choice(L"season", SEASON_WINTER);
@@ -1414,14 +1626,24 @@ static void check_season_dependencies(const WCHAR *ini, const WCHAR *profile) {
     show_page(PAGE_LOOK);
     select_choice(L"weather", WEATHER_CLEAR);
     show_page(PAGE_WEATHER);
-    assert(!IsWindowEnabled(s_controls[setting_index(L"rain_density")].value_hwnd));
-    GetWindowTextW(s_subtab, raw, ARRAYSIZE(raw));
+    // Clear weather keeps the whole seasonal row in place, including the disabled slider.
+    SettingControl *rain = &s_controls[setting_index(L"rain_density")];
+    assert(IsWindowVisible(rain->label_hwnd) && IsWindowVisible(rain->track) && IsWindowVisible(rain->value_hwnd));
+    assert(!IsWindowEnabled(rain->label_hwnd) && !IsWindowEnabled(rain->track) && !IsWindowEnabled(rain->value_hwnd));
+    GetWindowTextW(s_navigation.list, raw, ARRAYSIZE(raw));
     assert(!wcscmp(raw, L"Rain"));
     SendMessageW(s_section_preset, CB_SETCURSEL, 3, 0);
+    // Selecting a preset must leave status alone. Applying it must refresh the draft status.
+    SetWindowTextW(s_status, L"Before selection");
+    assert(!IsWindowEnabled(s_section_apply));
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_SECTION_PRESET, CBN_SELCHANGE), (LPARAM)s_section_preset);
+    GetWindowTextW(s_status, raw, ARRAYSIZE(raw));
+    assert(IsWindowEnabled(s_section_apply) && !wcscmp(raw, L"Before selection"));
     SendMessageW(s_section_apply, BM_CLICK, 0, 0);
+    GetWindowTextW(s_status, raw, ARRAYSIZE(raw));
+    assert(!wcscmp(raw, L"Unsaved changes"));
     assert(draft(L"weather") == WEATHER_RAIN && fabs(draft(L"rain_density") - 2.4) < 0.0001);
-    assert(IsWindowEnabled(s_controls[setting_index(L"rain_density")].value_hwnd));
+    assert(IsWindowEnabled(rain->label_hwnd) && IsWindowEnabled(rain->track) && IsWindowEnabled(rain->value_hwnd));
     apply_defaults();
     assert(draft(L"season") == SEASON_AUTUMN && draft(L"weather") == WEATHER_RAIN
            && draft(L"time_of_day") == TIME_SUNSET);
@@ -1433,16 +1655,35 @@ static void check_season_dependencies(const WCHAR *ini, const WCHAR *profile) {
     int shake = setting_index(L"tree_shake_power");
     assert(IsWindowVisible(s_controls[shake].value_hwnd) && IsWindowEnabled(s_controls[shake].value_hwnd));
     check_accessible_name(s_controls[shake].value_hwnd, L"Leaf shake amount");
-    SetWindowTextW(s_search_edit, L"leaf shake");
-    assert(s_search_match_count == 1 && s_search_targets[s_search_matches[0]].control_index == shake);
-    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
-    show_page(PAGE_LOOK);
-    select_choice(L"time_of_day", TIME_DAY);
+    // Sunset allows a moon but no shooting stars. Switching it off must only disable its dependents.
     show_page(PAGE_SKY);
+    select_choice(L"moon_phase", 1);
+    SettingControl *moon_size = &s_controls[setting_index(L"moon_size")];
+    assert(IsWindowVisible(moon_size->track) && IsWindowEnabled(moon_size->track));
+    assert(!IsWindowVisible(s_controls[setting_index(L"shooting_stars")].value_hwnd));
+    select_choice(L"moon_phase", 0);
+    assert(IsWindowVisible(moon_size->track) && !IsWindowEnabled(moon_size->track));
+    assert(IsWindowEnabled(s_controls[setting_index(L"moon_phase")].value_hwnd));
+    show_page(PAGE_INTERACTION);
+    SetWindowTextW(s_search.edit, L"leaf shake");
+    assert(s_search.match_count == 1 && s_search.targets[s_search.matches[0]].control_index == shake);
+    SendMessageW(s_search.buttons[0], BM_CLICK, 0, 0);
+    // Remove the focused page itself, not just an unselected Stars row.
+    show_page(PAGE_LOOK);
+    select_choice(L"time_of_day", TIME_NIGHT);
+    show_page(PAGE_STARS);
+    HWND stars = s_controls[setting_index(L"stars_density")].track;
+    SetFocus(stars);
+    assert(s_navigation.page == PAGE_STARS && GetFocus() == stars);
+    set_control_value(setting_index(L"time_of_day"), TIME_DAY);
+    refresh_scene_page();
+    assert(s_navigation.page == PAGE_SKY && GetFocus() == s_navigation.list);
+    GetWindowTextW(s_navigation.list, raw, ARRAYSIZE(raw));
+    assert(!wcscmp(raw, L"Sky"));
     assert(!IsWindowVisible(s_controls[setting_index(L"moon_phase")].value_hwnd)
            && !IsWindowVisible(s_controls[setting_index(L"shooting_stars")].value_hwnd)
            && IsWindowVisible(s_controls[setting_index(L"cloud_coverage")].value_hwnd));
-    assert(SendMessageW(s_subtab, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Stars") == CB_ERR);
+    assert(SendMessageW(s_navigation.list, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Stars") == CB_ERR);
     set_control_value(setting_index(L"fire_speed"), 0);
     show_page(PAGE_GROUND);
     assert(!IsWindowEnabled(s_controls[setting_index(L"glow_power")].value_hwnd));
@@ -1451,9 +1692,9 @@ static void check_season_dependencies(const WCHAR *ini, const WCHAR *profile) {
     assert(IsWindowEnabled(s_controls[setting_index(L"glow_power")].value_hwnd));
     apply_scene_preset(PRESET_CLASSIC);
     show_page(PAGE_WEATHER);
-    GetWindowTextW(s_subtab, raw, ARRAYSIZE(raw));
+    GetWindowTextW(s_navigation.list, raw, ARRAYSIZE(raw));
     assert(!wcscmp(raw, L"Snow"));
-    assert(SendMessageW(s_subtab, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Stars") != CB_ERR);
+    assert(SendMessageW(s_navigation.list, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Stars") != CB_ERR);
     assert(IsWindowVisible(s_controls[setting_index(L"snow_density")].value_hwnd)
            && !IsWindowVisible(s_controls[setting_index(L"rain_density")].value_hwnd));
     show_page(PAGE_INTERACTION);
@@ -1463,15 +1704,111 @@ static void check_season_dependencies(const WCHAR *ini, const WCHAR *profile) {
     show_page(PAGE_INTERACTION);
     assert(IsWindowVisible(s_controls[shake].value_hwnd) && IsWindowEnabled(s_controls[shake].value_hwnd));
     assert(!IsWindowVisible(s_controls[setting_index(L"mouse_snow_radius")].value_hwnd));
-    double wind = draft(L"wind");
+    // Bright fire shares its values with Snowstorm. Only the full scene owns wind.
     show_page(PAGE_FIRE);
+    set_control_value(setting_index(L"wind"), -6);
+    set_control_value(setting_index(L"fire_width"), 2);
+    set_control_value(setting_index(L"fire_power"), 0);
     apply_section_preset(SECTION_FIRE, 2);
-    assert(draft(L"wind") == wind);
+    assert(fabs(draft(L"fire_power") - 1.8) < 0.0001);
+    assert(draft(L"wind") == -6);
+    assert(draft(L"fire_width") == 2);
+    set_control_value(setting_index(L"tree_count"), 3);
+    apply_scene_preset(PRESET_SNOWSTORM);
+    assert(draft(L"wind") == 3.5);
+    assert(draft(L"tree_count") == 3 && draft(L"fire_width") == 2);
     set_control_value(setting_index(L"tree_light_count"), 7);
     set_control_value(setting_index(L"tree_count"), 2);
     show_page(PAGE_TREES);
     assert(draft(L"tree_light_count") == 7);
     settings_ui_close();
+}
+
+// Exercise the picker and confirmation through real buttons. Parser round trips bypass both.
+// Preset cards do not exercise Randomize, full profiles or the narrower reset buttons.
+static void check_defaults_and_randomize(const WCHAR *ini) {
+    write_bytes(ini, "[engine]\nfps=31\nfps_battery=17\n[scene]\nseason=0\nweather=0\n"
+                     "time_of_day=0\nrain_density=4\nsize=3\n");
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    show_page(PAGE_PRESETS);
+    srand(15);
+    for (int i = 0; i < 16; i++) {
+        // Start outside the generated ranges so skipped writes cannot pass.
+        set_control_value(setting_index(L"tree_count"), 0);
+        set_control_value(setting_index(L"tree_light_count"), 20);
+        set_control_value(setting_index(L"snow_density"), 4);
+        set_control_value(setting_index(L"wind"), 18);
+        SendMessageW(s_randomize, BM_CLICK, 0, 0);
+        double trees = draft(L"tree_count"), lights = draft(L"tree_light_count");
+        assert(trees >= 4 && trees <= 14);
+        assert(lights >= 0 && lights <= trees && lights <= 10);
+        assert(draft(L"snow_density") >= 0.3 && draft(L"snow_density") <= 2);
+        assert(fabs(draft(L"wind")) <= 8.0001 && draft(L"rain_density") == 4);
+    }
+    show_page(PAGE_SIZE);
+    set_preset_lights(FALSE);
+    SendMessageW(s_ground_trace_permanent, BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(s_legacy_defaults, BM_CLICK, 0, 0);
+    assert(draft(L"tree_count") == 6 && draft(L"fire_power") == 2.5);
+    assert(fabs(draft(L"wind")) >= 3.9999 && fabs(draft(L"wind")) <= 6.5001);
+    assert(checked(s_tree_lights) && !checked(s_ground_trace_permanent));
+    assert(draft(L"rain_density") == 4 && draft(L"fps") == 31 && draft(L"fps_battery") == 17);
+    double wind = draft(L"wind");
+    SendMessageW(s_reset, BM_CLICK, 0, 0);
+    assert(selected_scene_size() == 1 && draft(L"tree_count") == 10);
+    assert(draft(L"wind") == wind && draft(L"fire_power") == 2.5);
+    show_page(PAGE_SCREEN);
+    SendMessageW(s_fps_defaults, BM_CLICK, 0, 0);
+    assert(draft(L"fps") == 15 && draft(L"fps_battery") == 8 && draft(L"fire_power") == 2.5);
+
+    show_page(PAGE_PRESETS);
+    SendMessageW(s_preset_buttons[PRESET_SUMMER_RAIN], BM_CLICK, 0, 0);
+    set_control_value(setting_index(L"snow_density"), 4);
+    set_control_value(setting_index(L"tree_light_count"), 19);
+    set_control_value(setting_index(L"stars_density"), 4);
+    set_control_value(setting_index(L"rain_density"), 4);
+    SendMessageW(s_randomize, BM_CLICK, 0, 0);
+    assert(draft(L"rain_density") >= 0.3 && draft(L"rain_density") <= 2);
+    assert(draft(L"snow_density") == 4 && draft(L"tree_light_count") == 19 && draft(L"stars_density") == 4);
+    show_page(PAGE_INTERACTION);
+    SendMessageW(s_ground_trace_permanent, BM_SETCHECK, BST_CHECKED, 0);
+    set_control_value(setting_index(L"mouse_fire_power"), 3);
+    set_control_value(setting_index(L"mouse_snow_radius"), 9);
+    SendMessageW(s_reset, BM_CLICK, 0, 0);
+    assert(!checked(s_ground_trace_permanent) && draft(L"mouse_fire_power") == 1);
+    assert(draft(L"mouse_snow_radius") == 9);
+    settings_ui_close();
+}
+
+static void check_custom_presets(const WCHAR *directory, const WCHAR *ini) {
+    WCHAR folder[MAX_PATH], other[MAX_PATH];
+    assert(swprintf(folder, ARRAYSIZE(folder), L"%ls\\Presets", directory) > 0);
+    assert(swprintf(preset_path, ARRAYSIZE(preset_path), L"%ls\\Alpha.awpreset", folder) > 0);
+    assert(swprintf(other, ARRAYSIZE(other), L"%ls\\Zulu.fire.AWPRESET", folder) > 0);
+    write_bytes(ini, "[scene]\nseason=0\ntree_count=8\n");
+    settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
+    show_page(PAGE_PRESETS);
+    assert(!IsWindowEnabled(s_custom_presets) && !IsWindowEnabled(s_custom_load));
+    SendMessageW(s_custom_save, BM_CLICK, 0, 0);
+    assert(IsWindowEnabled(s_custom_presets) && IsWindowEnabled(s_custom_load));
+    assert(SendMessageW(s_custom_presets, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Alpha") == 0);
+
+    write_bytes(other, "AsciiWall preset 1\ntree_count=13\n");
+    show_page(PAGE_LOOK);
+    show_page(PAGE_PRESETS);
+    assert(SendMessageW(s_custom_presets, CB_SELECTSTRING, -1, (LPARAM)L"Zulu.fire") == 1);
+    preset_prompts = 0;
+    preset_answer = IDNO;
+    SendMessageW(s_custom_load, BM_CLICK, 0, 0);
+    assert(preset_prompts == 1 && draft(L"tree_count") == 8);
+    preset_answer = IDYES;
+    SendMessageW(s_custom_load, BM_CLICK, 0, 0);
+    assert(preset_prompts == 2 && draft(L"tree_count") == 13);
+    assert(GetPrivateProfileIntW(L"scene", L"tree_count", -1, ini) == 8);
+    SendMessageW(s_custom_open, BM_CLICK, 0, 0);
+    assert(preset_prompts == 3 && draft(L"tree_count") == 8);
+    settings_ui_close();
+    assert(DeleteFileW(other) && DeleteFileW(preset_path) && RemoveDirectoryW(folder));
 }
 
 int wmain(int argc, WCHAR **argv) {
@@ -1510,11 +1847,10 @@ int wmain(int argc, WCHAR **argv) {
     assert(s_window && library_open() && !IsWindowEnabled(s_save));
     // The tab order below exercises the wide navigation rail.
     use_wide_layout(s_window);
-    SendMessageW(s_nav[CATEGORY_GENERAL], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_SCREEN);
-    SendMessageW(s_subtab, CB_SETCURSEL, category_index_for_page(PAGE_ABOUT), 0);
-    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_SUBTAB, CBN_SELCHANGE), (LPARAM)s_subtab);
-    assert(s_current_page == PAGE_ABOUT && IsWindowVisible(s_about_name) && IsWindowVisible(s_about_intro));
+    SendMessageW(s_navigation.rail[CATEGORY_GENERAL], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_SCREEN);
+    SendMessageW(s_navigation.tabs[2], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_ABOUT && IsWindowVisible(s_about_name) && IsWindowVisible(s_about_intro));
     assert(IsWindowVisible(s_about_review) && IsWindowVisible(s_about_github) && IsWindowVisible(s_about_contact));
     assert(!IsWindowEnabled(s_save));
     check_accessible_name(s_about_contact, L"Contact me");
@@ -1534,16 +1870,17 @@ int wmain(int argc, WCHAR **argv) {
     assert(!wcscmp(opened_about_link, L"https://github.com/Vovanosa/ASCII-wall"));
     SendMessageW(s_about_contact, BM_CLICK, 0, 0);
     assert(!wcscmp(opened_about_link, L"https://github.com/Vovanosa/ASCII-wall/blob/main/ABOUT.md"));
-    SetWindowTextW(s_search_edit, L"Volodymyr");
-    assert(s_search_match_count == 1 && !IsWindowVisible(s_about_contact));
-    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_ABOUT && GetFocus() == s_about_contact);
+    SetWindowTextW(s_search.edit, L"Volodymyr");
+    assert(s_search.match_count == 1 && !IsWindowVisible(s_about_contact));
+    SendMessageW(s_search.buttons[0], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_ABOUT && GetFocus() == s_about_contact);
     show_page(PAGE_PRESETS);
-    assert(s_current_page == PAGE_PRESETS && !IsWindowVisible(s_about_contact));
-    assert(GetNextDlgTabItem(s_window, s_search_edit, FALSE) == s_store_version);
-    assert(GetNextDlgTabItem(s_window, s_store_version, FALSE) == s_nav[0]);
-    check_accessible_name(s_search_edit, L"Search settings");
-    check_accessible_name(s_store_version, L"vdev. Check for updates");
+    assert(s_navigation.page == PAGE_PRESETS && !IsWindowVisible(s_about_contact));
+    assert(GetNextDlgTabItem(s_window, s_search.edit, FALSE) == s_store_version);
+    assert(GetNextDlgTabItem(s_window, s_store_version, FALSE) == s_navigation.rail[0]);
+    check_accessible_name(s_search.edit, L"Search settings");
+    check_accessible_name(s_store_version, ASCIIWALL_DEV ? L"v1.2.3 (dev). Check for updates"
+                                                       : L"v1.2.3. Check for updates");
     check_version_focus_frame();
     WCHAR tooltip[80];
     TOOLINFOW tool = { .cbSize = sizeof tool, .hwnd = s_window, .uId = (UINT_PTR)s_store_version, .lpszText = tooltip };
@@ -1585,7 +1922,7 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_window, WM_TIMER, STORE_UPDATE_TIMER, 0);
     expect_calls("PMPMMPMP");
     assert(allow_store_install && update_dialogs == 3 && !IsWindowEnabled(s_save));
-    assert(GetNextDlgTabItem(s_window, s_store_version, FALSE) == s_nav[0]);
+    assert(GetNextDlgTabItem(s_window, s_store_version, FALSE) == s_navigation.rail[0]);
     assert(GetWindowRect(s_store_version, &version_after) && EqualRect(&version_before, &version_after));
     update_result = STORE_UPDATE_IDLE;
     assert(!s_controls[setting_index(L"moon_phase")].value_hwnd);
@@ -1594,16 +1931,16 @@ int wmain(int argc, WCHAR **argv) {
     assert(draft(L"moon_phase") == 1 && draft(L"fps") == 23 && draft(L"tree_count") == 8);
     assert(IsWindowEnabled(s_save) && GetPrivateProfileIntW(L"scene", L"moon_phase", 0, ini) == 0);
 
-    SetWindowTextW(s_search_edit, L"  FPS battery  ");
-    assert(s_search_match_count == 1 &&
-           !wcscmp(s_search_targets[s_search_matches[0]].key, L"fps_battery"));
-    SetWindowTextW(s_search_edit, L"battery fps");
-    assert(s_search_match_count == 1 &&
-           !wcscmp(s_search_targets[s_search_matches[0]].key, L"fps_battery"));
-    SetWindowTextW(s_search_edit, L"moon phase");
-    assert(s_current_category == CATEGORY_SEARCH && s_search_match_count == 1);
-    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_SKY && IsWindowVisible(s_controls[setting_index(L"moon_phase")].value_hwnd));
+    SetWindowTextW(s_search.edit, L"  FPS battery  ");
+    assert(s_search.match_count == 1 &&
+           !wcscmp(s_search.targets[s_search.matches[0]].key, L"fps_battery"));
+    SetWindowTextW(s_search.edit, L"battery fps");
+    assert(s_search.match_count == 1 &&
+           !wcscmp(s_search.targets[s_search.matches[0]].key, L"fps_battery"));
+    SetWindowTextW(s_search.edit, L"moon phase");
+    assert(s_navigation.category == CATEGORY_SEARCH && s_search.match_count == 1);
+    SendMessageW(s_search.buttons[0], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_SKY && IsWindowVisible(s_controls[setting_index(L"moon_phase")].value_hwnd));
     check_accessible_name(s_controls[setting_index(L"moon_size")].value_hwnd, L"Moon size");
     int moon = setting_index(L"moon_phase");
     HWND moon_choice = s_controls[moon].value_hwnd;
@@ -1694,7 +2031,7 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_window, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
     assert(GetWindowRect(s_window, &window) && window.bottom <= test_work_area.bottom);
     RECT version, search;
-    assert(GetWindowRect(s_store_version, &version) && GetWindowRect(s_search_edit, &search));
+    assert(GetWindowRect(s_store_version, &version) && GetWindowRect(s_search.edit, &search));
     assert(version.right < search.left && version.bottom <= window.bottom);
     SetRectEmpty(&test_work_area);
     settings_ui_close();
@@ -1723,10 +2060,10 @@ int wmain(int argc, WCHAR **argv) {
     assert(update_checks == 3 && update_dialogs == 3);
     SendMessageW(s_preset_buttons[1], BM_CLICK, 0, 0);
     assert(draft(L"moon_phase") == 1 && draft(L"fps") == 23);
-    SetWindowTextW(s_search_edit, L"updates");
-    assert(s_search_match_count == 1);
-    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_SCREEN && IsWindowVisible(s_auto_update) && checked(s_auto_update));
+    SetWindowTextW(s_search.edit, L"updates");
+    assert(s_search.match_count == 1);
+    SendMessageW(s_search.buttons[0], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_SCREEN && IsWindowVisible(s_auto_update) && checked(s_auto_update));
     check_accessible_name(s_auto_update, L"Check for and install updates automatically");
     SendMessageW(s_auto_update, BM_CLICK, 0, 0);
     assert(!checked(s_auto_update) && IsWindowEnabled(s_save));
@@ -1810,8 +2147,10 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetPrivateProfileIntW(L"engine", settings_automatic_updates_key, 0, ini) == 1);
     settings_ui_close();
 
+    check_custom_presets(directory, ini);
     check_spring_presets(ini, profile, invalid);
     check_season_dependencies(ini, profile);
+    check_defaults_and_randomize(ini);
     write_bytes(ini, "[scene]\nseason=0\ntree_lights=1\n");
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     show_page(PAGE_PRESETS);
@@ -1821,11 +2160,11 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetPrivateProfileIntW(L"scene", L"season", -1, ini) == SEASON_SUMMER);
     assert(GetPrivateProfileIntW(L"scene", L"tree_lights", 1, ini) == 0);
     show_page(PAGE_LOOK);
-    int live_page = (int)SendMessageW(s_subtab, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Live Conditions");
+    int live_page = (int)SendMessageW(s_navigation.list, CB_FINDSTRINGEXACT, -1, (LPARAM)L"Live Conditions");
     assert(live_page >= 0 && !IsWindowVisible(s_live_page.master));
-    SendMessageW(s_subtab, CB_SETCURSEL, live_page, 0);
-    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_SUBTAB, CBN_SELCHANGE), (LPARAM)s_subtab);
-    assert(s_current_page == PAGE_LIVE && IsWindowVisible(s_live_page.master) && !s_draft.live.enabled);
+    SendMessageW(s_navigation.list, CB_SETCURSEL, live_page, 0);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_SUBTAB, CBN_SELCHANGE), (LPARAM)s_navigation.list);
+    assert(s_navigation.page == PAGE_LIVE && IsWindowVisible(s_live_page.master) && !s_draft.live.enabled);
     assert(!IsWindowEnabled(s_live_page.query) && !IsWindowEnabled(s_live_page.results)
            && !IsWindowEnabled(s_live_page.search) && !IsWindowEnabled(s_live_page.follow[0]));
     assert(!IsWindowEnabled(s_save));
@@ -1835,9 +2174,31 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_live_page.master, BM_CLICK, 0, 0);
     assert(IsWindowEnabled(s_live_page.query) && IsWindowEnabled(s_live_page.results)
            && IsWindowEnabled(s_live_page.search) && IsWindowEnabled(s_live_page.follow[0]));
-    s_live_page.cities[0] = live.city;
-    s_live_page.count = 1;
-    SendMessageW(s_live_page.results, LB_ADDSTRING, 0, (LPARAM)live.city.name);
+    fixture_city = live.city;
+    MSG enter_city = { .hwnd = s_live_page.query, .message = WM_KEYDOWN, .wParam = VK_RETURN };
+    SetWindowTextW(s_live_page.query, L"B");
+    assert(settings_ui_translate(&enter_city));
+    GetWindowTextW(s_live_page.effects, raw, ARRAYSIZE(raw));
+    assert(!city_starts && !wcscmp(raw, L"Enter at least two characters."));
+    SetWindowTextW(s_live_page.query, L"Bu");
+    SendMessageW(s_live_page.search, BM_CLICK, 0, 0);
+    GetWindowTextW(s_live_page.effects, raw, ARRAYSIZE(raw));
+    assert(!wcscmp(raw, L"Searching Open-Meteo\u2026"));
+    assert(city_delay == 150 && !IsWindowEnabled(s_live_page.search));
+    assert(settings_ui_translate(&enter_city));
+    assert(city_starts == 1);
+    SendMessageW(s_live_page.master, BM_CLICK, 0, 0);
+    assert(city_cancels == 1 && city_delay == 2000);
+    SendMessageW(s_live_page.master, BM_CLICK, 0, 0);
+    assert(settings_ui_translate(&enter_city));
+    assert(city_starts == 2 && city_delay == 150);
+    show_page(PAGE_LOOK);
+    assert(city_delay == 150);
+    SendMessageW(s_window, WM_TIMER, LIVE_PAGE_TIMER, 0);
+    assert(city_delay == 0);
+    show_page(PAGE_LIVE);
+    assert(IsWindowEnabled(s_live_page.search) && city_delay == 2000);
+    assert(SendMessageW(s_live_page.results, LB_FINDSTRINGEXACT, -1, (LPARAM)live.city.name) == 0);
     SendMessageW(s_live_page.results, LB_SETCURSEL, 0, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_LIVE_RESULTS, LBN_SELCHANGE), (LPARAM)s_live_page.results);
     for (int i = 0; i < ARRAYSIZE(s_live_page.follow); i++)
@@ -1896,8 +2257,8 @@ int wmain(int argc, WCHAR **argv) {
     write_bytes(ini, "[scene]\nseason=0\nfire_power=1.037\ncustom_scene_value=42\n");
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     use_wide_layout(s_window);
-    assert(IsWindowVisible(s_nav[CATEGORY_MONITORS]) && s_monitors.active_count == 1);
-    assert(!IsWindowEnabled(s_nav[CATEGORY_MONITORS]));
+    assert(IsWindowVisible(s_navigation.rail[CATEGORY_MONITORS]) && s_monitors.active_count == 1);
+    assert(!IsWindowEnabled(s_navigation.rail[CATEGORY_MONITORS]));
     WCHAR tooltip_text[128];
     TOOLINFOW monitor_tool = { .cbSize = sizeof monitor_tool, .hwnd = s_window,
         .uId = ID_NAV_BASE + CATEGORY_MONITORS, .lpszText = tooltip_text };
@@ -1909,10 +2270,20 @@ int wmain(int argc, WCHAR **argv) {
     test_display_count = 3;
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     use_wide_layout(s_window);
-    assert(IsWindowVisible(s_nav[CATEGORY_MONITORS]) && IsWindowEnabled(s_nav[CATEGORY_MONITORS]));
+    assert(IsWindowVisible(s_navigation.rail[CATEGORY_MONITORS]) && IsWindowEnabled(s_navigation.rail[CATEGORY_MONITORS]));
     assert(s_monitors.count == 3);
-    SendMessageW(s_nav[CATEGORY_MONITORS], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_MONITORS);
+    SendMessageW(s_navigation.rail[CATEGORY_MONITORS], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_MONITORS);
+    // Losing the extra display in shared mode hides the page containing focus.
+    SetFocus(s_monitors.share_button);
+    assert(GetFocus() == s_monitors.share_button);
+    test_display_count = 1;
+    SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
+    assert(s_navigation.page == PAGE_SCREEN && GetFocus() == s_navigation.tabs[0]);
+    assert(!IsWindowEnabled(s_navigation.rail[CATEGORY_MONITORS]));
+    test_display_count = 3;
+    SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
+    SendMessageW(s_navigation.rail[CATEGORY_MONITORS], BM_CLICK, 0, 0);
     check_accessible_name(s_monitors.enable[1], L"Show wallpaper on Left display");
     check_accessible_name(s_monitors.current[1], L"Edit this display, Left display");
     check_accessible_name(s_monitors.symbol_size[1], L"Symbol size for Left display");
@@ -1953,9 +2324,16 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
     assert(s_monitors.count == 2 && s_monitors.selected == 1 && !s_monitors.rows[1].connected);
     assert(s_monitors.target_lost && draft(L"season") == SEASON_SUMMER);
+    // Reconnect at a different index. Clicking a radio would mask stale selection.
     test_display_count = 3;
+    swap_displays = TRUE;
     SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
-    SendMessageW(s_monitors.current[1], BM_CLICK, 0, 0);
+    assert(!s_monitors.target_lost && s_monitors.selected == 0 && checked(s_monitors.current[0]));
+    assert(!wcscmp(s_monitors.rows[0].display.identity, L"fixture:left"));
+    assert(draft(L"season") == SEASON_SUMMER && checked(s_monitors.enable[0]));
+    swap_displays = FALSE;
+    SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
+    assert(s_monitors.selected == 1 && checked(s_monitors.current[1]));
     assert(draft(L"season") == SEASON_SUMMER && checked(s_monitors.enable[1]));
     SendMessageW(s_save, BM_CLICK, 0, 0);
     MonitorProfiles monitors;
@@ -2002,7 +2380,7 @@ int wmain(int argc, WCHAR **argv) {
     monitor_profiles_free(&monitors);
     test_display_count = 1;
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
-    assert(!IsWindowEnabled(s_nav[CATEGORY_MONITORS]));
+    assert(!IsWindowEnabled(s_navigation.rail[CATEGORY_MONITORS]));
     show_page(PAGE_SCREEN);
     int power_fps = setting_index(L"fps");
     int previous_fps = GetPrivateProfileIntW(L"engine", L"fps", 15, ini);
@@ -2016,16 +2394,16 @@ int wmain(int argc, WCHAR **argv) {
     assert(WritePrivateProfileStringW(L"options", L"speed", L"125", hanoi_ini));
     assert(swprintf(fractals_ini, ARRAYSIZE(fractals_ini), L"%ls\\fractals.ini", discover_dir) > 0);
     assert(WritePrivateProfileStringW(L"options", L"speed", L"500", fractals_ini));
-    SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_DISCOVER && IsWindowVisible(s_discover.cards[0]));
-    assert(!IsWindowVisible(s_discover.wallpaper) && s_scroll_max > 0);
+    SendMessageW(s_navigation.rail[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_DISCOVER && IsWindowVisible(s_discover.cards[0]));
+    assert(!IsWindowVisible(s_discover.wallpaper) && s_view.scroll_max > 0);
     check_accessible_name(s_discover.cards[0], L"Campfire");
     // Scroll Hanoi into view before asking Windows to paint its thumbnail.
     SetFocus(s_discover.cards[1]);
     UpdateWindow(s_discover.cards[1]);
     check_accessible_name(s_discover.cards[1], L"Tower of Hanoi");
     BITMAP preview;
-    assert(GetObjectW(cached_discover_thumbnail(0), sizeof preview, &preview) == sizeof preview);
+    assert(GetObjectW(preview_cached(&s_preview, 0), sizeof preview, &preview) == sizeof preview);
     assert(preview.bmWidth == 2 * DISCOVER_THUMB_WIDTH && preview.bmHeight == 2 * DISCOVER_THUMB_HEIGHT);
     MSG discover_enter = { .hwnd = s_discover.cards[1], .message = WM_KEYDOWN, .wParam = VK_RETURN };
     assert(settings_ui_translate(&discover_enter));
@@ -2071,15 +2449,15 @@ int wmain(int argc, WCHAR **argv) {
 
     int previous_reloads = reloads;
     SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_DISCOVER && reloads == previous_reloads + 1);
+    assert(s_navigation.page == PAGE_DISCOVER && reloads == previous_reloads + 1);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(0));
     assert(GetPrivateProfileIntW(L"discover.hanoi", L"speed", 0, ini) == 500);
     assert(GetPrivateProfileIntW(L"discover.hanoi", L"rings", 0, ini) == 10);
     assert(GetPrivateProfileIntW(L"engine", L"fps", 15, ini) == previous_fps && IsWindowEnabled(s_save));
     assert(IsWindowVisible(s_discover.restore) && !FindWindowW(L"AsciiWall.Discover", NULL));
-    SendMessageW(s_nav[CATEGORY_GENERAL], BM_CLICK, 0, 0);
+    SendMessageW(s_navigation.rail[CATEGORY_GENERAL], BM_CLICK, 0, 0);
     show_page(PAGE_LOOK);
-    assert(s_current_page == PAGE_LOOK && reloads == previous_reloads + 1);
+    assert(s_navigation.page == PAGE_LOOK && reloads == previous_reloads + 1);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == IDR_DISCOVER_HANOI);
     assert(!IsWindowVisible(s_discover.restore) && !IsWindowVisible(s_discover.cards[1]));
     SendMessageW(s_save, BM_CLICK, 0, 0);
@@ -2089,7 +2467,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetPrivateProfileIntW(L"discover.hanoi", L"speed", 0, ini) == 500);
     assert(GetPrivateProfileIntW(L"discover.hanoi", L"rings", 0, ini) == 10);
     assert(GetPrivateProfileIntW(L"options", L"speed", 0, hanoi_ini) == 125);
-    SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
+    SendMessageW(s_navigation.rail[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
     SendMessageW(s_discover.cards[1], BM_CLICK, 0, 0);
     SendMessageW(rings, TBM_SETPOS, TRUE, 6);
     SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)rings);
@@ -2102,7 +2480,7 @@ int wmain(int argc, WCHAR **argv) {
     settings_ui_show(NULL, ini, reload, write_startup, FALSE, write_saver, FALSE, NULL, NULL);
     assert(library_open());
     show_page(PAGE_PRESETS);
-    assert(s_current_page == PAGE_PRESETS && draft(L"season") == SEASON_WINTER);
+    assert(s_navigation.page == PAGE_PRESETS && draft(L"season") == SEASON_WINTER);
     SendMessageW(s_preset_buttons[PRESET_SPRING_SHOWER], BM_CLICK, 0, 0);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == IDR_DISCOVER_HANOI);
     SendMessageW(s_save, BM_CLICK, 0, 0);
@@ -2122,18 +2500,24 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_set_scene, BM_CLICK, 0, 0);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 1, ini) == 0);
 
-    SetWindowTextW(s_search_edit, L"discover fern");
-    assert(s_current_category == CATEGORY_SEARCH && s_search_match_count == 1);
-    SetWindowTextW(s_search_edit, L"discover hexaflake");
-    assert(s_current_category == CATEGORY_SEARCH && s_search_match_count == 1);
-    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_DISCOVER && s_discover.detail && s_discover.entry == 1);
+    SetWindowTextW(s_search.edit, L"discover fern");
+    assert(s_navigation.category == CATEGORY_SEARCH && s_search.match_count == 1);
+    SetWindowTextW(s_search.edit, L"discover hexaflake");
+    assert(s_navigation.category == CATEGORY_SEARCH && s_search.match_count == 1);
+    SendMessageW(s_search.buttons[0], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_DISCOVER && s_discover.detail && s_discover.entry == 1);
     HWND fractal = s_discover.choices[0];
     HWND fractal_speed = s_discover.sliders[1];
     assert(IsWindowVisible(fractal) && !IsWindowVisible(s_discover.sliders[0]));
     check_accessible_name(fractal, L"Fractal");
     assert(SendMessageW(fractal, CB_GETCOUNT, 0, 0) == 11);
     assert(SendMessageW(fractal, CB_GETCURSEL, 0, 0) == 0);
+    // Hanoi's hidden Rings slider shares the active Fractal combo's command ID.
+    rings = s_discover.sliders[0];
+    SendMessageW(rings, TBM_SETPOS, TRUE, 4);
+    assert(SendMessageW(rings, TBM_GETPOS, 0, 0) == 4);
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)rings);
+    assert(s_discover.drafts.entries[1].edited.values[0] == 0);
     assert(SendMessageW(fractal_speed, TBM_GETPOS, 0, 0) == 99);
     assert(SendMessageW(fractal_speed, TBM_GETRANGEMAX, 0, 0) == 199);
     WCHAR fractal_name[32];
@@ -2149,7 +2533,7 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(fractal, CB_SETCURSEL, 2, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
     assert(GetPrivateProfileIntW(L"discover.fractals", L"fractal", 0, ini) == 0);
-    assert(s_discover.variant && GetObjectW(s_discover.variant, sizeof preview, &preview) == sizeof preview);
+    assert(s_preview.variant && GetObjectW(s_preview.variant, sizeof preview, &preview) == sizeof preview);
     for (int pattern = 1; pattern <= 10; pattern++) {
         DiscoverPreferences preferences = { .entry = 1, .values = {pattern, 100} };
         HBITMAP poster = discover_variant_thumbnail(&preferences);
@@ -2175,23 +2559,32 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetPrivateProfileIntW(L"discover.fractals", L"fractal", 0, ini) == 2);
     assert(GetPrivateProfileIntW(L"discover.fractals", L"speed", 0, ini) == 125);
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
-    assert(s_current_category == CATEGORY_SEARCH);
-    SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
+    assert(s_navigation.category == CATEGORY_SEARCH);
+    SendMessageW(s_navigation.rail[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
     check_accessible_name(s_discover.cards[2], L"Fractal Drawing");
     SendMessageW(s_discover.cards[2], BM_CLICK, 0, 0);
-    assert(s_discover.variant && SendMessageW(fractal, CB_GETCURSEL, 0, 0) == 2);
+    assert(s_preview.variant && SendMessageW(fractal, CB_GETCURSEL, 0, 0) == 2);
     assert(SendMessageW(fractal_speed, TBM_GETPOS, 0, 0) == 124);
     SendMessageW(fractal, CB_SETCURSEL, 10, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
-    assert(s_discover.drafts.entries[1].edited.values[0] == 10 && s_discover.variant);
+    assert(s_discover.drafts.entries[1].edited.values[0] == 10 && s_preview.variant);
     SendMessageW(fractal, CB_SETCURSEL, 0, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
-    assert(s_discover.drafts.entries[1].edited.values[0] == 0 && !s_discover.variant);
-    SetWindowTextW(s_search_edit, L"fire width");
-    assert(s_search_match_count == 1);
+    assert(s_discover.drafts.entries[1].edited.values[0] == 0 && !s_preview.variant);
+    SetWindowTextW(s_search.edit, L"fire width");
+    assert(s_search.match_count == 1);
+    // Delayed notifications after navigation must not reach the last detail draft.
+    assert(!IsWindowVisible(fractal) && !IsWindowVisible(fractal_speed));
+    assert(SendMessageW(fractal, CB_SETCURSEL, 3, 0) == 3);
+    SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION, CBN_SELCHANGE), (LPARAM)fractal);
+    assert(s_discover.drafts.entries[1].edited.values[0] == 0 && !s_preview.variant);
+    SendMessageW(fractal_speed, TBM_SETPOS, TRUE, 40);
+    assert(SendMessageW(fractal_speed, TBM_GETPOS, 0, 0) == 40);
+    SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)fractal_speed);
+    assert(s_discover.drafts.entries[1].edited.values[1] == 125);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(1));
-    SendMessageW(s_search_result_buttons[0], BM_CLICK, 0, 0);
-    assert(s_current_page == PAGE_FIRE && GetFocus() == s_controls[setting_index(L"fire_width")].value_hwnd);
+    SendMessageW(s_search.buttons[0], BM_CLICK, 0, 0);
+    assert(s_navigation.page == PAGE_FIRE && GetFocus() == s_controls[setting_index(L"fire_width")].value_hwnd);
     SetWindowTextW(GetFocus(), L"1.5");
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(1));
     SendMessageW(s_save, BM_CLICK, 0, 0);
@@ -2202,7 +2595,7 @@ int wmain(int argc, WCHAR **argv) {
     discover_read_preferences(&fractal_preferences, 1, ini);
     assert(fractal_preferences.values[0] == 0 && fractal_preferences.values[1] == 125);
 
-    SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
+    SendMessageW(s_navigation.rail[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
     check_accessible_name(s_discover.cards[3], L"ASCII Aquarium");
     SendMessageW(s_discover.cards[3], BM_CLICK, 0, 0);
     assert(s_discover.detail && s_discover.entry == 2);
@@ -2212,7 +2605,7 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(population, TBM_SETPOS, TRUE, 7);
     SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)population);
     assert(GetPrivateProfileIntW(L"discover.aquarium", L"fish", 0, ini) == 0);
-    assert(GetObjectW(cached_discover_thumbnail(2), sizeof preview, &preview) == sizeof preview);
+    assert(GetObjectW(preview_cached(&s_preview, 2), sizeof preview, &preview) == sizeof preview);
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     check_accessible_name(s_discover.cards[4], L"Ant Trails");
     check_accessible_name(s_discover.cards[5], L"Neon Grid");
@@ -2234,7 +2627,7 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     SendMessageW(s_discover.cards[5], BM_CLICK, 0, 0);
     assert(s_discover.detail && s_discover.entry == 4 && !IsWindowVisible(population));
-    assert(GetObjectW(cached_discover_thumbnail(4), sizeof preview, &preview) == sizeof preview);
+    assert(GetObjectW(preview_cached(&s_preview, 4), sizeof preview, &preview) == sizeof preview);
     SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == discover_wallpaper_id(4));
     SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
@@ -2251,10 +2644,10 @@ int wmain(int argc, WCHAR **argv) {
     HDC title_dc = CreateCompatibleDC(NULL);
     assert(title_dc);
     SendMessageW(s_window, WM_CTLCOLORSTATIC, (WPARAM)title_dc, (LPARAM)s_discover.title);
-    assert(s_high_contrast || GetTextColor(title_dc) == s_alchemy_title_color);
+    assert(s_view.high_contrast || GetTextColor(title_dc) == s_alchemy_title_color);
     DeleteDC(title_dc);
     assert(IsWindowEnabled(s_discover.wallpaper));
-    HBITMAP alchemy_poster = cached_discover_thumbnail(5);
+    HBITMAP alchemy_poster = preview_cached(&s_preview, 5);
     assert(GetObjectW(alchemy_poster, sizeof preview, &preview) == sizeof preview);
     SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
     assert(s_alchemy.start && !IsWindowEnabled(s_discover.wallpaper));
@@ -2283,7 +2676,7 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     test_alchemy_available = FALSE;
     SendMessageW(s_discover.cards[6], BM_CLICK, 0, 0);
-    assert(!IsWindowEnabled(s_discover.wallpaper) && cached_discover_thumbnail(5) == alchemy_poster);
+    assert(!IsWindowEnabled(s_discover.wallpaper) && preview_cached(&s_preview, 5) == alchemy_poster);
     test_alchemy_available = TRUE;
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     check_accessible_name(s_discover.cards[7], L"Procedural World");
@@ -2292,7 +2685,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(IsWindowVisible(s_discover.cards[9]));
     SetFocus(s_discover.cards[9]);
     UpdateWindow(GetFocus());
-    assert(GetObjectW(cached_discover_thumbnail(8), sizeof preview, &preview) == sizeof preview);
+    assert(GetObjectW(preview_cached(&s_preview, 8), sizeof preview, &preview) == sizeof preview);
     assert(preview.bmWidth == 2 * DISCOVER_THUMB_WIDTH && preview.bmHeight == 2 * DISCOVER_THUMB_HEIGHT);
     SendMessageW(s_discover.cards[9], BM_CLICK, 0, 0);
     assert(s_discover.detail && s_discover.entry == 8);
@@ -2321,12 +2714,12 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", -1, ini) == 0);
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     size_t bouquet = discover_wallpaper_entry(IDR_DISCOVER_BOUQUET);
-    assert(s_scroll_max > 0);
+    assert(s_view.scroll_max > 0);
     assert(IsWindowVisible(s_discover.cards[1]) && IsWindowVisible(s_discover.cards[2]));
     check_accessible_name(s_discover.cards[10], L"Wildflower Bouquet");
     SetFocus(s_discover.cards[10]);
     UpdateWindow(GetFocus());
-    assert(GetObjectW(cached_discover_thumbnail(bouquet), sizeof preview, &preview) == sizeof preview);
+    assert(GetObjectW(preview_cached(&s_preview, bouquet), sizeof preview, &preview) == sizeof preview);
     assert(preview.bmWidth == DISCOVER_THUMB_WIDTH && preview.bmHeight == DISCOVER_THUMB_HEIGHT);
     SendMessageW(s_discover.cards[10], BM_CLICK, 0, 0);
     check_accessible_name(s_discover.new_bouquet, L"New bouquet");
@@ -2348,13 +2741,13 @@ int wmain(int argc, WCHAR **argv) {
     int bouquet_reloads = reloads;
     WIN32_FILE_ATTRIBUTE_DATA before_bouquet_edits, after_bouquet_edits;
     assert(GetFileAttributesExW(ini, GetFileExInfoStandard, &before_bouquet_edits));
-    unsigned first_bouquet = preview_hash(s_discover.variant);
+    unsigned first_bouquet = preview_hash(s_preview.variant);
     DWORD gdi_before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     DiscoverPreferenceDraft *bouquet_draft = &s_discover.drafts.entries[bouquet];
     int saved_seed = bouquet_draft->saved.values[DISCOVER_BOUQUET_SEED];
     MSG regenerate = { .hwnd = s_discover.new_bouquet, .message = WM_KEYDOWN, .wParam = VK_RETURN };
     assert(saved_seed == 2026 && settings_ui_translate(&regenerate));
-    assert(preview_hash(s_discover.variant) != first_bouquet);
+    assert(preview_hash(s_preview.variant) != first_bouquet);
     assert(!IsWindowVisible(s_save) && IsWindowEnabled(s_discover.wallpaper));
     for (int i = 0; i < 12; i++) {
         int previous = bouquet_draft->edited.values[DISCOVER_BOUQUET_SEED];
@@ -2374,10 +2767,10 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_window, WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK, 0), (LPARAM)s_discover.sliders[1]);
     SendMessageW(tulips, BM_CLICK, 0, 0);
     SendMessageW(roses, BM_CLICK, 0, 0);
-    unsigned vase_bouquet = preview_hash(s_discover.variant);
+    unsigned vase_bouquet = preview_hash(s_preview.variant);
     SendMessageW(base, CB_SETCURSEL, 1, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_DISCOVER_OPTION + DISCOVER_BOUQUET_BASE, CBN_SELCHANGE), (LPARAM)base);
-    unsigned edited_bouquet = preview_hash(s_discover.variant);
+    unsigned edited_bouquet = preview_hash(s_preview.variant);
     assert(vase_bouquet != edited_bouquet && IsWindowEnabled(s_save));
     assert(GetFileAttributesExW(ini, GetFileExInfoStandard, &after_bouquet_edits));
     assert(!CompareFileTime(&before_bouquet_edits.ftLastWriteTime, &after_bouquet_edits.ftLastWriteTime));
@@ -2394,17 +2787,17 @@ int wmain(int argc, WCHAR **argv) {
     assert(GetPrivateProfileIntW(L"discover.bouquet", L"tulips", 0, ini) == 1);
     assert(GetPrivateProfileIntW(L"discover.bouquet", L"roses", 0, ini) == 1);
     assert(GetPrivateProfileIntW(L"discover.bouquet", L"base", 0, ini) == 1);
-    assert(preview_hash(s_discover.variant) == edited_bouquet);
+    assert(preview_hash(s_preview.variant) == edited_bouquet);
     WCHAR applied_status[32];
     GetWindowTextW(s_status, applied_status, ARRAYSIZE(applied_status));
     assert(!wcscmp(applied_status, L"Changes saved") && !IsWindowEnabled(s_discover.wallpaper));
     SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", -1, ini) == 0);
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
-    assert(!s_discover.variant);
+    assert(!s_preview.variant);
     SendMessageW(s_discover.cards[7], BM_CLICK, 0, 0);
     assert(s_discover.detail && s_discover.entry == 6);
-    HBITMAP old_world = cached_discover_thumbnail(6);
+    HBITMAP old_world = preview_cached(&s_preview, 6);
     HBITMAP expected_world = LoadBitmapW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDB_DISCOVER_WORLD));
     assert(expected_world && preview_hash(old_world) == preview_hash(expected_world));
     DeleteObject(expected_world);
@@ -2433,7 +2826,7 @@ int wmain(int argc, WCHAR **argv) {
     DiscoverPreferences world_preferences = { .entry = s_discover.entry };
     assert(discover_read_value(&world_preferences, L"world_generation", &generation) &&
            generation == before_generation && s_discover.new_world_pending);
-    assert(cached_discover_thumbnail(6) == old_world);
+    assert(preview_cached(&s_preview, 6) == old_world);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", 0, ini) == 0);
     s_discover_actions.world_creating = fixture_world_creating;
     assert(!IsWindowVisible(s_discover.world_status));
@@ -2452,7 +2845,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(discover_world_generation() == before_generation && IsWindowEnabled(s_discover.wallpaper));
     SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
     assert(discover_world_generation() > before_generation);
-    assert(IsWindowVisible(s_discover.world_status) && cached_discover_thumbnail(6) == old_world);
+    assert(IsWindowVisible(s_discover.world_status) && preview_cached(&s_preview, 6) == old_world);
     test_world_creating = FALSE;
     SendMessageW(s_discover.restore, BM_CLICK, 0, 0);
     assert(GetPrivateProfileIntW(L"monitors", L"wallpaper_scene", -1, ini) == 0);
@@ -2498,7 +2891,7 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_discover.weather_layer, CB_GETLBTEXT, WEATHER_TEMPERATURE_WIND, (LPARAM)mixed_label);
     assert(!wcscmp(mixed_label, L"Temperature + wind"));
     assert(IsWindowVisible(s_discover.weather_set) && IsWindowEnabled(s_discover.weather_set));
-    assert(!IsWindowVisible(s_discover.image) && cached_discover_thumbnail(7));
+    assert(!IsWindowVisible(s_discover.image) && preview_cached(&s_preview, 7));
     int weather_reload_count = reloads;
     check_weather_center_zoom(s_discover.weather_map);
     SendMessageW(s_discover.weather_buttons[WEATHER_MAP_RESET], BM_CLICK, 0, 0);
@@ -2529,9 +2922,9 @@ int wmain(int argc, WCHAR **argv) {
     assert(!wcscmp(reading, original_reading));
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     assert(!IsWindowVisible(s_discover.weather_map) && reloads == weather_reload_count);
-    SetWindowTextW(s_search_edit, L"global NOAA temperature");
-    assert(s_search_match_count > 0);
-    open_search_target(s_search_matches[0]);
+    SetWindowTextW(s_search.edit, L"global NOAA temperature");
+    assert(s_search.match_count > 0);
+    open_search_row(0);
     assert(IsWindowVisible(s_discover.weather_map) && s_discover.entry == 7);
     SendMessageW(s_discover.weather_buttons[WEATHER_MAP_ZOOM_IN], BM_CLICK, 0, 0);
     SendMessageW(s_discover.weather_map, WM_KEYDOWN, VK_RIGHT, 0);
@@ -2555,30 +2948,30 @@ int wmain(int argc, WCHAR **argv) {
     WCHAR map_cache[MAX_PATH];
     assert(swprintf(map_cache, ARRAYSIZE(map_cache), L"%ls\\world-temperature.cache", directory) > 0);
 
-    assert(s_current_category == CATEGORY_SEARCH);
-    SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
+    assert(s_navigation.category == CATEGORY_SEARCH);
+    SendMessageW(s_navigation.rail[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
     size_t visited_posters = test_poster_loads, alchemy_checks = test_alchemy_checks;
     int wall_reloads = reloads;
     for (int i = 0; i < 10; i++) {
-        scroll_to(s_scroll_max);
-        scroll_to(0);
-        assert(cached_discover_thumbnail(6) == old_world);
+        settings_scroll_to(&s_view, s_view.scroll_max);
+        settings_scroll_to(&s_view, 0);
+        assert(preview_cached(&s_preview, 6) == old_world);
     }
     assert(test_poster_loads == visited_posters && test_alchemy_checks == alchemy_checks && reloads == wall_reloads);
     assert(s_discover.tooltip_target == s_discover.cards[6]);
 
     test_display_count = 3;
     SendMessageW(s_window, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
-    assert(IsWindowEnabled(s_nav[CATEGORY_MONITORS]));
+    assert(IsWindowEnabled(s_navigation.rail[CATEGORY_MONITORS]));
     show_page(PAGE_MONITORS);
     assert(!s_discover.tooltip_target);
     SendMessageW(s_monitors.share_button, BM_CLICK, 0, 0);
     SendMessageW(s_save, BM_CLICK, 0, 0);
     SendMessageW(s_monitors.current[2], BM_CLICK, 0, 0);
-    SendMessageW(s_nav[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
+    SendMessageW(s_navigation.rail[CATEGORY_DISCOVER], BM_CLICK, 0, 0);
     SendMessageW(s_discover.cards[1], BM_CLICK, 0, 0);
     SendMessageW(s_discover.wallpaper, BM_CLICK, 0, 0);
-    SendMessageW(s_nav[CATEGORY_MONITORS], BM_CLICK, 0, 0);
+    SendMessageW(s_navigation.rail[CATEGORY_MONITORS], BM_CLICK, 0, 0);
     SendMessageW(s_monitors.current[1], BM_CLICK, 0, 0);
     show_page(PAGE_DISCOVER);
     open_discover_entry(7);
@@ -2623,10 +3016,10 @@ int wmain(int argc, WCHAR **argv) {
     assert(picked.zoom == updated_weather.zoom && picked.longitude == updated_weather.longitude &&
            picked.latitude == updated_weather.latitude && picked.layer == updated_weather.layer);
     show_page(PAGE_INTERACTION);
-    assert(s_current_page == PAGE_INTERACTION && !IsWindowVisible(s_discover.weather_map));
+    assert(s_navigation.page == PAGE_INTERACTION && !IsWindowVisible(s_discover.weather_map));
     SendMessageW(s_ground_trace_permanent, BM_CLICK, 0, 0);
     assert(GetPrivateProfileIntW(left_section, L"wallpaper_scene", 0, ini) == ID_DISCOVER_WORLD_WEATHER);
-    SendMessageW(s_nav[CATEGORY_MONITORS], BM_CLICK, 0, 0);
+    SendMessageW(s_navigation.rail[CATEGORY_MONITORS], BM_CLICK, 0, 0);
     SendMessageW(s_monitors.current[2], BM_CLICK, 0, 0);
     SendMessageW(s_save, BM_CLICK, 0, 0);
     assert(monitor_profiles_read(ini, &monitors) && !monitors.shared);
@@ -2684,7 +3077,7 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_discover.back, BM_CLICK, 0, 0);
     assert(!s_discover.detail && IsWindowVisible(s_discover.cards[9]));
     SendMessageW(s_discover.cards[10], BM_CLICK, 0, 0);
-    assert(preview_hash(s_discover.variant) == edited_bouquet);
+    assert(preview_hash(s_preview.variant) == edited_bouquet);
     unsigned stored_rings = GetPrivateProfileIntW(L"discover.hanoi", L"rings", 0, ini);
     open_discover_entry(0);
     int pending_rings = stored_rings == 3 ? 4 : 3;

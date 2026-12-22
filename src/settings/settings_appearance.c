@@ -1,6 +1,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include "settings_appearance.h"
 
+void settings_set_text(HWND control, const WCHAR *text) {
+    WCHAR previous[256];
+    GetWindowTextW(control, previous, ARRAYSIZE(previous));
+    if (wcscmp(previous, text)) SetWindowTextW(control, text);
+}
+
 static int px(UINT dpi, int value) { return MulDiv(value, dpi, 96); }
 
 static void fill_color(HDC dc, const RECT *bounds, COLORREF color) {
@@ -28,28 +34,6 @@ BOOL settings_dark_mode(void) {
     DWORD light = 1, bytes = sizeof light;
     return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                         L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &bytes) == ERROR_SUCCESS && !light;
-}
-
-SettingsLayout settings_layout(int width, int height, int scroll_width, BOOL screen, BOOL single, BOOL store) {
-    SettingsLayout l = { .width = width, .height = height };
-    l.compact = width < 848 || height < 400;
-    l.rail = l.compact ? 0 : 200;
-    l.top = l.compact ? 48 : 0;
-    l.footer = height - (l.compact ? 52 : 60);
-    l.pad = l.compact ? 16 : 24;
-    l.tab_line = l.pad + 90;
-    l.desktop = l.tab_line + 48;
-    l.desktop_rows = 3 + store;
-    l.playback = l.desktop + l.desktop_rows * SETTINGS_ROW + 56;
-    l.playback_rows = 2 + single;
-    l.stacked = width < 480;
-    l.content_height = screen ? l.playback + l.playback_rows * SETTINGS_ROW + (l.stacked ? 80 : 0) + 44 : 376;
-    int space = width - l.rail;
-    if (l.content_height > l.footer - l.top) space -= scroll_width;
-    int content = min(960, space - 2 * l.pad);
-    l.left = (space - content) / 2;
-    l.right = l.left + content;
-    return l;
 }
 
 static RECT scaled(UINT dpi, int x, int y, int w, int h) {
@@ -153,7 +137,7 @@ BOOL settings_draw_button(SettingsAppearance theme, const DRAWITEMSTRUCT *item,
                 RGB(50, 80, 66), RGB(37, 76, 53), RGB(100, 54, 35) };
             static const COLORREF ink[] = { RGB(255, 185, 108), RGB(191, 215, 251), RGB(231, 242, 255),
                 RGB(221, 240, 171), RGB(252, 218, 121), RGB(245, 175, 101) };
-            static const WCHAR *glyphs[] = { L".:*", L")", L"* ·", L"* /", L"o", L"~" };
+            static const WCHAR *glyphs[] = { L".:*", L")", L"* \u00B7", L"* /", L"o", L"~" };
             RECT swatch = { px(theme.dpi, 8), px(theme.dpi, 6), px(theme.dpi, 42), px(theme.dpi, 36) };
             fill_color(dc, &swatch, swatches[choice]);
             draw_label(dc, theme.fonts[FONT_HEADER], swatch, glyphs[choice], ink[choice],
@@ -217,7 +201,8 @@ void settings_draw_chrome(SettingsAppearance theme, HDC dc, const SettingsLayout
     fill_color(dc, &rail, p->line);
     fill_color(dc, &foot, p->line);
     if (version) {
-        RECT label = l->compact ? scaled(dpi, 100, 8, 84, 32) : scaled(dpi, 24, l->height-46, 148, 32);
+        RECT label = l->compact ? scaled(dpi, 100, 8, SETTINGS_COMPACT_VERSION_WIDTH, 32)
+                                : scaled(dpi, 24, l->height-46, 148, 32);
         draw_label(dc, theme.fonts[FONT_SMALL], label, version, p->muted, DT_VCENTER | DT_SINGLELINE);
     }
     RestoreDC(dc, saved);
