@@ -214,7 +214,7 @@ int wmain(void) {
     wcscpy(g.scene, L"dist\\scenes\\campfire.lua");
     require(GetFullPathNameW(L"dist\\settings.ini", MAX_PATH, g.ini, NULL) < MAX_PATH && *g.ini &&
             GetFileAttributesW(g.ini) != INVALID_FILE_ATTRIBUTES, "missing dist/settings.ini");
-    g.frame_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+    g.frame_timer = create_frame_timer();
     HWND parent = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, NULL, NULL, NULL, NULL);
     HDC screen = GetDC(NULL);
     require(samples && parent && screen && g.frame_timer, "fixture initialization failed");

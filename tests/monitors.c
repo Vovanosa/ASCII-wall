@@ -329,6 +329,32 @@ static void check_bouquet_pixels(void) {
     }
 }
 
+static void check_settings_move(WallpaperView *primary) {
+    // Simulate the native move loop, which only dispatches messages, never the frame handle.
+    WNDPROC old_proc = (WNDPROC)SetWindowLongPtrW(g.ctl, GWLP_WNDPROC, (LONG_PTR)ctl_proc);
+    assert(old_proc && settings_ui_init(GetModuleHandleW(NULL)));
+    HWND settings = settings_ui_show(g.ctl, g.ini, NULL, NULL, FALSE, NULL, FALSE, NULL, NULL);
+    assert(settings);
+    SendMessageW(settings, WM_ENTERSIZEMOVE, 0, 0);
+    LARGE_INTEGER before_move = primary->previous_frame;
+    ULONGLONG deadline = GetTickCount64() + 1000;
+    while (primary->previous_frame.QuadPart == before_move.QuadPart && GetTickCount64() < deadline) {
+        MSG timer;
+        if (PeekMessageW(&timer, g.ctl, WM_TIMER, WM_TIMER, PM_REMOVE)) {
+            if (timer.wParam == TM_MOVING) DispatchMessageW(&timer);
+        } else Sleep(5);
+    }
+    assert(primary->previous_frame.QuadPart > before_move.QuadPart);
+    SendMessageW(settings, WM_EXITSIZEMOVE, 0, 0);
+    assert(!g.settings_moving && WaitForSingleObject(g.frame_timer, 1000) == WAIT_OBJECT_0);
+    // A single wakeup on release can hide a stalled one-shot timer.
+    tick();
+    assert(WaitForSingleObject(g.frame_timer, 1000) == WAIT_OBJECT_0);
+    settings_ui_close();
+    SetWindowLongPtrW(g.ctl, GWLP_WNDPROC, (LONG_PTR)old_proc);
+    set_running(TRUE);
+}
+
 int wmain(int argc, WCHAR **argv) {
     int alchemy_worker = legacy_visualizer_worker(argc, argv);
     if (alchemy_worker >= 0) return alchemy_worker;
@@ -391,8 +417,13 @@ int wmain(int argc, WCHAR **argv) {
     g.ctl = make_window(L"AsciiWallFixture", NULL, (RECT){5, 5, 6, 6});
     ShowWindow(g.ctl, SW_HIDE);
     g.enabled = TRUE;
+    assert(read_ini(FALSE).fps == 30);
+    g.refresh_hz = 144;
+    g.fps = 240;
+    assert(target_fps() == 144);
+    g.refresh_hz = 60;
     g.fps = g.fps_battery = 15;
-    g.frame_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+    g.frame_timer = create_frame_timer();
     assert(g.frame_timer && QueryPerformanceFrequency(&g.qpf));
     QueryPerformanceCounter(&g.t0);
 
@@ -409,6 +440,8 @@ int wmain(int argc, WCHAR **argv) {
     update_coverage();
     assert(primary->running && primary->renderer.full_redraw);
     assert(IsWindow(icons) && GetWindow(primary->window, GW_HWNDPREV) == icons);
+
+    check_settings_move(primary);
 
     lua_State *primary_lua = primary->runtime.lua;
     MonitorProfile profile = { .number = 1, .enabled = 1, .identity = L"fixture:portrait" };

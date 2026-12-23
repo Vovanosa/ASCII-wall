@@ -51,7 +51,8 @@ static void show_option_value(const SettingsLibrary *library, size_t index, cons
     if (option->checkbox) {
         SendMessageW(library->checkboxes[index], BM_SETCHECK, value ? BST_CHECKED : BST_UNCHECKED, 0);
     } else if (option->slider) {
-        SendMessageW(library->sliders[index], TBM_SETPOS, TRUE, position);
+        if (SendMessageW(library->sliders[index], TBM_GETPOS, 0, 0) != position)
+            SendMessageW(library->sliders[index], TBM_SETPOS, TRUE, position);
         show_slider_value(library, index, option, value);
     } else {
         SendMessageW(library->choices[index], CB_SETCURSEL, position, 0);

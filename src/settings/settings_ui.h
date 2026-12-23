@@ -3,6 +3,9 @@
 
 #include <windows.h>
 
+// Sent to the wallpaper host while Windows owns the move/resize message loop.
+#define WM_SETTINGS_MOVING (WM_APP + 10)
+
 typedef void (*SettingsReloadFn)(void);
 typedef BOOL (*SettingsStartupFn)(BOOL enabled);
 typedef BOOL (*SettingsScreensaverFn)(BOOL enabled);

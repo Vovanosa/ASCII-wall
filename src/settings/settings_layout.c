@@ -31,7 +31,7 @@ static void place(const SettingsLayoutInput *ui, HWND child, int x, int y, int w
     if (!child) return;
     int left = px(ui->dpi, x), top = px(ui->dpi, y);
     SetWindowPos(child, NULL, left, top, max(1, px(ui->dpi, x+width)-left), max(1, px(ui->dpi, y+height)-top),
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
 }
 
 static int measured_width(const SettingsLayoutInput *ui, HWND control, int minimum) {
@@ -173,20 +173,37 @@ static void set_preview_parent(const SettingsLayoutInput *ui, HWND parent) {
     }
 }
 
+static int wrapped_height(const SettingsLayoutInput *ui, HWND control, int width) {
+    WCHAR text[512];
+    int length = GetWindowTextW(control, text, ARRAYSIZE(text));
+    if (!length) return 0;
+    RECT bounds = {0, 0, px(ui->dpi, width)-1, 0};
+    HDC dc = GetDC(control);
+    HFONT previous = SelectObject(dc, ui->font);
+    int height = DrawTextW(dc, text, length, &bounds, DT_CALCRECT | DT_WORDBREAK);
+    SelectObject(dc, previous);
+    ReleaseDC(control, dc);
+    return (height*96 + ui->dpi-1) / ui->dpi;
+}
+
 static int position_preview(SettingsViewport *state, const SettingsLayoutInput *ui, int left, int y, int width, BOOL side) {
-    int w = side ? (width-24)/2 : min(width, 408);
+    BOOL stacked = !side && ui->catalog_detail;
+    int w = side ? (width-24)/2 : stacked ? width : min(width, 408);
     int h = w*9/16;
     int x = left + (side ? 0 : (width-w)/2);
     BOOL bouquet = ui->bouquet_detail_open;
     BOOL caption_row = bouquet || (GetWindowLongW(ui->discover->caption, GWL_STYLE) & WS_VISIBLE);
     int caption = y+h+8, hint = caption+(caption_row ? 48 : 0);
-    int bottom = hint+112;
+    int hint_height = stacked ? wrapped_height(ui, ui->hint, w) : 64;
+    // Keep a stable action row so the first edit never moves a slider under the pointer.
+    int save_y = hint + (hint_height ? hint_height+4 : 0);
+    int bottom = save_y + (stacked ? 34 : 44);
     set_preview_parent(ui, side && bottom <= state->layout.footer-state->layout.top ? ui->viewport : ui->content);
     place(ui, ui->discover->image, x,y,w,h);
     place(ui, ui->discover->caption, x,caption,bouquet ? w-138 : w,34);
     if (bouquet) place(ui, ui->discover->new_bouquet, x+w-132,caption,132,34);
-    place(ui, ui->save_tuning, x,hint+68,196,34);
-    place(ui, ui->hint, x,hint,w,64);
+    place(ui, ui->save_tuning, x,save_y,196,34);
+    place(ui, ui->hint, x,hint_height ? hint : hint-1,w,hint_height);
     return bottom;
 }
 
@@ -194,15 +211,16 @@ int settings_library_columns(int width) {
     return min(3,max(1,(width+16)/240));
 }
 
-static int arrange_catalog(const SettingsLayoutInput *ui, int x, int y, int width) {
+static int arrange_catalog(const SettingsLayoutInput *ui, int x, int y, int width, BOOL side) {
     if (ui->bouquet_detail_open) return arrange_bouquet(ui, x,y,width);
     unsigned id = discover_wallpaper_id(ui->discover->entry);
     if (id == ID_DISCOVER_LEGACY_ALCHEMY) {
         place(ui, ui->discover->title,x,y,width,32);
         y += 40;
     }
-    place(ui, ui->discover->description,x,y,width,84);
-    y += 96;
+    int height = side ? 84 : wrapped_height(ui, ui->discover->description, width);
+    place(ui, ui->discover->description,x,y,width,height);
+    y += height+12;
     if (id == IDR_DISCOVER_WORLD) {
         place(ui, ui->discover->new_world,x,y,156,34);
         place(ui, ui->discover->world_status,x,y+44,width,34);
@@ -358,7 +376,7 @@ static void arrange_library(SettingsViewport *state, const SettingsLayoutInput *
             state->body_left = x+shift-12;
         y = side ? controls : preview_bottom+16;
         y = ui->campfire_detail ? arrange_campfire(ui, ui->current_page,x+shift,y,width-shift)
-                              : arrange_catalog(ui, x+shift,y,width-shift);
+                              : arrange_catalog(ui, x+shift,y,width-shift,side);
         if (!state->body_left) y = max(y,preview_bottom);
     }
     l->content_height = y+l->pad;
@@ -400,9 +418,17 @@ static void arrange_content(SettingsViewport *state, const SettingsLayoutInput *
     }
 }
 
+// The native popup is a separate window and doesn't follow its combo box.
+void settings_close_dropdown(SettingsViewport *state) {
+    HWND dropdown = state->dropdown;
+    state->dropdown = NULL;
+    if (dropdown) SendMessageW(dropdown, CB_SHOWDROPDOWN, FALSE, 0);
+}
+
 void settings_scroll_to(SettingsViewport *state, int y) {
     int position = max(0, min(y, state->scroll_max));
     if (position == state->scroll) return;
+    settings_close_dropdown(state);
     state->scroll = position;
     SetScrollPos(state->scrollbar, SB_CTL, state->scroll, state->high_contrast);
     InvalidateRect(state->scrollbar, NULL, FALSE);
@@ -532,8 +558,8 @@ void settings_arrange(SettingsViewport *state, const SettingsLayoutInput *ui, in
     int top = px(state->dpi, state->body_top), inset = px(state->dpi, state->body_left);
     state->page_size = max(1, view.bottom-top);
     int edge = view.right-(state->scroll_max ? bar : 0);
-    SetWindowPos(ui->body, HWND_BOTTOM, inset, top, edge-inset, state->page_size, SWP_NOACTIVATE);
-    SetWindowPos(ui->content, NULL, -inset, -top-state->scroll, edge, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(ui->body, HWND_BOTTOM, inset, top, edge-inset, state->page_size, SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    SetWindowPos(ui->content, NULL, -inset, -top-state->scroll, edge, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
     SetWindowPos(ui->scrollbar, NULL, edge, top, bar, state->page_size, SWP_NOZORDER | SWP_NOACTIVATE |
                  (state->scroll_max ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     SCROLLINFO info = { .cbSize = sizeof info, .fMask = SIF_RANGE | SIF_PAGE | SIF_POS,

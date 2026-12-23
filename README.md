@@ -45,7 +45,7 @@ Open **AsciiWall Settings** from the tray icon or the installed Start menu short
 
 Resize or maximize Settings to fit your desktop. In a compact window, open **Menu** to reach the sidebar pages. Scroll or press **Tab** to reach controls below the fold. The wallpaper action and **Cancel** stay within reach as you scroll.
 
-Under **Settings → Screen**, adjust wallpaper and mouse interaction settings, Windows startup, and frame rates for plugged-in and battery operation. **Restore FPS defaults** changes only those two rates. With one display, Screen also includes symbol size. Settings follows Windows light, dark and high-contrast preferences.
+Under **Settings → Screen**, adjust wallpaper and mouse interaction settings, Windows startup, and frame rates for plugged-in and battery operation. The defaults are 30 FPS when plugged in and 8 FPS on battery. Both sliders use the primary display?s current refresh rate as their maximum, or 60 FPS if Windows cannot report it. **Restore FPS defaults** changes only those two rates. With one display, Screen also includes symbol size. Settings follows Windows light, dark and high-contrast preferences.
 
 ## Redesigned Settings
 

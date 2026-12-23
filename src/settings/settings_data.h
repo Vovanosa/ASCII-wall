@@ -13,7 +13,7 @@ enum {
 };
 
 enum { SETTING_COUNT = 39 };
-enum { SETTING_SEASON = 2, SETTING_WEATHER };
+enum { SETTING_FPS, SETTING_FPS_BATTERY, SETTING_SEASON, SETTING_WEATHER };
 enum { SEASON_WINTER, SEASON_SPRING, SEASON_SUMMER, SEASON_AUTUMN };
 enum { WEATHER_SNOW, WEATHER_CLEAR, WEATHER_RAIN };
 enum { TIME_NIGHT, TIME_DAY, TIME_SUNSET };
@@ -24,7 +24,8 @@ typedef struct {
     double min, max, step, def;
 } SettingDefinition;
 
-extern const SettingDefinition settings_definitions[];
+extern const SettingDefinition *const settings_definitions;
+void settings_set_refresh_rate(int hz);
 extern const WCHAR settings_automatic_updates_key[];
 
 typedef struct {

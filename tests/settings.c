@@ -172,7 +172,10 @@ static void fixture_present_preview(CellRenderer *renderer, HDC dc) {
 #define legacy_visualizer_poll_start fixture_alchemy_poll
 #define legacy_visualizer_destroy fixture_alchemy_destroy
 #define ASCIIWALL_VERSION "1.2.3"
+static int fixture_refresh_hz = 60;
+#define primary_refresh_hz() fixture_refresh_hz
 #include "../src/settings/settings_ui.c"
+#undef primary_refresh_hz
 
 // Exercise search dispatch and completion offline instead of preloading the list box.
 static LiveCity fixture_city;
@@ -620,11 +623,11 @@ static void check_fps_edits(HWND edit, HWND track) {
     GetWindowTextW(edit, text, ARRAYSIZE(text));
     assert(draft(L"fps") == 19 && !wcscmp(text, L"19"));
 
-    SetWindowTextW(edit, L"99");
+    SetWindowTextW(edit, L"999");
     SendMessageW(edit, WM_KEYDOWN, VK_RETURN, 0);
     GetWindowTextW(edit, text, ARRAYSIZE(text));
-    assert(draft(L"fps") == 60 && !wcscmp(text, L"60"));
-    assert(SendMessageW(track, TBM_GETPOS, 0, 0) == 59);
+    assert(draft(L"fps") == 144 && !wcscmp(text, L"144"));
+    assert(SendMessageW(track, TBM_GETPOS, 0, 0) == 143);
 
     SetWindowTextW(edit, L"-4");
     SetFocus(track);
@@ -640,7 +643,131 @@ static void check_fps_edits(HWND edit, HWND track) {
     assert(draft(L"fps") == 19 && !wcscmp(text, L"19") && !IsWindowEnabled(s_save));
 }
 
+// Crossing the same stretch in both directions must repaint the custom fill,
+// including parts outside the system thumb, before the drag ends.
+static void check_slider_drag(HWND track, HWND edit) {
+    RECT bounds, dirty, thumb;
+    GetClientRect(track, &bounds);
+    SetFocus(track);
+    SendMessageW(track, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
+    int y = (thumb.top + thumb.bottom) / 2;
+    SendMessageW(track, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM((thumb.left+thumb.right)/2, y));
+    assert(GetCapture() == track);
+    for (int i = 0; i < 4; i++) {
+        int x = i % 2 ? 0 : bounds.right;
+        SendMessageW(track, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x, y));
+        WCHAR text[16];
+        GetWindowTextW(edit, text, ARRAYSIZE(text));
+        assert(!wcscmp(text, i % 2 ? L"1" : L"60"));
+        assert(GetCapture() == track);
+    }
+    SendMessageW(track, WM_LBUTTONUP, 0, MAKELPARAM(0, y));
+    assert(GetCapture() != track && draft(L"fps") == 1);
+
+    // Supply only a thumb-sized update, independent of the installed common controls theme.
+    SendMessageW(track, TBM_SETPOS, TRUE, 18);
+    ValidateRect(track, NULL);
+    InvalidateRect(track, &thumb, FALSE);
+    SendMessageW(GetParent(track), WM_HSCROLL, MAKEWPARAM(TB_THUMBTRACK, 18), (LPARAM)track);
+    assert(GetUpdateRect(track, &dirty, FALSE) && EqualRect(&dirty, &bounds));
+    assert(draft(L"fps") == 19 && !IsWindowEnabled(s_save));
+}
+
+// Position and edit checks miss stale pixels when the native control repaints
+// only its own thumb. Flush pending paint without forcing a fresh full redraw.
+static void check_fps_pixels(HWND track, int previous_x, COLORREF fill) {
+    RECT bounds, thumb;
+    UpdateWindow(track);
+    GetClientRect(track, &bounds);
+    SendMessageW(track, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
+    int x = (thumb.left + thumb.right) / 2, y = bounds.bottom / 2;
+    HDC dc = GetDC(track);
+    assert(dc && GetPixel(dc, (previous_x+x)/2, y) == fill);
+    assert(GetPixel(dc, previous_x, y+px(5)) == s_palette.panel);
+    assert(GetPixel(dc, x, y+px(5)) == s_palette.accent);
+    ReleaseDC(track, dc);
+}
+
+static void check_programmatic_slider_paint(HWND track, HWND edit) {
+    SetFocus(edit);
+    RedrawWindow(track, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+    RECT old;
+    SendMessageW(track, TBM_GETTHUMBRECT, 0, (LPARAM)&old);
+    SetWindowTextW(edit, L"55");
+    SendMessageW(edit, WM_KEYDOWN, VK_RETURN, 0);
+    assert(draft(L"fps") == 55);
+    check_fps_pixels(track, (old.left + old.right) / 2, s_palette.accent);
+
+    SendMessageW(track, TBM_GETTHUMBRECT, 0, (LPARAM)&old);
+    SendMessageW(s_fps_defaults, BM_CLICK, 0, 0);
+    assert(draft(L"fps") == 30);
+    check_fps_pixels(track, (old.left + old.right) / 2, s_palette.edge);
+}
+
+static LRESULT CALLBACK observe_page_selection(HWND h, UINT m, WPARAM w, LPARAM l,
+                                              UINT_PTR id, DWORD_PTR data) {
+    if (m == CB_SETCURSEL) {
+        *(BOOL *)data = TRUE;
+        assert(!IsWindowVisible(h)); // Native selection drawing must stay off screen.
+    }
+    return DefSubclassProc(h, m, w, l);
+}
+
+static void check_first_frame(HWND track, HWND symbol) {
+    // Sample the first frame without pumping messages or forcing a corrective paint.
+    RECT thumb, bounds;
+    SendMessageW(track, TBM_GETTHUMBRECT, 0, (LPARAM)&thumb);
+    GetClientRect(track, &bounds);
+    HDC dc = GetDC(track);
+    assert(GetPixel(dc, (thumb.left+thumb.right)/2, bounds.bottom/2) == s_palette.accent);
+    ReleaseDC(track, dc);
+    dc = GetDC(symbol);
+    assert(GetPixel(dc, px(3), px(3)) == s_palette.panel);
+    ReleaseDC(symbol, dc);
+}
+
+static LRESULT CALLBACK count_control_paints(HWND h, UINT m, WPARAM w, LPARAM l,
+                                            UINT_PTR id, DWORD_PTR data) {
+    if (m == WM_PAINT) ++*(int *)data;
+    return DefSubclassProc(h, m, w, l);
+}
+
+static void check_local_repaints(HWND h, HWND track) {
+    // Sample an unrelated slider. Correct final pixels can hide a full page
+    // redraw on every hover, move, or release of the title bar.
+    int slider = 0, checkbox = 0;
+    RedrawWindow(h, NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN);
+    assert(SetWindowSubclass(track, count_control_paints, 37, (DWORD_PTR)&slider));
+    assert(SetWindowSubclass(s_wallpaper_enabled, count_control_paints, 37, (DWORD_PTR)&checkbox));
+    RedrawWindow(track, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+    assert(slider > 0);
+    slider = checkbox = 0;
+    SendMessageW(s_wallpaper_enabled, WM_MOUSEMOVE, 0, MAKELPARAM(10,10));
+    InvalidateRect(s_wallpaper_enabled, NULL, FALSE);
+    RedrawWindow(h, NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN);
+    assert(checkbox > 0 && slider == 0);
+    SendMessageW(s_wallpaper_enabled, WM_MOUSELEAVE, 0, 0);
+    RedrawWindow(h, NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN);
+
+    RECT before, after;
+    GetWindowRect(h, &before);
+    slider = 0;
+    SendMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
+    assert(SetWindowPos(h, NULL, before.left+1, before.top, before.right-before.left,
+                        before.bottom-before.top, SWP_NOZORDER | SWP_NOACTIVATE));
+    GetWindowRect(h, &after);
+    assert(after.left == before.left+1 && after.right == before.right+1);
+    RedrawWindow(h, NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN);
+    assert(slider == 0);
+    SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
+    RedrawWindow(h, NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN);
+    assert(slider == 0);
+    assert(RemoveWindowSubclass(track, count_control_paints, 37));
+    assert(RemoveWindowSubclass(s_wallpaper_enabled, count_control_paints, 37));
+}
+
 static void check_screen_layout(const WCHAR *ini) {
+    test_theme = DARK_THEME;
     test_display_count = 1;
     update_supported = TRUE;
     write_bytes(ini, "[engine]\nfps=19\nfps_battery=8\nautomatic_update_checks=0\n");
@@ -649,16 +776,37 @@ static void check_screen_layout(const WCHAR *ini) {
     assert(h && (GetWindowLongW(h, GWL_STYLE) & WS_THICKFRAME));
     int fps = setting_index(L"fps"), battery = setting_index(L"fps_battery");
     assert(!s_controls[fps].track);
-    show_page(PAGE_SCREEN);
-    HWND track = s_controls[fps].track, edit = s_controls[fps].value_hwnd;
+    use_wide_layout(h); // Keep both sampled controls inside the viewport.
+    BOOL selected = FALSE;
     HWND symbol = s_monitors.single_size;
+    assert(SetWindowSubclass(symbol, observe_page_selection, 1, (DWORD_PTR)&selected));
+    show_page(PAGE_SCREEN);
+    assert(selected && RemoveWindowSubclass(symbol, observe_page_selection, 1));
+    HWND track = s_controls[fps].track, edit = s_controls[fps].value_hwnd;
     assert(track && edit && IsWindowVisible(symbol) && IsWindowVisible(s_mouse_interactions));
+    check_first_frame(track, symbol);
+    check_local_repaints(h, track);
     assert(GetNextDlgTabItem(h, s_wallpaper_enabled, FALSE) == s_mouse_interactions);
     assert(GetNextDlgTabItem(h, s_fps_defaults, FALSE) == track);
     assert(GetNextDlgTabItem(h, s_controls[battery].value_hwnd, FALSE) == symbol);
     check_accessible_name(edit, L"Plugged-in FPS");
     check_accessible_name(symbol, L"Symbol size");
+    // A refresh change must update already-created tracks and numeric input together.
+    fixture_refresh_hz = 144;
+    SendMessageW(h, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
+    assert(SendMessageW(s_controls[battery].track, TBM_GETRANGEMAX, 0, 0) == 143);
     check_fps_edits(edit, track);
+    fixture_refresh_hz = 60;
+    SendMessageW(h, WM_TIMER, MONITOR_REFRESH_TIMER, 0);
+    assert(SendMessageW(track, TBM_GETRANGEMAX, 0, 0) == 59);
+
+    // Invalidate even unchanged child rectangles after resize. Parent paint clips children.
+    ValidateRect(s_cancel, NULL);
+    assert(!GetUpdateRect(s_cancel, NULL, FALSE));
+    SendMessageW(h, WM_SIZE, SIZE_RESTORED, 0);
+    assert(GetUpdateRect(s_cancel, NULL, FALSE));
+    check_slider_drag(track, edit);
+    check_programmatic_slider_paint(track, edit);
     SendMessageW(track, TBM_SETPOS, TRUE, 26);
     SendMessageW(GetParent(track), WM_HSCROLL, MAKEWPARAM(TB_ENDTRACK,0), (LPARAM)track);
     WCHAR slider_text[32];
@@ -702,6 +850,20 @@ static void check_screen_layout(const WCHAR *ini) {
         check_visible_in(s_viewport, symbol);
         GetWindowRect(s_save, &after);
         assert(EqualRect(&footer, &after));
+        if (dpi == 96) {
+            // A native popup can stay at its old screen coordinates after its anchor moves.
+            SendMessageW(symbol, CB_SHOWDROPDOWN, TRUE, 0);
+            assert(SendMessageW(symbol, CB_GETDROPPEDSTATE, 0, 0));
+            int previous = s_view.scroll;
+            SendMessageW(s_viewport, WM_VSCROLL, SB_LINEUP, 0);
+            assert(s_view.scroll < previous && !SendMessageW(symbol, CB_GETDROPPEDSTATE, 0, 0));
+            SetFocus(track);
+            SendMessageW(symbol, CB_SHOWDROPDOWN, TRUE, 0);
+            assert(GetFocus() != symbol && SendMessageW(symbol, CB_GETDROPPEDSTATE, 0, 0));
+            SendMessageW(h, WM_MOVE, 0, MAKELPARAM(40, 40));
+            assert(!SendMessageW(symbol, CB_GETDROPPEDSTATE, 0, 0));
+            assert(SendMessageW(symbol, CB_GETCURSEL, 0, 0) == 3);
+        }
         SetFocus(track);
         check_visible_in(s_viewport, track);
         MSG wheel = { .hwnd = track, .message = WM_MOUSEWHEEL, .wParam = MAKEWPARAM(0,WHEEL_DELTA) };
@@ -760,6 +922,27 @@ static void check_screen_layout(const WCHAR *ini) {
     SendMessageW(s_navigation.tabs[0], BM_CLICK, 0, 0);
     assert(s_navigation.page == PAGE_SCREEN && draft(L"fps") == 27);
     show_page(PAGE_DISCOVER);
+    // A tall compact window used to center a capped poster above two empty text blocks.
+    assert(open_discover_entry(discover_wallpaper_entry(IDR_DISCOVER_DEEP_SEA)));
+    test_work_area.right = test_work_area.left + 1280;
+    test_work_area.bottom = test_work_area.top + 1600;
+    reflow(h, monitor, 192, &test_work_area);
+    RECT poster, description, first, body;
+    GetClientRect(s_body, &body);
+    GetWindowRect(s_discover.image, &poster);
+    GetWindowRect(s_discover.description, &description);
+    GetWindowRect(s_discover.labels[0], &first);
+    int poster_width = poster.right-poster.left;
+    assert(s_view.layout.compact && poster_width >= body.right*93/100);
+    assert(abs(poster.bottom-poster.top - poster_width*9/16) <= 2);
+    assert(description.top >= poster.bottom && description.top-poster.bottom <= px(60));
+    assert(first.top >= description.bottom && first.top-description.top <= px(36));
+    test_work_area.right = test_work_area.left + 750;
+    reflow(h, monitor, 192, &test_work_area);
+    RECT wrapped;
+    GetWindowRect(s_discover.description, &wrapped);
+    GetWindowRect(s_discover.labels[0], &first);
+    assert(wrapped.bottom-wrapped.top >= 2*(description.bottom-description.top) && first.top >= wrapped.bottom);
     open_discover_entry(discover_wallpaper_entry(IDR_DISCOVER_HANOI));
     change_discover_option(0, 8);
     check_visible_in(s_content, s_discover.image);
@@ -780,6 +963,7 @@ static void check_screen_layout(const WCHAR *ini) {
     settings_ui_close();
     SetRectEmpty(&test_work_area);
     assert(!s_content && !s_viewport && !s_view.scroll_max && !s_ready);
+    test_theme = SYSTEM_THEME;
 }
 
 static void check_fresh_library(const WCHAR *ini) {
@@ -1759,7 +1943,7 @@ static void check_defaults_and_randomize(const WCHAR *ini) {
     assert(draft(L"wind") == wind && draft(L"fire_power") == 2.5);
     show_page(PAGE_SCREEN);
     SendMessageW(s_fps_defaults, BM_CLICK, 0, 0);
-    assert(draft(L"fps") == 15 && draft(L"fps_battery") == 8 && draft(L"fire_power") == 2.5);
+    assert(draft(L"fps") == 30 && draft(L"fps_battery") == 8 && draft(L"fire_power") == 2.5);
 
     show_page(PAGE_PRESETS);
     SendMessageW(s_preset_buttons[PRESET_SUMMER_RAIN], BM_CLICK, 0, 0);

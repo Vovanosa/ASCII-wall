@@ -187,7 +187,8 @@ static void show_page(int page);
 static void update_global_save(void);
 static void update_monitor_tooltip(void);
 static LRESULT CALLBACK page_proc(HWND h, UINT m, WPARAM w, LPARAM l);
-static LRESULT CALLBACK content_control_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR combo);
+enum { CONTROL_OTHER, CONTROL_COMBO, CONTROL_SLIDER };
+static LRESULT CALLBACK content_control_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR kind);
 
 static HICON s_app_icon;
 
@@ -303,7 +304,7 @@ static void reset_control_value(int index) {
 }
 
 static void show_page_hint(const WCHAR *text) {
-    if (s_hint) SetWindowTextW(s_hint, text);
+    if (s_hint) settings_set_text(s_hint, text);
 }
 
 static void commit_value_edit(int index) {
@@ -674,12 +675,30 @@ static void show_discover_controls(BOOL visible) {
     ShowWindow(s_discover.weather_restore, assigned && weather ? SW_SHOW : SW_HIDE);
 }
 
+// Native controls can draw directly while being shown or changing selection.
+// Keep the old page on screen until the new children have their final bounds.
+static void begin_page_change(void) {
+    SendMessageW(s_viewport, WM_SETREDRAW, FALSE, 0);
+}
+
+static void end_page_change(void) {
+    // Composite only the first frame. Leaving this on makes a child repaint
+    // draw the entire viewport, including the other sliders and previews.
+    LONG_PTR style = GetWindowLongPtrW(s_viewport, GWL_EXSTYLE);
+    SetWindowLongPtrW(s_viewport, GWL_EXSTYLE, style | WS_EX_COMPOSITED);
+    SendMessageW(s_viewport, WM_SETREDRAW, TRUE, 0);
+    RedrawWindow(s_viewport, NULL, NULL,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    SetWindowLongPtrW(s_viewport, GWL_EXSTYLE, style);
+}
+
 static BOOL open_discover_entry(size_t entry) {
     if (entry >= discover_count()) return FALSE;
     if (!ensure_option_controls(entry)) {
         update_draft_status(L"Could not open wallpaper options.");
         return FALSE;
     }
+    begin_page_change();
     s_discover.entry = entry;
     s_discover.focus_slot = entry + 1;
     s_discover.library_scroll = s_view.scroll;
@@ -696,6 +715,7 @@ static BOOL open_discover_entry(size_t entry) {
     refresh_discover_variant();
     update_library_header();
     arrange_window(PAGE_DISCOVER);
+    end_page_change();
     SetFocus(s_discover.back);
     return TRUE;
 }
@@ -794,6 +814,7 @@ static void show_page(int page) {
         show_page_hint(L"Could not open this settings page.");
         return;
     }
+    begin_page_change();
     if (page == PAGE_DISCOVER) {
         if (s_discover.detail) s_view.layout_page = -2;
         s_discover.detail = FALSE;
@@ -807,6 +828,7 @@ static void show_page(int page) {
     search_ui_hide(&s_search);
     if (!catalog_detail()) SetWindowTextW(s_hint, page_hint(page));
     update_effect_dependencies();
+    end_page_change();
     if (replacing && requested != page)
         SetFocus(page == PAGE_SKY ? s_navigation.list : s_navigation.tabs[0]);
 }
@@ -913,10 +935,12 @@ static void update_search_results(void) {
 }
 
 static void show_search(void) {
+    begin_page_change();
     navigation_select(&s_navigation, -1, &s_draft, page_label, FALSE);
     SetWindowTextW(s_heading, L"Search results");
     show_page_controls(-1);
     update_search_results();
+    end_page_change();
 }
 
 static void open_search_row(int row) {
@@ -1004,6 +1028,18 @@ static void set_page_heading(int page) {
 }
 
 static void refresh_monitor_rows(BOOL preserve) {
+    int hz = primary_refresh_hz();
+    if (hz != settings_definitions[SETTING_FPS].max) {
+        settings_set_refresh_rate(hz);
+        for (int i = SETTING_FPS; i <= SETTING_FPS_BATTERY; i++) {
+            SettingValue *field = &s_draft.values[i];
+            const SettingDefinition *def = &settings_definitions[i];
+            BOOL clean = field->draft == field->saved && !field->reset_requested;
+            field->saved = setting_snap(def, field->saved_raw);
+            field->draft = clean ? field->saved : setting_snap(def, field->draft);
+            settings_value_sync(&s_values, i);
+        }
+    }
     if (!monitors_refresh(&s_monitors, s_ini, preserve, &s_draft, draft_choices())) return;
     EnableWindow(s_navigation.rail[CATEGORY_MONITORS], s_monitors.available);
     if (s_monitors.tooltip) SendMessageW(s_monitors.tooltip, TTM_ACTIVATE, !s_monitors.available, 0);
@@ -1029,7 +1065,7 @@ static void update_draft_status(const WCHAR *message) {
     if (s_alchemy.save_draft) cancel_alchemy_start();
     keep_current_draft();
     BOOL dirty = pending_edits(FALSE);
-    SetWindowTextW(s_status, message ? message : s_monitors.target_lost ? L"Choose a connected display" :
+    settings_set_text(s_status, message ? message : s_monitors.target_lost ? L"Choose a connected display" :
                    dirty ? L"Unsaved changes" : L"");
     EnableWindow(s_save, dirty);
     update_global_save();
@@ -1246,7 +1282,9 @@ static BOOL create_child(HWND parent, HWND *out, DWORD exstyle, const WCHAR *kla
                            parent, (HMENU)(INT_PTR)id, s_instance, NULL);
     if (!*out) return FALSE;
     if ((parent == s_content || id == ID_SEARCH_EDIT) && (style & WS_TABSTOP) &&
-        !SetWindowSubclass(*out, content_control_proc, 2, !wcscmp(klass, WC_COMBOBOXW))) {
+        !SetWindowSubclass(*out, content_control_proc, 2,
+            !wcscmp(klass, WC_COMBOBOXW) ? CONTROL_COMBO :
+            !wcscmp(klass, TRACKBAR_CLASSW) ? CONTROL_SLIDER : CONTROL_OTHER)) {
         DestroyWindow(*out);
         return FALSE;
     }
@@ -1397,6 +1435,7 @@ static BOOL apply_wallpaper(unsigned wallpaper, WallpaperAction action, LegacyVi
         wallpaper, action, prepared && s_monitors.saved_share != s_alchemy.shared);
     if (applied.error) {
         show_page_hint(applied.error);
+        if (catalog_detail()) arrange_window(PAGE_DISCOVER);
         return FALSE;
     }
     if (applied.refresh_options) {
@@ -1456,6 +1495,7 @@ static void poll_alchemy_start(void) {
     if (s_monitors.selected >= s_monitors.active_count ||
         wcscmp(s_alchemy.display_identity, s_monitors.rows[s_monitors.selected].display.identity)) {
         show_page_hint(L"Display changed. Choose a connected display and try again.");
+        if (catalog_detail()) arrange_window(PAGE_DISCOVER);
         legacy_visualizer_destroy(prepared);
     } else if (!apply_wallpaper(ID_DISCOVER_LEGACY_ALCHEMY, WALLPAPER_SET, prepared)) {
         legacy_visualizer_destroy(prepared);
@@ -1957,7 +1997,11 @@ static int active_page(void) {
     return s_navigation.category == CATEGORY_SEARCH ? -1 : s_navigation.page;
 }
 
-static LRESULT CALLBACK content_control_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR combo) {
+static LRESULT CALLBACK content_control_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR kind) {
+    // Native invalidation covers the system thumb, not our centered circle
+    // and colored channel. Expand the clip before the trackbar calls BeginPaint.
+    if (kind == CONTROL_SLIDER && m == WM_PAINT && !s_view.high_contrast)
+        InvalidateRect(h, NULL, FALSE);
     if (m == WM_SETFOCUS) settings_reveal_control(&s_view, h);
     if ((m == WM_MOUSEMOVE || m == WM_MOUSELEAVE) && library_open()) gallery_hover(&s_discover, h, m);
     if (h == s_search.edit && !s_view.high_contrast && GetFocus() != h &&
@@ -1980,7 +2024,7 @@ static LRESULT CALLBACK content_control_proc(HWND h, UINT m, WPARAM w, LPARAM l,
         return 0;
     }
     if (h == s_search.edit && (m == WM_SETFOCUS || m == WM_KILLFOCUS)) InvalidateRect(h, NULL, TRUE);
-    if (combo && !s_view.high_contrast) {
+    if (kind == CONTROL_COMBO && !s_view.high_contrast) {
         if (m == WM_PAINT || m == WM_PRINTCLIENT) {
             PAINTSTRUCT ps;
             HDC dc = m == WM_PAINT ? BeginPaint(h, &ps) : (HDC)w;
@@ -2474,6 +2518,14 @@ static void handle_settings_command(HWND h, WPARAM w, LPARAM l) {
         return;
     }
     if (GetDlgCtrlID(source) != id || !IsChild(h, source)) return;
+    // A popup can open without keyboard focus, including via accessibility tools.
+    if (notification == CBN_DROPDOWN) {
+        WCHAR name[32];
+        if (GetClassNameW(source, name, ARRAYSIZE(name)) && !wcscmp(name, WC_COMBOBOXW))
+            s_view.dropdown = source;
+    } else if (notification == CBN_CLOSEUP && s_view.dropdown == source) {
+        s_view.dropdown = NULL;
+    }
 
     if (handle_navigation_command(id, notification) ||
         handle_value_command(id, notification, source) ||
@@ -2578,15 +2630,16 @@ static BOOL handle_window_timer(HWND h, UINT_PTR timer) {
 }
 
 static void handle_slider(HWND source, int action) {
-    if (catalog_detail() && settings_option_scroll(&s_discover, source, action, change_discover_option))
-        return;
-    int index = settings_value_scroll(&s_values, source);
-    if (index >= 0) {
+    if (!catalog_detail() || !settings_option_scroll(&s_discover, source, action, change_discover_option)) {
+        int index = settings_value_scroll(&s_values, source);
+        if (index < 0) return;
         update_effect_dependencies();
         show_page_hint(page_hint(s_navigation.page));
         if (settings_definitions[index].page != PAGE_SCREEN) clear_preset_selection();
         update_draft_status(NULL);
     }
+    // The custom thumb and filled channel extend beyond the native thumb's dirty rect.
+    if (!s_view.high_contrast) InvalidateRect(source, NULL, FALSE);
 }
 
 static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -2608,8 +2661,30 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         return 0;
     }
+    case WM_WINDOWPOSCHANGING: {
+        WINDOWPOS *pos = (WINDOWPOS *)l;
+        // A move can include the current size without setting SWP_NOSIZE.
+        RECT current;
+        if (!(pos->flags & SWP_NOSIZE) && GetWindowRect(h, &current) &&
+            (pos->cx != current.right-current.left || pos->cy != current.bottom-current.top))
+            pos->flags |= SWP_NOCOPYBITS;
+        break;
+    }
+    case WM_ENTERSIZEMOVE:
+    case WM_EXITSIZEMOVE: {
+        HWND owner = GetWindow(h, GW_OWNER);
+        if (owner) SendMessageW(owner, WM_SETTINGS_MOVING, m == WM_ENTERSIZEMOVE, 0);
+        return 0;
+    }
+    case WM_MOVE:
+        settings_close_dropdown(&s_view);
+        break;
     case WM_SIZE:
-        if (w != SIZE_MINIMIZED) arrange_window(active_page());
+        if (w != SIZE_MINIMIZED && s_ready) {
+            arrange_window(active_page());
+            // Moved children can inherit pixels from their former neighbours.
+            RedrawWindow(h, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+        }
         return 0;
     case WM_MOUSEWHEEL:
         if (settings_scroll_wheel(&s_view, w)) return 0;
@@ -2698,6 +2773,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (w && (l & ENDSESSION_CLOSEAPP) && !GetWindow(h, GW_OWNER)) DestroyWindow(h);
         return 0;
     case WM_DESTROY:
+        if (GetWindow(h, GW_OWNER)) SendMessageW(GetWindow(h, GW_OWNER), WM_SETTINGS_MOVING, FALSE, 0);
         stop_window_services(h);
         return 0;
     case WM_NCDESTROY:
@@ -2741,6 +2817,7 @@ HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
         SetForegroundWindow(active);
         return s_window;
     }
+    settings_set_refresh_rate(primary_refresh_hz());
     s_ini = ini;
     s_reload = reload;
     s_registration.set_startup = set_startup;

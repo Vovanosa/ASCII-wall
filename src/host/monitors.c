@@ -2,6 +2,15 @@
 #include <stdlib.h>
 #include <wchar.h>
 
+// Playback uses one clock for all displays. Windows reports 0 or 1 for an unknown rate.
+int primary_refresh_hz(void) {
+    DEVMODEW mode = { .dmSize = sizeof mode };
+    if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode) &&
+        mode.dmDisplayFrequency > 1 && mode.dmDisplayFrequency <= 32767)
+        return (int)mode.dmDisplayFrequency;
+    return FALLBACK_REFRESH_HZ;
+}
+
 static WCHAR session_prefix[64];
 
 static void initialize_session_prefix(void) {

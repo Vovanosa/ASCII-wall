@@ -58,12 +58,13 @@ typedef struct {
     int layout_page;
     int body_left, body_top;  // Logical insets for pinned controls.
     int scroll, scroll_max, page_size, wheel;  // Pixel distances and partial wheel delta.
-    HWND scrollbar, content;
+    HWND scrollbar, content, dropdown;
     UINT dpi;
     BOOL high_contrast;
 } SettingsViewport;
 
 void settings_arrange(SettingsViewport *state, const SettingsLayoutInput *ui, int page);
+void settings_close_dropdown(SettingsViewport *state);
 void settings_scroll_to(SettingsViewport *state, int y);
 void settings_reveal_control(SettingsViewport *state, HWND child);
 BOOL settings_scroll_wheel(SettingsViewport *state, WPARAM w);

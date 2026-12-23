@@ -12,6 +12,13 @@ void settings_value_sync(SettingsValues *values, int index) {
     const SettingDefinition *definition = &settings_definitions[index];
     double value = values->draft->values[index].draft;
     if (!c->value_hwnd) return;
+    if (c->track && definition->page == PAGE_SCREEN) {
+        int steps = control_steps(definition);
+        if (SendMessageW(c->track, TBM_GETRANGEMAX, 0, 0) != steps) {
+            SendMessageW(c->track, TBM_SETRANGEMAX, TRUE, steps);
+            SendMessageW(c->track, TBM_SETPAGESIZE, 0, max(1, steps / 10));
+        }
+    }
     if (index == SETTING_WEATHER) {
         int wet = settings_season_weather((int)values->draft->values[SETTING_SEASON].draft, WEATHER_SNOW);
         if (SendMessageW(c->value_hwnd, CB_GETITEMDATA, 0, 0) != wet) {
@@ -29,7 +36,9 @@ void settings_value_sync(SettingsValues *values, int index) {
         SendMessageW(c->value_hwnd, CB_SETCURSEL, pos, 0);
         return;
     }
-    SendMessageW(c->track, TBM_SETPOS, TRUE, pos);
+    // A native drag has already moved the thumb. Do not reposition it inside WM_HSCROLL.
+    if (SendMessageW(c->track, TBM_GETPOS, 0, 0) != pos)
+        SendMessageW(c->track, TBM_SETPOS, TRUE, pos);
     WCHAR text[32];
     setting_format(definition, value, text, ARRAYSIZE(text));
     values->syncing = TRUE;

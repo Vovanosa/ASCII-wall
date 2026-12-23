@@ -4,6 +4,9 @@
 #include <windows.h>
 
 enum { DISPLAY_ID_LENGTH = 1024, MONITOR_SECTION_LENGTH = 32 };
+enum { DEFAULT_FPS = 30, FALLBACK_REFRESH_HZ = 60 };
+int primary_refresh_hz(void);
+
 enum { MIN_SYMBOL_SIZE = 8, MAX_SYMBOL_SIZE = 32 };
 
 typedef struct {

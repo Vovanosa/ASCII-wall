@@ -41,7 +41,7 @@
 #define CLS_CTL  ASCIIWALL_PROFILE L".Ctl"
 #define CLS_SAVER_CTL ASCIIWALL_PROFILE L".SaverCtl"
 #define CLS_WALL L"AsciiWall.View"
-enum { TM_RELOAD = 1, TM_OCCLUDE, TM_REATTACH, TM_WEATHER };
+enum { TM_RELOAD = 1, TM_OCCLUDE, TM_REATTACH, TM_WEATHER, TM_MOVING };
 #define WM_APP_TRAY (WM_APP + 1)
 #define WM_APP_SETTINGS (WM_APP + 2)
 #define ID_TRAY_SETTINGS 4001
@@ -105,7 +105,8 @@ static struct {
     unsigned weather_retry;
     WCHAR dir[MAX_PATH], config_dir[MAX_PATH], ini[MAX_PATH], scene[MAX_PATH];
     FILETIME ini_time, scene_time;
-    int fps, fps_battery;
+    int fps, fps_battery, refresh_hz;
+    BOOL settings_moving;
     BOOL enabled, locked, display_off, on_battery, running, coverage_pending;
     BOOL screen_saver, mouse_interactions;
     HHOOK mouse_hook;
@@ -174,7 +175,21 @@ static BOOL initialize_settings_path(void) {
 
 static int target_fps(void) {
     int fps = g.on_battery ? g.fps_battery : g.fps;
-    return fps < 1 ? 1 : (fps > 60 ? 60 : fps);
+    int limit = g.refresh_hz ? g.refresh_hz : FALLBACK_REFRESH_HZ;
+    return max(1, min(fps, limit));
+}
+
+static HANDLE create_frame_timer(void) {
+    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                         TIMER_MODIFY_STATE | SYNCHRONIZE);
+    return timer ? timer : CreateWaitableTimerW(NULL, FALSE, NULL);
+}
+
+static void arm_frame_timer(void) {
+    int fps = target_fps();
+    // A whole-millisecond period would turn 144 Hz into 166 FPS.
+    LARGE_INTEGER due = { .QuadPart = -10000000LL / fps };
+    SetWaitableTimerEx(g.frame_timer, &due, 0, NULL, NULL, NULL, 0);
 }
 
 static void set_running(BOOL force) {
@@ -200,12 +215,12 @@ static void set_running(BOOL force) {
     g.legacy_audio = legacy_audio;
     if (run == g.running && !force) return;
     g.running = run;
-    if (!run) {
-        CancelWaitableTimer(g.frame_timer);
-        return;
+    if (g.settings_moving) {
+        if (run) SetTimer(g.ctl, TM_MOVING, 1000 / target_fps(), NULL);
+        else KillTimer(g.ctl, TM_MOVING);
     }
-    LARGE_INTEGER due = { .QuadPart = -10000 };
-    SetWaitableTimerEx(g.frame_timer, &due, 1000 / target_fps(), NULL, NULL, NULL, 10);
+    if (!run || g.settings_moving) CancelWaitableTimer(g.frame_timer);
+    else arm_frame_timer();
 }
 
 static RenderTarget render_target(const WallpaperView *view) {
@@ -463,7 +478,7 @@ typedef struct {
 } EngineSettings;
 
 static EngineSettings read_ini(BOOL available) {
-    EngineSettings engine = { .fps = 15, .fps_battery = 8, .enabled = TRUE, .mouse_interactions = TRUE };
+    EngineSettings engine = { .fps = DEFAULT_FPS, .fps_battery = 8, .enabled = TRUE, .mouse_interactions = TRUE };
     WCHAR rel[MAX_PATH] = L"scenes\\campfire.lua";
     if (available) {
         GetPrivateProfileStringW(L"engine", L"scene", L"scenes\\campfire.lua", rel, MAX_PATH, g.ini);
@@ -957,6 +972,7 @@ static BOOL world_retry_requested(const WallpaperView *view) {
 
 static void tick(void) {
     if (!g.running) return;
+    if (!g.settings_moving) arm_frame_timer();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     double t = (double)(now.QuadPart - g.t0.QuadPart) / g.qpf.QuadPart;
@@ -1005,6 +1021,9 @@ static void tick(void) {
 }
 
 static void relayout(void) {
+    int previous = target_fps();
+    g.refresh_hz = primary_refresh_hz();
+    if (target_fps() != previous) set_running(TRUE);
     if (g.preview_parent) return;
     if (!g.screen_saver) {
         if (sync_wallpaper()) configure_live_conditions(TRUE, FALSE);
@@ -1196,8 +1215,20 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (show_settings(check_reload) && w) settings_ui_open_screensaver();
         return 0;
     }
+    if (m == WM_SETTINGS_MOVING) {
+        if (g.settings_moving == (w != 0)) return 0;
+        // The native move loop dispatches window timers but cannot wait on frame_timer.
+        if (!w) KillTimer(h, TM_MOVING);
+        g.settings_moving = w != 0;
+        set_running(TRUE);
+        return 0;
+    }
     switch (m) {
     case WM_TIMER:
+        if (w == TM_MOVING) {
+            if (g.settings_moving) tick();
+            return 0;
+        }
         KillTimer(h, w);
         if (w == TM_OCCLUDE) {
             g.coverage_pending = FALSE;
@@ -1410,8 +1441,9 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
                     L"AsciiWall", MB_OK | MB_ICONERROR);
 
     QueryPerformanceFrequency(&g.qpf); QueryPerformanceCounter(&g.t0);
-    g.frame_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+    g.frame_timer = create_frame_timer();
 
+    g.refresh_hz = primary_refresh_hz();
     g.screen_saver = screen_saver;
     BY_HANDLE_FILE_INFORMATION revision;
     BOOL ready = read_settings_revision(&revision);

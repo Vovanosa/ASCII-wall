@@ -5,9 +5,9 @@
 #include <stdlib.h>
 #include <wchar.h>
 
-const SettingDefinition settings_definitions[] = {
-    {L"fps", L"Plugged-in FPS", L"engine", PAGE_SCREEN, 0, 1, 60, 1, 15},
-    {L"fps_battery", L"Battery FPS", L"engine", PAGE_SCREEN, 0, 1, 60, 1, 8},
+static SettingDefinition definitions[] = {
+    {L"fps", L"Plugged-in FPS", L"engine", PAGE_SCREEN, 0, 1, FALLBACK_REFRESH_HZ, 1, DEFAULT_FPS},
+    {L"fps_battery", L"Battery FPS", L"engine", PAGE_SCREEN, 0, 1, FALLBACK_REFRESH_HZ, 1, 8},
     [SETTING_SEASON] = {L"season", L"Season", L"scene", PAGE_LOOK, 0, SEASON_WINTER, SEASON_AUTUMN, 1, SEASON_WINTER},
     [SETTING_WEATHER] = {L"weather", L"Weather", L"scene", PAGE_LOOK, 0, WEATHER_SNOW, WEATHER_RAIN, 1, WEATHER_SNOW},
     {L"time_of_day", L"Time of day", L"scene", PAGE_LOOK, 0, TIME_NIGHT, TIME_SUNSET, 1, TIME_NIGHT},
@@ -47,7 +47,13 @@ const SettingDefinition settings_definitions[] = {
     {L"tree_shake_power", L"Tree snow shower", L"scene", PAGE_INTERACTION, 1, 0, 3, 0.1, 1}
 };
 
-_Static_assert(ARRAYSIZE(settings_definitions) == SETTING_COUNT, "Settings definition count");
+const SettingDefinition *const settings_definitions = definitions;
+
+void settings_set_refresh_rate(int hz) {
+    definitions[SETTING_FPS].max = definitions[SETTING_FPS_BATTERY].max = hz;
+}
+
+_Static_assert(ARRAYSIZE(definitions) == SETTING_COUNT, "Settings definition count");
 
 const WCHAR settings_automatic_updates_key[] = L"automatic_update_checks";
 
