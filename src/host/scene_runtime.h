@@ -12,6 +12,7 @@ typedef struct {
 
 typedef struct {
     struct lua_State *lua;
+    struct SceneBinding *binding;
     CellRenderer *renderer;
     const WCHAR *ini;
     const WCHAR *profile_section;
@@ -34,6 +35,7 @@ void scene_refresh_grid(SceneRuntime *scene);
 BOOL scene_update_conditions(SceneRuntime *scene);
 void scene_frame(SceneRuntime *scene, double t, double dt, const SceneInput *input, BOOL mouse_enabled);
 void scene_set_error(SceneRuntime *scene, const char *message);
+void scene_rebind(SceneRuntime *scene, CellRenderer *renderer);
 void scene_close(SceneRuntime *scene);
 
 #endif

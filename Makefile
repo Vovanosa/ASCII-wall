@@ -134,7 +134,7 @@ build/settings-check.exe: tests/settings.c $(SETTINGS_UI) $(SETTINGS_MODULES) $(
 > @echo $(ENVIRONMENT) > $@.mode
 
 build/monitors-check.exe: tests/monitors.c $(HOST) $(HOST_HEADERS) $(SETTINGS) $(SETTINGS_HEADERS) $(APP_RESOURCES) $(LUA)
-> $(CC) $(WINDOWS_API_FLAGS) $(ENV_FLAGS) -O2 -Wall -Ilua -municode tests/monitors.c $(filter-out src/host/main.c,$(HOST)) $(SETTINGS) $(APP_RESOURCES) $(LUA) -o $@ $(LIBS) $(STORE_LIBS) -limm32
+> $(CC) $(WINDOWS_API_FLAGS) $(ENV_FLAGS) -O2 -Wall -Ilua -DASCIIWALL_MONITOR_TEST -municode tests/monitors.c $(filter-out src/host/main.c,$(HOST)) $(SETTINGS) $(APP_RESOURCES) $(LUA) -o $@ $(LIBS) $(STORE_LIBS) -limm32
 > @echo $(ENVIRONMENT) > $@.mode
 
 build/registration-check.exe: tests/registration.c src/host/windows_registration.c src/host/windows_registration.h src/host/store_startup.h src/host/windows_paths.h

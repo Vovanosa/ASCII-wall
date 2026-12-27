@@ -10,18 +10,25 @@ typedef struct {
     struct DiscoverPoster *posters;
     size_t poster_count;
     HBITMAP campfire, snapshot, variant;
+    struct BouquetJob *bouquet;
+    BOOL bouquet_visible;
+    struct PreviewJob *job;
     ULONGLONG due;
 } SettingsPreview;
 
 HBITMAP preview_poster(SettingsPreview *preview, size_t entry);
 HBITMAP preview_cached(const SettingsPreview *preview, size_t entry);
 HBITMAP preview_campfire_poster(SettingsPreview *preview, HINSTANCE instance, BOOL custom);
-void preview_variant(SettingsPreview *preview, size_t entry, DiscoverPreferences *edited);
+#define BOUQUET_TIMER 19
+#define WM_BOUQUET_READY (WM_APP + 15)
+BOOL preview_bouquet_ready(SettingsPreview *preview, HWND window);
+void preview_variant(SettingsPreview *preview, HWND window, size_t entry, DiscoverPreferences *edited);
 void preview_clear_variant(SettingsPreview *preview);
 
 void preview_schedule(SettingsPreview *preview, HWND window);
 BOOL preview_timer_ready(SettingsPreview *preview, HWND window);
-BOOL preview_render(SettingsPreview *preview, HINSTANCE instance, const SettingsDraft *draft, SettingsChoices choices);
+BOOL preview_render(SettingsPreview *preview, HWND window, HINSTANCE instance, const SettingsDraft *draft, SettingsChoices choices);
+BOOL preview_publish(SettingsPreview *preview, HWND window);
 void preview_discard(SettingsPreview *preview, HWND window);
 void preview_close(SettingsPreview *preview, HWND window);
 

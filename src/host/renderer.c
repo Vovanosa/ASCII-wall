@@ -100,6 +100,16 @@ void renderer_end_glow(CellRenderer *renderer) {
     renderer->full_redraw = TRUE;
 }
 
+// A DC created with NULL becomes invalid when the creating thread exits.
+// Persistent scene surfaces may outlive the worker preparing their first frame.
+static HDC surface_dc(void) {
+    HDC screen = GetDC(NULL);
+    if (!screen) return NULL;
+    HDC dc = CreateCompatibleDC(screen);
+    ReleaseDC(NULL, screen);
+    return dc;
+}
+
 static HBITMAP select_dib(HDC dc, int width, int height, void **pixels) {
     BITMAPINFO info = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER),
         .biWidth = width, .biHeight = -height, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB }};
@@ -156,8 +166,8 @@ BOOL renderer_begin_glow(CellRenderer *renderer) {
         surface->height = (height - 1) / surface->step + 1;
         surface->previous = calloc((size_t)surface->width * surface->height, sizeof(DWORD));
         surface->damage = malloc((size_t)renderer->cols * renderer->rows);
-        surface->samples_dc = CreateCompatibleDC(NULL);
-        surface->strip_dc = CreateCompatibleDC(NULL);
+        surface->samples_dc = surface_dc();
+        surface->strip_dc = surface_dc();
         void *samples = NULL, *strip = NULL;
         if (surface->samples_dc)
             surface->samples_image = select_dib(surface->samples_dc, surface->width, surface->height, &samples);
@@ -266,7 +276,7 @@ BOOL renderer_set_raster(CellRenderer *renderer, int width, int height, const ch
         BITMAPINFO info = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = width,
             .biHeight = -height, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
         void *destination = NULL;
-        new_surface->dc = CreateCompatibleDC(NULL);
+        new_surface->dc = surface_dc();
         new_surface->image = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, &destination, NULL, 0);
         if (!new_surface->dc || !new_surface->image || !destination ||
             !SelectObject(new_surface->dc, new_surface->image)) {
@@ -344,7 +354,7 @@ BOOL renderer_begin_tiles(CellRenderer *renderer, int span, DWORD groove) {
     BITMAPINFO info = { .bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = width, .biHeight = -height,
         .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB} };
     void *pixels = NULL;
-    surface->dc = CreateCompatibleDC(NULL);
+    surface->dc = surface_dc();
     surface->image = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, &pixels, NULL, 0);
     if (!surface->dc || !surface->image || !pixels || !SelectObject(surface->dc, surface->image)) {
         renderer_end_tiles(renderer);

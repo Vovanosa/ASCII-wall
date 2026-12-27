@@ -87,6 +87,8 @@
 #define ID_WEATHER_LAYER 581
 #define DISCOVER_WORLD_TIMER 5
 #define ALCHEMY_START_TIMER 6
+#define SAVE_TIMER 8
+#define WM_SAVE_READY (WM_APP + 14)
 #define ID_SECTION_PRESET 176
 #define ID_SECTION_APPLY 177
 #define ID_LEGACY_DEFAULTS 178
@@ -166,6 +168,66 @@ static HINSTANCE s_instance;
 static const WCHAR *s_ini;
 static SettingsReloadFn s_reload;
 static SettingsRegistration s_registration;
+
+typedef struct {
+    WCHAR ini[MAX_PATH];
+    DesktopDisplays displays;
+    MonitorProfiles profiles;
+    LONG references, done;
+    int hz;
+    BOOL ready, obsolete;
+} DisplayRead;
+
+static DisplayRead *s_display_read;
+static BOOL s_list_available, s_list_loaded;
+
+typedef struct PendingSave {
+    struct PendingSave *next;
+    SettingsWrite write;
+    SettingsWrite *original;
+    DisplayRead refresh;
+    LegacyVisualizer *prepared;
+    HWND window;
+    LONG references, done;
+    unsigned world_request;
+    SettingsStartupFn set_startup;
+    SettingsScreensaverFn set_saver;
+    BOOL startup_saved, screensaver_saved;
+} PendingSave;
+
+static PendingSave *s_writing;
+static BOOL s_close_after_save, s_exit_after_save, s_refresh_displays;
+static unsigned s_world_request;
+
+#define WM_STARTUP_RESULT (WM_APP + 11)
+static UINT_PTR s_startup_generation;
+static SettingsStartupFn s_pending_startup;
+
+typedef struct {
+    HWND window;
+    UINT_PTR generation;
+    SettingsStartupQuery query;
+} StartupQuery;
+
+static DWORD WINAPI read_startup(void *context) {
+    StartupQuery *request = context;
+    BOOL enabled = FALSE;
+    BOOL available = request->query(&enabled);
+    // Only scalar data crosses the window boundary. Closing never waits on Windows.
+    PostMessageW(request->window, WM_STARTUP_RESULT, request->generation, available ? !!enabled : -1);
+    free(request);
+    return 0;
+}
+
+static void finish_startup_query(LPARAM result) {
+    s_registration.set_startup = result < 0 ? NULL : s_pending_startup;
+    s_pending_startup = NULL;
+    s_registration.startup = result > 0;
+    SendMessageW(s_run_at_startup, BM_SETCHECK, result > 0 ? BST_CHECKED : BST_UNCHECKED, 0);
+    SetWindowTextW(s_run_at_startup, result < 0 ? L"Run at Windows startup (unavailable)" :
+                                                L"Run at Windows startup");
+    EnableWindow(s_run_at_startup, result >= 0);
+}
 static SettingsScreensaverStartFn s_start_screensaver_now;
 static SettingsDiscoverActions s_discover_actions;
 static SettingsNavigation s_navigation = { .category = -1 };
@@ -174,6 +236,7 @@ static void commit_value_edit(int index);
 static SettingsValues s_values = { .draft = &s_draft, .controls = s_controls, .commit = commit_value_edit };
 static BOOL s_keyboard_focus;
 static BOOL s_manual_update;
+static unsigned s_check_dots;
 static HFONT s_fonts[FONT_COUNT];
 static SettingsPalette s_palette;
 static SettingsViewport s_view = { .layout_page = -2, .dpi = 96 };
@@ -201,6 +264,7 @@ static const WCHAR s_alchemy_warning[] =
 #define SETTINGS_VERSION_LABEL L"v" WIDEN_LITERAL(ASCIIWALL_VERSION)
 #endif
 static const WCHAR s_subtitle[] = SETTINGS_VERSION_LABEL;
+static const WCHAR s_version_action[] = SETTINGS_VERSION_LABEL L". Check for updates";
 static const WCHAR s_check_prompt[] = L"Click to check for updates";
 static const WCHAR s_auto_update_label[] = L"Check for and install updates automatically";
 static HWND s_store_notice;
@@ -215,7 +279,7 @@ static void update_interaction_label(void);
 static void configure_section_presets(int page);
 static void apply_composition(void);
 static void show_monitor_controls(BOOL visible);
-static void refresh_monitor_rows(BOOL preserve);
+static void refresh_monitor_rows(BOOL preserve, DisplayRead *read, BOOL editor_kept);
 static void set_page_heading(int page);
 
 static void update_effect_dependencies(void);
@@ -343,7 +407,7 @@ static void update_effect_dependencies(void) {
 }
 
 static void refresh_discover_variant(void) {
-    preview_variant(&s_preview, s_discover.entry, &s_discover.drafts.entries[s_discover.entry].edited);
+    preview_variant(&s_preview, s_window, s_discover.entry, &s_discover.drafts.entries[s_discover.entry].edited);
     InvalidateRect(s_discover.image, NULL, FALSE);
 }
 
@@ -355,7 +419,7 @@ static BOOL render_snapshot(void) {
         .lights = SendMessageW(s_tree_lights, BM_GETCHECK, 0, 0) == BST_CHECKED,
         .permanent_trails = SendMessageW(s_ground_trace_permanent, BM_GETCHECK, 0, 0) == BST_CHECKED,
     };
-    return preview_render(&s_preview, s_instance, &draft, choices);
+    return preview_render(&s_preview, s_window, s_instance, &draft, choices);
 }
 
 static void discard_snapshot(void) {
@@ -525,14 +589,15 @@ static void schedule_preview(void) {
 }
 
 static void refresh_preview(void) {
-    if (!preview_timer_ready(&s_preview, s_window)) return;
     if (!campfire_detail() || s_monitors.custom_scene) return;
-    if (!render_snapshot()) {
+    if (s_preview.job) {
+        if (preview_publish(&s_preview, s_window)) {
+            update_caption();
+            InvalidateRect(s_discover.image, NULL, FALSE);
+        } else if (!s_preview.job) settings_set_text(s_discover.caption, L"Could not update preview");
+    } else if (preview_timer_ready(&s_preview, s_window) && !render_snapshot()) {
         settings_set_text(s_discover.caption, L"Could not update preview");
-        return;
     }
-    update_caption();
-    InvalidateRect(s_discover.image, NULL, FALSE);
 }
 
 static void update_library_header(void) {
@@ -557,8 +622,8 @@ static void update_library_header(void) {
     ShowWindow(s_discover.arrangement, bouquet ? SW_SHOWNA : SW_HIDE);
     ShowWindow(s_discover.flowers, bouquet ? SW_SHOWNA : SW_HIDE);
     if (!camp || custom) discard_snapshot();
-    else if (!s_preview.snapshot && !s_preview.due) {
-        // Draw before showing the image. Only subsequent edits need debouncing.
+    else if (!s_preview.snapshot && !s_preview.due && !s_preview.job) {
+        // Show the poster while the first draft is being prepared.
         render_snapshot();
         InvalidateRect(s_discover.image, NULL, FALSE);
     }
@@ -675,9 +740,17 @@ static void show_discover_controls(BOOL visible) {
     ShowWindow(s_discover.weather_restore, assigned && weather ? SW_SHOW : SW_HIDE);
 }
 
-// Native controls can draw directly while being shown or changing selection.
+#define PRESET_TIMER 20
+static PresetJob *s_preset_job;
+static unsigned s_editor_revision, s_import_revision;
+
+static BOOL exporting_preset(void) {
+    return s_preset_job && s_preset_job->operation == PRESET_WRITE;
+}
+
 // Keep the old page on screen until the new children have their final bounds.
 static void begin_page_change(void) {
+    ++s_editor_revision;
     SendMessageW(s_viewport, WM_SETREDRAW, FALSE, 0);
 }
 
@@ -805,6 +878,39 @@ static SettingsCustomPresets custom_presets(void) {
     return (SettingsCustomPresets){ s_window, s_custom_presets, s_custom_load, s_ini, &s_draft, navigation_pages };
 }
 
+static void start_preset(PresetOperation operation, BOOL browse) {
+    if (s_preset_job && (s_preset_job->operation != PRESET_LIST || operation == PRESET_LIST)) return;
+    if (operation == PRESET_LIST) s_list_loaded = FALSE;
+    WCHAR path[MAX_PATH] = L"";
+    if (operation == PRESET_LIST) wcscpy(path, s_ini);
+    else if (!settings_custom_choose(custom_presets(), operation == PRESET_WRITE, browse, path)) return;
+    PresetJob *job = calloc(1, sizeof *job);
+    if (!job) {
+        show_page_hint(L"Could not start preset operation.");
+        return;
+    }
+    job->notify = s_window;
+    job->operation = operation;
+    wcscpy(job->path, path);
+    job->draft = s_draft;
+    job->choices = draft_choices();
+    job->references = 2;
+    if (!SetTimer(s_window, PRESET_TIMER, 150, NULL) ||
+        !QueueUserWorkItem(settings_custom_worker, job, WT_EXECUTEDEFAULT)) {
+        if (!s_preset_job) KillTimer(s_window, PRESET_TIMER);
+        free(job);
+        show_page_hint(L"Could not start preset operation.");
+        return;
+    }
+    settings_custom_release(s_preset_job);
+    s_preset_job = job;
+    s_import_revision = s_editor_revision;
+    EnableWindow(s_custom_presets, FALSE);
+    EnableWindow(s_custom_load, FALSE);
+    EnableWindow(s_custom_open, operation == PRESET_LIST);
+    EnableWindow(s_custom_save, operation == PRESET_LIST);
+}
+
 static void show_page(int page) {
     if (page < 0 || page >= PAGE_COUNT) return;
     int requested = page;
@@ -824,7 +930,7 @@ static void show_page(int page) {
     search_ui_clear(&s_search);
     set_page_heading(page);
     show_page_controls(page);
-    if (page == PAGE_PRESETS) settings_custom_reload(custom_presets());
+    if (page == PAGE_PRESETS) start_preset(PRESET_LIST, FALSE);
     search_ui_hide(&s_search);
     if (!catalog_detail()) SetWindowTextW(s_hint, page_hint(page));
     update_effect_dependencies();
@@ -1017,6 +1123,7 @@ static void keep_current_draft(void) {
 }
 
 static void activate_scene_draft(void) {
+    ++s_editor_revision;
     sync_scene_controls(monitors_activate(&s_monitors, s_ini, &s_draft));
     clear_preset_selection();
     initialize_search_targets();
@@ -1027,8 +1134,12 @@ static void set_page_heading(int page) {
     SetWindowTextW(s_heading, campfire_detail() ? wallpaper_item(0).title : name);
 }
 
-static void refresh_monitor_rows(BOOL preserve) {
-    int hz = primary_refresh_hz();
+static void refresh_monitor_rows(BOOL preserve, DisplayRead *read, BOOL editor_kept) {
+    if (!read->ready) {
+        if (editor_kept) activate_scene_draft();
+        return;
+    }
+    int hz = read->hz;
     if (hz != settings_definitions[SETTING_FPS].max) {
         settings_set_refresh_rate(hz);
         for (int i = SETTING_FPS; i <= SETTING_FPS_BATTERY; i++) {
@@ -1040,7 +1151,14 @@ static void refresh_monitor_rows(BOOL preserve) {
             settings_value_sync(&s_values, i);
         }
     }
-    if (!monitors_refresh(&s_monitors, s_ini, preserve, &s_draft, draft_choices())) return;
+    BOOL updated = monitors_refresh(&s_monitors, read->profiles, read->displays, preserve,
+                                    editor_kept ? NULL : &s_draft, draft_choices());
+    read->profiles = (MonitorProfiles){0};
+    read->displays = (DesktopDisplays){0};
+    if (!updated) {
+        if (editor_kept) activate_scene_draft();
+        return;
+    }
     EnableWindow(s_navigation.rail[CATEGORY_MONITORS], s_monitors.available);
     if (s_monitors.tooltip) SendMessageW(s_monitors.tooltip, TTM_ACTIVATE, !s_monitors.available, 0);
     activate_scene_draft();
@@ -1064,7 +1182,10 @@ static void update_draft_status(const WCHAR *message) {
     if (!s_status) return;
     if (s_alchemy.save_draft) cancel_alchemy_start();
     keep_current_draft();
-    BOOL dirty = pending_edits(FALSE);
+    // An edit back to the old baseline can still need saving while that
+    // baseline is about to be replaced by an in-flight Save all.
+    BOOL dirty = pending_edits(FALSE) || (s_writing && s_writing->write.all &&
+        InterlockedCompareExchange(&s_writing->done, 0, 0) != 2);
     settings_set_text(s_status, message ? message : s_monitors.target_lost ? L"Choose a connected display" :
                    dirty ? L"Unsaved changes" : L"");
     EnableWindow(s_save, dirty);
@@ -1110,6 +1231,158 @@ static void reload_with_alchemy(LegacyVisualizer *visualizer) {
     }
 }
 
+static void read_display_data(DisplayRead *read) {
+    read->hz = primary_refresh_hz();
+    read->ready = (read->displays.items || desktop_displays_read(&read->displays)) &&
+        monitor_profiles_read(read->ini, &read->profiles);
+}
+
+static void clear_display_data(DisplayRead *read) {
+    desktop_displays_free(&read->displays);
+    monitor_profiles_free(&read->profiles);
+}
+
+static void release_display_read(DisplayRead *read) {
+    if (!read || InterlockedDecrement(&read->references)) return;
+    clear_display_data(read);
+    free(read);
+}
+
+static DWORD WINAPI enumerate_displays(void *context) {
+    DisplayRead *read = context;
+    read_display_data(read);
+    InterlockedExchange(&read->done, TRUE);
+    release_display_read(read);
+    return 0;
+}
+
+static void release_save(PendingSave *save) {
+    if (InterlockedDecrement(&save->references)) return;
+    legacy_visualizer_destroy(save->prepared);
+    desktop_displays_free(&save->write.displays);
+    clear_display_data(&save->refresh);
+    if (save->original) free(save->original->monitors.rows);
+    free(save->original);
+    free(save->write.monitors.rows);
+    free(save);
+}
+
+static DWORD WINAPI persist_settings(void *context) {
+    PendingSave *save = context;
+    SettingsWrite *write = &save->write;
+    actions_write(write);
+    if (!write->error) {
+        wcscpy(save->refresh.ini, write->ini);
+        save->refresh.displays = write->displays;
+        write->displays = (DesktopDisplays){0};
+        read_display_data(&save->refresh);
+    }
+    if (!write->error && write->all) {
+        save->startup_saved = !save->set_startup || save->set_startup(write->startup);
+        save->screensaver_saved = !save->set_saver || save->set_saver(write->screensaver);
+    }
+    InterlockedExchange(&save->done, TRUE);
+    PostMessageW(save->window, WM_SAVE_READY, 0, 0);
+    release_save(save);
+    return 0;
+}
+
+static void start_write(PendingSave *save) {
+    InterlockedIncrement(&save->references);
+    save->window = s_window;
+    // Compare against the last completed write, including queued reversals.
+    if (save->write.startup == s_registration.startup) save->set_startup = NULL;
+    if (save->write.screensaver == s_registration.screensaver) save->set_saver = NULL;
+    if (!QueueUserWorkItem(persist_settings, save, WT_EXECUTEDEFAULT)) {
+        release_save(save);
+        save->write.error = L"Could not start saving settings. Your edits are still open.";
+        InterlockedExchange(&save->done, TRUE);
+        PostMessageW(save->window, WM_SAVE_READY, 0, 0);
+    }
+}
+
+// Compare only the newest intent. A, B, A is an ordered reversal.
+enum { SAVE_QUEUE_LIMIT = 8 };
+static BOOL duplicate_save(const PendingSave *last, const PendingSave *save) {
+    if (!last || !last->original || last->prepared || save->prepared ||
+        last->world_request != save->world_request) return FALSE;
+    const SettingsWrite *a = last->original, *b = &save->write;
+    SettingsMonitors m = a->monitors;
+    m.rows = b->monitors.rows;
+    return a->all == b->all && a->action == b->action && a->wallpaper == b->wallpaper &&
+        a->startup == b->startup && a->screensaver == b->screensaver && a->new_world == b->new_world &&
+        !memcmp(&a->camera, &b->camera, sizeof a->camera) && !memcmp(&a->drafts, &b->drafts, sizeof a->drafts) &&
+        !memcmp(&m, &b->monitors, sizeof m) && (!m.count ||
+        !memcmp(a->monitors.rows, m.rows, m.count * sizeof *m.rows));
+}
+
+static BOOL queue_save(BOOL all, unsigned wallpaper, WallpaperAction action, LegacyVisualizer *prepared) {
+    PendingSave *save = calloc(1, sizeof *save);
+    if (!save || !actions_snapshot(&save->write, s_ini, &s_monitors, &s_discover) ||
+        (!s_writing && !SetTimer(s_window, SAVE_TIMER, 100, NULL))) {
+        if (save) free(save->write.monitors.rows);
+        free(save);
+        update_draft_status(L"Could not start saving settings. Your edits are still open.");
+        return FALSE;
+    }
+    save->references = 1;
+    SettingsWrite *write = &save->write;
+    write->all = all;
+    write->wallpaper = wallpaper;
+    write->action = action;
+    if (!all && wallpaper == ID_DISCOVER_WORLD_WEATHER &&
+        !weather_map_camera(s_discover.weather_map, &write->camera)) {
+        if (!s_writing) KillTimer(s_window, SAVE_TIMER);
+        release_save(save);
+        show_page_hint(L"Wait for the map to open before setting the wallpaper.");
+        return FALSE;
+    }
+    write->startup = checked(s_run_at_startup);
+    write->screensaver = checked(s_screensaver_enabled);
+    save->set_startup = s_registration.set_startup;
+    save->set_saver = s_registration.set_screensaver;
+    save->world_request = s_world_request;
+    save->prepared = prepared;
+    PendingSave *last = NULL;
+    unsigned depth = 0;
+    for (PendingSave *p = s_writing; p; p = p->next) {
+        last = p;
+        depth++;
+    }
+    if (duplicate_save(last, save)) {
+        release_save(save);
+        return TRUE;
+    }
+    if (depth >= SAVE_QUEUE_LIMIT) {
+        save->prepared = NULL;
+        release_save(save);
+        SetWindowTextW(s_status, L"Save queue full. Wait for a save to finish and try again.");
+        show_page_hint(L"Save queue full. Try again after a save finishes.");
+        return FALSE;
+    }
+    // Readback mutates the writer's copy. Retain one independent comparison key.
+    save->original = malloc(sizeof *write);
+    if (save->original) {
+        *save->original = *write;
+        if (!actions_snapshot(save->original, s_ini, &s_monitors, &s_discover)) {
+            free(save->original);
+            save->original = NULL;
+        }
+    }
+    if (last) {
+        if (last->original) free(last->original->monitors.rows);
+        free(last->original);
+        last->original = NULL;
+        last->next = save;
+    } else s_writing = save;
+    if (save == s_writing) {
+        if (s_display_read) s_display_read->obsolete = TRUE;
+        start_write(save);
+    }
+    SetWindowTextW(s_status, L"Saving...");
+    return TRUE;
+}
+
 static void save_settings_with_alchemy(LegacyVisualizer *prepared) {
     HWND focus = GetFocus();
     int focused_index = focus ? GetDlgCtrlID(focus) - ID_VALUE_BASE : -1;
@@ -1129,25 +1402,18 @@ static void save_settings_with_alchemy(LegacyVisualizer *prepared) {
         }
         return;
     }
-    SettingsSaveResult result = actions_save_all(s_ini, &s_monitors, &s_discover, &s_registration,
-                                                  checked(s_run_at_startup), checked(s_screensaver_enabled));
-    if (!result.saved) {
-        legacy_visualizer_destroy(prepared);
-        MessageBoxW(s_window, L"Could not save settings.ini. Your latest changes are still open in Settings.",
-                    L"AsciiWall settings", MB_OK | MB_ICONERROR);
-        return;
+    if (!queue_save(TRUE, 0, WALLPAPER_SET, prepared)) legacy_visualizer_destroy(prepared);
+}
+
+static void finish_save_all(PendingSave *save, BOOL was_auto_update) {
+    SettingsWrite *write = &save->write;
+    BOOL startup_saved = save->startup_saved, screensaver_saved = save->screensaver_saved;
+    if (save->set_startup) {
+        if (startup_saved) s_registration.startup = write->startup;
+        else if (checked(s_run_at_startup) == write->startup)
+            SendMessageW(s_run_at_startup, BM_SETCHECK, s_registration.startup ? BST_CHECKED : BST_UNCHECKED, 0);
     }
-    BOOL startup_saved = result.startup_saved, screensaver_saved = result.screensaver_saved;
-    if (!startup_saved)
-        SendMessageW(s_run_at_startup, BM_SETCHECK, s_registration.startup ? BST_CHECKED : BST_UNCHECKED, 0);
-    reload_with_alchemy(prepared);
-    BOOL was_auto_update = s_draft.saved_choices.automatic_updates;
-    read_settings_draft();
-    settings_remember_draft(&s_draft, draft_choices());
-    s_monitors.shared = s_draft;
-    s_monitors.shared_choices = draft_choices();
-    refresh_monitor_rows(FALSE);
-    s_discover.drafts = (DiscoverDrafts){0};
+    if (save->set_saver && screensaver_saved) s_registration.screensaver = write->screensaver;
     show_monitor_controls(s_navigation.page == PAGE_MONITORS && s_navigation.category != CATEGORY_SEARCH);
     if (s_navigation.category == CATEGORY_SEARCH) update_search_results();
     else if (s_navigation.category == CATEGORY_DISCOVER) {
@@ -1164,7 +1430,7 @@ static void save_settings_with_alchemy(LegacyVisualizer *prepared) {
     if (was_auto_update && !s_draft.saved_choices.automatic_updates && !s_manual_update) store_update_cancel(s_window);
     update_library_header();
     if (catalog_detail()) arrange_window(PAGE_DISCOVER);
-    update_draft_status(startup_saved && screensaver_saved ? L"Saved" : NULL);
+    update_draft_status(startup_saved && screensaver_saved && !pending_edits(FALSE) ? L"Saved" : NULL);
     if (!startup_saved || !screensaver_saved) {
         const WCHAR *message = !startup_saved && !screensaver_saved
             ? L"Settings were saved, but the Windows startup and screensaver options could not both be updated."
@@ -1363,7 +1629,7 @@ static void update_interaction_label(void) {
 static void build_store_version(HWND h) {
     if (!store_update_supported() ||
         !create_child(h, &s_store_version, 0, L"BUTTON",
-                      SETTINGS_VERSION_LABEL L". Check for updates",
+                      s_version_action,
                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 167, 15, 103, 34, ID_STORE_CHECK)) return;
 
     s_store_tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
@@ -1377,8 +1643,28 @@ static void build_store_version(HWND h) {
     }
 }
 
+static const WCHAR *store_version_label(void) {
+    static const WCHAR *const frames[] = { L"Checking...", L"Checking.", L"Checking..", L"Checking..." };
+    return s_manual_update ? frames[s_check_dots] : s_subtitle;
+}
+
 static void show_store_update(HWND window, StoreUpdateState result) {
-    if (window != s_window || result == STORE_UPDATE_IDLE || result == STORE_UPDATE_CHECKING) return;
+    if (window != s_window || result == STORE_UPDATE_IDLE) return;
+    if (result == STORE_UPDATE_CHECKING) {
+        // The Store poll drives the animation. Zero keeps all three dots still.
+        if (s_manual_update && s_check_dots) {
+            s_check_dots = s_check_dots % 3 + 1;
+            InvalidateRect(s_store_version, NULL, FALSE);
+        }
+        return;
+    }
+    BOOL manual = s_manual_update;
+    if (manual) {
+        s_manual_update = FALSE;
+        SetWindowTextW(s_store_version, s_version_action);
+        SendMessageW(s_store_tooltip, TTM_ACTIVATE, TRUE, 0);
+        InvalidateRect(s_store_version, NULL, FALSE);
+    }
     if (s_store_notice) {
         EnableWindow(window, TRUE);
         DestroyWindow(s_store_notice);
@@ -1386,16 +1672,29 @@ static void show_store_update(HWND window, StoreUpdateState result) {
         if (result == STORE_UPDATE_INSTALLED) return;
     }
     if (result == STORE_UPDATE_READY) {
-        s_manual_update = FALSE;
         if (settings_store_notice(s_instance, window, &s_store_notice)) return;
         store_update_cancel(window);
         result = STORE_UPDATE_DEFERRED;
     }
-    BOOL manual = s_manual_update;
-    s_manual_update = FALSE;
     if (!manual && result != STORE_UPDATE_DEFERRED && result != STORE_UPDATE_DRAFT_PENDING) return;
 
     settings_store_feedback(s_instance, window, result);
+}
+
+static void begin_manual_update(HWND h) {
+    StoreUpdateState result = store_update_begin(h, TRUE);
+    if (result == STORE_UPDATE_IDLE) return;
+    s_manual_update = TRUE;
+    if (result == STORE_UPDATE_CHECKING) {
+        BOOL animate = FALSE;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
+        s_check_dots = animate ? 1 : 0;
+        SendMessageW(s_store_tooltip, TTM_ACTIVATE, FALSE, 0);
+        SetWindowTextW(s_store_version, L"Checking for updates");
+        InvalidateRect(s_store_version, NULL, FALSE);
+    } else {
+        show_store_update(h, result);
+    }
 }
 
 static void show_monitor_controls(BOOL visible) {
@@ -1431,21 +1730,18 @@ static void set_wallpaper_draft(unsigned wallpaper) {
 
 static BOOL apply_wallpaper(unsigned wallpaper, WallpaperAction action, LegacyVisualizer *prepared) {
     if (!s_monitors.target_lost && s_monitors.selected < s_monitors.active_count) keep_current_draft();
-    SettingsApplyResult applied = actions_apply(s_ini, &s_monitors, &s_discover, &s_draft, draft_choices(),
-        wallpaper, action, prepared && s_monitors.saved_share != s_alchemy.shared);
-    if (applied.error) {
-        show_page_hint(applied.error);
-        if (catalog_detail()) arrange_window(PAGE_DISCOVER);
+    if (prepared && s_monitors.saved_share != s_alchemy.shared) {
+        show_page_hint(L"Display mode changed. Check Displays and try again.");
         return FALSE;
     }
-    if (applied.refresh_options) {
+    return queue_save(FALSE, wallpaper, action, prepared);
+}
+
+static void finish_apply(WallpaperAction action) {
+    if (catalog_detail()) {
         settings_options_configure(&s_discover, s_ini);
         refresh_discover_variant();
     }
-    if (applied.enable_wallpaper) SendMessageW(s_wallpaper_enabled, BM_SETCHECK, BST_CHECKED, 0);
-    reload_with_alchemy(prepared);
-    refresh_monitor_rows(TRUE);
-    if (applied.merge_scene) sync_scene_controls(actions_merge_scene(s_ini, &s_monitors, &s_draft, draft_choices()));
     if (s_navigation.category == CATEGORY_DISCOVER) show_discover_controls(TRUE);
     else show_page_hint(page_hint(s_navigation.page));
     update_draft_status(NULL);
@@ -1453,7 +1749,69 @@ static BOOL apply_wallpaper(unsigned wallpaper, WallpaperAction action, LegacyVi
     if (catalog_detail()) arrange_window(PAGE_DISCOVER);
     if (!IsWindowEnabled(s_save))
         SetWindowTextW(s_status, action == WALLPAPER_SAVE_TUNING ? L"Changes saved" : L"Wallpaper applied");
-    return TRUE;
+}
+
+static void accept_write(PendingSave *save) {
+    SettingsWrite *write = &save->write;
+    BOOL was_auto_update = s_draft.saved_choices.automatic_updates;
+    HWND focus = GetFocus();
+    int index = focus ? GetDlgCtrlID(focus) - ID_VALUE_BASE : -1;
+    if (index >= 0 && index < SETTING_COUNT && s_controls[index].track &&
+        focus == s_controls[index].value_hwnd) commit_value_edit(index);
+    keep_current_draft();
+    actions_accept(write, &s_monitors, &s_discover.drafts);
+    if (!s_auto_update) s_monitors.shared.saved_choices.automatic_updates = FALSE;
+    BOOL world = write->new_world && (write->all || write->wallpaper == IDR_DISCOVER_WORLD);
+    if (world) {
+        discover_new_world();
+        if (s_world_request == save->world_request) s_discover.new_world_pending = FALSE;
+    }
+    for (PendingSave *next = save->next; next; next = next->next) {
+        actions_accept(write, &next->write.monitors, &next->write.drafts);
+        if (world && next->world_request == save->world_request) next->write.new_world = FALSE;
+    }
+    reload_with_alchemy(save->prepared);
+    save->prepared = NULL;
+    // The rebased monitor drafts already include any edits made during the write.
+    if (s_refresh_displays || !save->refresh.ready) {
+        activate_scene_draft();
+        SetTimer(s_window, MONITOR_REFRESH_TIMER, 40, NULL);
+    } else {
+        KillTimer(s_window, MONITOR_REFRESH_TIMER);
+        release_display_read(s_display_read);
+        s_display_read = NULL;
+        refresh_monitor_rows(TRUE, &save->refresh, TRUE);
+    }
+    if (write->all) finish_save_all(save, was_auto_update);
+    else finish_apply(write->action);
+}
+
+static void poll_write(HWND h) {
+    PendingSave *save = s_writing;
+    // Claim the completion once, even if a failure dialog pumps messages.
+    if (!save || InterlockedCompareExchange(&save->done, 2, 1) != 1) return;
+    InterlockedIncrement(&save->references);
+    if (save->write.error) {
+        s_close_after_save = s_exit_after_save = FALSE;
+        update_draft_status(NULL);
+        if (save->write.all) MessageBoxW(h, save->write.error, L"AsciiWall settings", MB_OK | MB_ICONERROR);
+        else {
+            show_page_hint(save->write.error);
+            if (catalog_detail()) arrange_window(PAGE_DISCOVER);
+        }
+    } else accept_write(save);
+    BOOL closed = s_writing != save;
+    release_save(save);
+    if (closed) return;
+    s_writing = save->next;
+    release_save(save);
+    if (s_writing) start_write(s_writing);
+    else KillTimer(h, SAVE_TIMER);
+    if (!s_writing && !exporting_preset() && s_close_after_save) {
+        HWND owner = s_exit_after_save ? GetWindow(h, GW_OWNER) : NULL;
+        DestroyWindow(h);
+        if (owner) PostMessageW(owner, WM_CLOSE, 0, 0);
+    }
 }
 
 static void set_discover_wallpaper(unsigned wallpaper) {
@@ -1813,7 +2171,8 @@ static BOOL build_controls(HWND h) {
 
     SendMessageW(s_run_at_startup, BM_SETCHECK, s_registration.startup ? BST_CHECKED : BST_UNCHECKED, 0);
     if (!s_registration.set_startup) {
-        SetWindowTextW(s_run_at_startup, ASCIIWALL_DEV ? L"Run at Windows startup (disabled in DEV)" :
+        SetWindowTextW(s_run_at_startup, s_pending_startup ? L"Run at Windows startup (checking...)" :
+                       ASCIIWALL_DEV ? L"Run at Windows startup (disabled in DEV)" :
                        L"Run at Windows startup (unavailable)");
         EnableWindow(s_run_at_startup, FALSE);
     }
@@ -1856,7 +2215,11 @@ static BOOL build_controls(HWND h) {
     s_monitors.shared = s_draft;
     s_monitors.shared_choices = draft_choices();
     EnableWindow(s_navigation.rail[CATEGORY_MONITORS], FALSE);
-    refresh_monitor_rows(FALSE);
+    DisplayRead initial = {0};
+    wcscpy(initial.ini, s_ini);
+    read_display_data(&initial);
+    refresh_monitor_rows(FALSE, &initial, FALSE);
+    clear_display_data(&initial);
     initialize_search_targets();
     s_ready = TRUE;
     show_page(PAGE_DISCOVER);
@@ -1919,7 +2282,7 @@ static BOOL draw_button(const DRAWITEMSTRUCT *item) {
             .description = card.description, .preset = card.style,
             .active = preset == s_selected_preset };
     } else if (id == ID_STORE_CHECK) {
-        button = (SettingsButton){ .kind = SETTINGS_VERSION_LINK, .label = s_subtitle };
+        button = (SettingsButton){ .kind = SETTINGS_VERSION_LINK, .label = store_version_label() };
     } else {
         return FALSE;
     }
@@ -2251,6 +2614,7 @@ static BOOL handle_wallpaper_command(int id, int notification, HWND source) {
 static BOOL handle_discover_option_command(int id, int notification, HWND source) {
     if (s_navigation.page == PAGE_DISCOVER && notification == BN_CLICKED && id == ID_DISCOVER_NEW_WORLD &&
         s_discover.detail && discover_wallpaper_id(s_discover.entry) == IDR_DISCOVER_WORLD) {
+        ++s_world_request;
         s_discover.new_world_pending = TRUE;
         update_draft_status(L"New world pending");
         return TRUE;
@@ -2443,16 +2807,12 @@ static void handle_button_click(HWND h, int id, HWND source) {
         return;
     }
     case ID_CUSTOM_SAVE:
-        if (settings_custom_save(custom_presets(), draft_choices()))
-            show_page_hint(L"Preset saved. Use Open file to load a shared preset.");
+        start_preset(PRESET_WRITE, TRUE);
         return;
     case ID_CUSTOM_OPEN:
-    case ID_CUSTOM_LOAD: {
-        PresetDraft preset;
-        if (settings_custom_open(custom_presets(), id == ID_CUSTOM_OPEN, &preset))
-            apply_preset_draft(&preset);
+    case ID_CUSTOM_LOAD:
+        start_preset(PRESET_READ, id == ID_CUSTOM_OPEN);
         return;
-    }
     case ID_RANDOMIZE:
         defaults_randomize(&s_builtin, &s_draft);
         update_effect_dependencies();
@@ -2483,11 +2843,9 @@ static void handle_button_click(HWND h, int id, HWND source) {
                         L"AsciiWall", MB_OK | MB_ICONERROR);
         return;
     case ID_STORE_CHECK:
-        if (source != s_store_version) return;
-        s_manual_update = TRUE;
-        show_store_update(h, store_update_begin(h, TRUE));
+        if (source == s_store_version && !s_manual_update) begin_manual_update(h);
         return;
-    case ID_CLOSE: DestroyWindow(h); return;
+    case ID_CLOSE: settings_ui_close(); return;
     case ID_TREE_LIGHTS:
     case ID_MOUSE_INTERACTIONS:
     case ID_GROUND_TRACE_PERMANENT:
@@ -2542,6 +2900,20 @@ static void handle_settings_command(HWND h, WPARAM w, LPARAM l) {
 
 // Stop callbacks while child windows and their handles are still available.
 static void stop_window_services(HWND h) {
+    release_display_read(s_display_read);
+    s_display_read = NULL;
+    s_list_loaded = s_list_available = FALSE;
+    KillTimer(h, PRESET_TIMER);
+    settings_custom_release(s_preset_job);
+    s_preset_job = NULL;
+    KillTimer(h, SAVE_TIMER);
+    preview_clear_variant(&s_preview);
+    while (s_writing) {
+        PendingSave *save = s_writing;
+        s_writing = save->next;
+        release_save(save);
+    }
+    s_close_after_save = s_exit_after_save = s_refresh_displays = FALSE;
     s_ready = FALSE;
     if (s_store_notice) DestroyWindow(s_store_notice);
     s_store_notice = NULL;
@@ -2603,7 +2975,53 @@ static BOOL draw_window_item(UINT_PTR w, const DRAWITEMSTRUCT *item) {
     return draw_button(item);
 }
 
+static BOOL import_current(const PresetJob *job) {
+    SettingsChoices choices = draft_choices();
+    return s_navigation.page == PAGE_PRESETS && s_import_revision == s_editor_revision &&
+        !memcmp(&job->draft, &s_draft, sizeof s_draft) &&
+        !memcmp(&choices, &job->choices, sizeof choices);
+}
+
+static void finish_preset(HWND h) {
+    PresetJob *job = s_preset_job;
+    if (!job || !InterlockedCompareExchange(&job->done, 0, 0)) return;
+    KillTimer(h, PRESET_TIMER);
+    s_preset_job = NULL;
+    EnableWindow(s_custom_open, TRUE);
+    EnableWindow(s_custom_save, TRUE);
+    if (job->operation == PRESET_LIST) {
+        settings_custom_list(custom_presets(), job);
+        s_list_available = job->count != 0;
+        s_list_loaded = TRUE;
+    } else if (job->operation == PRESET_WRITE) {
+        if (!job->success) {
+            s_close_after_save = s_exit_after_save = FALSE;
+            MessageBoxW(h, L"Could not save the preset.", L"Save preset", MB_OK | MB_ICONERROR);
+        } else if (s_navigation.page == PAGE_PRESETS) show_page_hint(L"Preset saved.");
+    } else if (import_current(job)) {
+        if (!job->success)
+            MessageBoxW(h, L"This file is not a valid AsciiWall preset.", L"Open preset", MB_OK | MB_ICONWARNING);
+        else if (settings_custom_confirm(custom_presets(), job->result) && h == s_window && import_current(job))
+            apply_preset_draft(&job->result);
+    }
+    if (h == s_window && s_close_after_save && !s_writing) {
+        HWND owner = s_exit_after_save ? GetWindow(h, GW_OWNER) : NULL;
+        DestroyWindow(h);
+        if (owner) PostMessageW(owner, WM_CLOSE, 0, 0);
+    } else if (h == s_window && job->operation == PRESET_READ && s_list_loaded) {
+        EnableWindow(s_custom_presets, s_list_available);
+        EnableWindow(s_custom_load, s_list_available);
+    } else if (h == s_window && job->operation != PRESET_LIST) start_preset(PRESET_LIST, FALSE);
+    settings_custom_release(job);
+}
+
 static BOOL handle_window_timer(HWND h, UINT_PTR timer) {
+    if (timer == PRESET_TIMER) { finish_preset(h); return TRUE; }
+    if (timer == BOUQUET_TIMER) {
+        if (preview_bouquet_ready(&s_preview, h)) InvalidateRect(s_discover.image, NULL, FALSE);
+        return TRUE;
+    }
+    if (timer == SAVE_TIMER) { poll_write(h); return TRUE; }
     if (timer == CAMPFIRE_PREVIEW_TIMER) { refresh_preview(); return TRUE; }
     if (timer == ALCHEMY_START_TIMER) { poll_alchemy_start(); return TRUE; }
     if (timer == DISCOVER_WORLD_TIMER) {
@@ -2613,9 +3031,35 @@ static BOOL handle_window_timer(HWND h, UINT_PTR timer) {
     }
     if (timer == MONITOR_IDENTIFY_TIMER) { monitors_hide_identifiers(&s_monitors, s_window); return TRUE; }
     if (timer == MONITOR_REFRESH_TIMER) {
+        if (s_writing) { s_refresh_displays = TRUE; return TRUE; }
         if (s_monitors.choosing_assignment) return TRUE;
+        if (s_display_read && !InterlockedCompareExchange(&s_display_read->done, 0, 0)) return TRUE;
+        if (s_display_read && s_display_read->obsolete) {
+            release_display_read(s_display_read);
+            s_display_read = NULL;
+        }
+        if (!s_display_read) {
+            DisplayRead *read = calloc(1, sizeof *read);
+            if (read) {
+                wcscpy(read->ini, s_ini);
+                read->references = 2;
+                if (SetTimer(h, MONITOR_REFRESH_TIMER, 40, NULL) &&
+                    QueueUserWorkItem(enumerate_displays, read, WT_EXECUTEDEFAULT)) {
+                    s_display_read = read;
+                    return TRUE;
+                }
+                free(read);
+            }
+            KillTimer(h, MONITOR_REFRESH_TIMER);
+            return TRUE;
+        }
         KillTimer(h, MONITOR_REFRESH_TIMER);
-        refresh_monitor_rows(TRUE);
+        DisplayRead *read = s_display_read;
+        s_display_read = NULL;
+        s_refresh_displays = FALSE;
+        refresh_monitor_rows(TRUE, read, FALSE);
+        release_display_read(read);
+        if (bouquet_detail_open()) refresh_discover_variant();
         if (s_navigation.category == CATEGORY_SEARCH) update_search_results();
         else if (s_navigation.page == PAGE_MONITORS && !s_monitors.available)
             show_page(s_navigation.page);
@@ -2644,6 +3088,18 @@ static void handle_slider(HWND source, int action) {
 
 static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
+    case WM_PRESET_READY:
+        if (h == s_window) finish_preset(h);
+        return 0;
+    case WM_BOUQUET_READY:
+        if (h == s_window) handle_window_timer(h, BOUQUET_TIMER);
+        return 0;
+    case WM_SAVE_READY:
+        if (h == s_window) poll_write(h);
+        return 0;
+    case WM_STARTUP_RESULT:
+        if (h == s_window && w == s_startup_generation && s_pending_startup) finish_startup_query(l);
+        return 0;
     case WM_CREATE:
         s_window = h;
         s_keyboard_focus = FALSE;
@@ -2681,6 +3137,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_SIZE:
         if (w != SIZE_MINIMIZED && s_ready) {
+            if (s_preview.job) schedule_preview();
             arrange_window(active_page());
             // Moved children can inherit pixels from their former neighbours.
             RedrawWindow(h, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
@@ -2694,7 +3151,11 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         reflow(h, MonitorFromRect((RECT *)l, MONITOR_DEFAULTTONEAREST), HIWORD(w), (RECT *)l);
         return 0;
     case WM_DEVICECHANGE:
-        if (w == DBT_DEVNODES_CHANGED) SetTimer(h, MONITOR_REFRESH_TIMER, 200, NULL);
+        if (w == DBT_DEVNODES_CHANGED) {
+            if (s_display_read) s_display_read->obsolete = TRUE;
+            if (s_writing) s_refresh_displays = TRUE;
+            SetTimer(h, MONITOR_REFRESH_TIMER, 200, NULL);
+        }
         return TRUE;
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
@@ -2703,6 +3164,8 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         update_contrast();
         if (m == WM_DISPLAYCHANGE || (m == WM_SETTINGCHANGE && w == SPI_SETWORKAREA)) {
             monitors_hide_identifiers(&s_monitors, s_window);
+            if (s_display_read) s_display_read->obsolete = TRUE;
+            if (s_writing) s_refresh_displays = TRUE;
             SetTimer(h, MONITOR_REFRESH_TIMER, 200, NULL);
             RECT current;
             if (GetWindowRect(h, &current)) {
@@ -2767,7 +3230,7 @@ static LRESULT CALLBACK settings_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         handle_settings_command(h, w, l);
         return 0;
     case WM_CLOSE:
-        DestroyWindow(h);
+        settings_ui_close();
         return 0;
     case WM_ENDSESSION:
         if (w && (l & ENDSESSION_CLOSEAPP) && !GetWindow(h, GW_OWNER)) DestroyWindow(h);
@@ -2808,7 +3271,7 @@ BOOL settings_ui_init(HINSTANCE instance) {
 }
 
 HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
-                      SettingsStartupFn set_startup, BOOL startup_enabled,
+                      SettingsStartupFn set_startup, SettingsStartupQuery query_startup,
                       SettingsScreensaverFn set_screensaver, BOOL screensaver_enabled,
                       SettingsScreensaverStartFn start_screensaver, const SettingsDiscoverActions *discover) {
     if (s_window) {
@@ -2820,11 +3283,13 @@ HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
     settings_set_refresh_rate(primary_refresh_hz());
     s_ini = ini;
     s_reload = reload;
-    s_registration.set_startup = set_startup;
+    ++s_startup_generation;
+    s_pending_startup = query_startup ? set_startup : NULL;
+    s_registration.set_startup = query_startup ? NULL : set_startup;
     s_registration.set_screensaver = set_screensaver;
     s_start_screensaver_now = start_screensaver;
     s_discover_actions = discover ? *discover : (SettingsDiscoverActions){0};
-    s_registration.startup = startup_enabled;
+    s_registration.startup = FALSE;
     s_registration.screensaver = screensaver_enabled;
     srand(GetTickCount() ^ GetCurrentProcessId());
     POINT cursor = {0};
@@ -2844,6 +3309,14 @@ HWND settings_ui_show(HWND owner, const WCHAR *ini, SettingsReloadFn reload,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(h, SW_SHOWNORMAL);
     UpdateWindow(h);
+    if (s_pending_startup) {
+        StartupQuery *request = malloc(sizeof *request);
+        if (request) *request = (StartupQuery){ h, s_startup_generation, query_startup };
+        if (!request || !QueueUserWorkItem(read_startup, request, WT_EXECUTEDEFAULT)) {
+            free(request);
+            finish_startup_query(-1);
+        }
+    }
     if (s_auto_update && s_draft.saved_choices.automatic_updates) store_update_begin(h, FALSE);
     return h;
 }
@@ -2854,8 +3327,15 @@ void settings_ui_open_screensaver(void) {
     SetFocus(s_registration.set_screensaver ? s_screensaver_enabled : s_start_screensaver);
 }
 
+BOOL settings_ui_defer_exit(void) {
+    if (!s_writing && !exporting_preset()) return FALSE;
+    s_exit_after_save = s_close_after_save = TRUE;
+    return TRUE;
+}
+
 void settings_ui_close(void) {
-    if (s_window) DestroyWindow(s_window);
+    if (s_writing || exporting_preset()) s_close_after_save = TRUE;
+    else if (s_window) DestroyWindow(s_window);
 }
 
 BOOL settings_ui_translate(MSG *message) {
@@ -2910,7 +3390,7 @@ BOOL settings_ui_translate(MSG *message) {
                 back_to_discover_gallery();
                 return TRUE;
             }
-            DestroyWindow(s_window);
+            settings_ui_close();
             return TRUE;
         }
         if (GetKeyState(VK_CONTROL) < 0) {

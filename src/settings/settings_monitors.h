@@ -40,7 +40,8 @@ typedef struct {
 BOOL monitor_individual_changed(const MonitorRow *row);
 void monitors_keep(SettingsMonitors *m, const SettingsDraft *draft, SettingsChoices choices);
 SettingsChoices monitors_activate(SettingsMonitors *m, const WCHAR *ini, SettingsDraft *draft);
-BOOL monitors_refresh(SettingsMonitors *m, const WCHAR *ini, BOOL preserve,
+// Consumes both lists from the same refresh.
+BOOL monitors_refresh(SettingsMonitors *m, MonitorProfiles profiles, DesktopDisplays displays, BOOL preserve,
                       const SettingsDraft *draft, SettingsChoices choices);
 BOOL monitor_drafts_changed(const SettingsMonitors *m, BOOL exclude_campfire);
 void monitors_release_accessibility(SettingsMonitors *m);

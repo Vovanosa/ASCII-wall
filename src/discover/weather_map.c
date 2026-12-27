@@ -63,7 +63,9 @@ typedef struct {
     HANDLE wake;
     HWND window;
     volatile LONG references;
-    BOOL notification_pending;
+    BOOL notification_pending, wallpaper;
+    struct WindBackdrop *packed;
+    uint64_t completed;
     MapFrame requested, presented;
     uint64_t requested_time, requested_stations_time, requested_revision, request_id;
     WeatherGrid grid;
@@ -82,7 +84,9 @@ typedef struct WeatherMap {
     HWND window;
     HWND status, reading;
     WCHAR current_reading[96];
-    MapSurface image, wind_image;
+    MapSurface wind_image;
+    RECT packed_plot;
+    HBITMAP fallback;
     MapBadges wind_badges;
     WindFlow *wind;
     WindBackdrop *wind_backdrop;
@@ -234,10 +238,20 @@ static void show_reading(WeatherMap *view, POINT point) {
 static void queue_preview(WeatherMap *view, RECT plot);
 static void update_wind_timer(WeatherMap *view);
 
+static BOOL wall_frame_visible(const WeatherMap *view, RECT plot) {
+    return view->wallpaper && view->wind_backdrop && EqualRect(&view->packed_plot, &plot);
+}
+
 static void invalidate_map(HWND map, WeatherMap *view) {
+    if (view->wallpaper && !view->wind_interval) {
+        view->dirty = TRUE;
+        return;
+    }
     if (view->preview) {
         RECT plot = plot_bounds(view);
         queue_preview(view, plot);
+        /* WM_MAP_FRAME will invalidate the plot when the replacement is ready. */
+        if (wall_frame_visible(view, plot)) return;
         InvalidateRect(map, &plot, FALSE);
         return;
     }
@@ -423,6 +437,7 @@ static void release_bitmap(MapSurface *surface) {
 static void release_surface(MapSurface *surface) {
     release_bitmap(surface);
     if (surface->dc) DeleteDC(surface->dc);
+    surface->dc = NULL;
 }
 
 static BOOL resize_surface(MapSurface *surface, int width, int height) {
@@ -534,6 +549,10 @@ static BOOL CALLBACK initialize_palette(PINIT_ONCE once, PVOID parameter, PVOID 
 }
 
 static void render_plot(MapSurface *surface, const MapFrame *frame, RECT canvas, const WeatherGrid *grid) {
+#ifdef ASCIIWALL_MONITOR_TEST
+    extern void observe_plot(void);
+    observe_plot();
+#endif
     double step_x = canvas.right / (frame->scale * surface->width);
     double step_y = canvas.bottom / (frame->scale * surface->height);
     /* Finish GDI access to the DIB before updating its pixels. */
@@ -1216,11 +1235,20 @@ static MapFrame map_frame(const WeatherMap *view, RECT plot) {
 
 static void release_preview(MapPreview *preview) {
     if (InterlockedDecrement(&preview->references)) return;
+    WeatherMap pending = { .wind_backdrop = preview->packed };
+    release_wind_backdrop(&pending);
     CloseHandle(preview->wake);
     free(preview);
 }
 
 static SRWLOCK preview_graphics_lock = SRWLOCK_INIT;
+
+static BOOL wall_request_current(MapPreview *preview, uint64_t request) {
+    AcquireSRWLockShared(&preview->lock);
+    BOOL current = preview->window && request == preview->request_id;
+    ReleaseSRWLockShared(&preview->lock);
+    return current;
+}
 
 static DWORD WINAPI render_preview(LPVOID context) {
     MapPreview *preview = context;
@@ -1228,6 +1256,7 @@ static DWORD WINAPI render_preview(LPVOID context) {
     WeatherGrid grid;
     WeatherDirections directions;
     WeatherObservations observations;
+    uint64_t revision = 0;
     WeatherLayer cached_layer = WEATHER_LAYER_COUNT;
     uint64_t direction_time = 0;
     uint64_t cached_time = 0, station_time = 0, last_request = 0;
@@ -1239,16 +1268,18 @@ static DWORD WINAPI render_preview(LPVOID context) {
         HWND window = preview->window;
         uint64_t request = preview->request_id;
         MapFrame frame = preview->requested;
-        if (cached_layer != frame.camera.layer || cached_time != preview->requested_time) {
+        BOOL changed = revision != preview->requested_revision;
+        revision = preview->requested_revision;
+        if (changed || cached_layer != frame.camera.layer || cached_time != preview->requested_time) {
             cached_layer = frame.camera.layer;
             cached_time = preview->requested_time;
             if (cached_time) grid = preview->grid;
         }
-        if (direction_time != preview->directions.valid_time) {
+        if (changed || direction_time != preview->directions.valid_time) {
             direction_time = preview->directions.valid_time;
             if (direction_time) directions = preview->directions;
         }
-        if (station_time != preview->requested_stations_time) {
+        if (changed || station_time != preview->requested_stations_time) {
             station_time = preview->requested_stations_time;
             if (station_time) observations = preview->observations;
         }
@@ -1261,29 +1292,65 @@ static DWORD WINAPI render_preview(LPVOID context) {
         /* Surround the visible map with enough of the next area to reuse it during a drag. */
         RECT canvas = { 0, 0, frame.plot.right + 2 * min(160, frame.plot.right / 6),
                              frame.plot.bottom + 2 * min(96, frame.plot.bottom / 6) };
-        if (!resize_surface(&back, canvas.right, canvas.bottom)) continue;
+        BOOL wall = preview->wallpaper;
+        if (wall) canvas = frame.plot;
         const WeatherGrid *data = cached_time ? &grid : NULL;
-        render_plot(&back, &frame, canvas, data);
+        if (!resize_surface(&back, canvas.right, canvas.bottom)) continue;
+        if (wall) {
+            double ratio = min(1.0, min(720.0 / canvas.right, 480.0 / canvas.bottom));
+            MapSurface base = {0};
+            if (!resize_surface(&base, (int)ceil(canvas.right * ratio), (int)ceil(canvas.bottom * ratio))) {
+                release_surface(&base);
+                release_surface(&back);
+                continue;
+            }
+            render_plot(&base, &frame, canvas, data);
+            if (!wall_request_current(preview, request)) {
+                release_surface(&base);
+                release_surface(&back);
+                continue;
+            }
+            StretchBlt(back.dc, 0, 0, canvas.right, canvas.bottom, base.dc, 0, 0, base.width, base.height, SRCCOPY);
+            GdiFlush();
+            release_surface(&base);
+        } else render_plot(&back, &frame, canvas, data);
         /* Recently closed previews can still be releasing their GDI+ resources. */
-        AcquireSRWLockExclusive(&preview_graphics_lock);
+        if (!wall) AcquireSRWLockExclusive(&preview_graphics_lock);
         AcquireSRWLockShared(&preview->lock);
         window = preview->window;
         ReleaseSRWLockShared(&preview->lock);
         if (!window) {
-            ReleaseSRWLockExclusive(&preview_graphics_lock);
+            if (!wall) ReleaseSRWLockExclusive(&preview_graphics_lock);
             break;
         }
         MapBadges badges = {0};
+#ifdef ASCIIWALL_MONITOR_TEST
+        extern void observe_wall_overlays(void);
+        if (wall) observe_wall_overlays();
+#endif
         paint_overlays(&preview->drawing, back.dc, &frame, canvas, data,
-                       station_time ? &observations : NULL, direction_time ? &directions : NULL, FALSE, &badges);
-        ReleaseSRWLockExclusive(&preview_graphics_lock);
+                       station_time ? &observations : NULL, direction_time ? &directions : NULL, wall, &badges);
+        if (!wall) ReleaseSRWLockExclusive(&preview_graphics_lock);
         GdiFlush();
+        WeatherMap result = {0};
+        if (wall) {
+            BOOL packed = wall_request_current(preview, request) && pack_wind_backdrop(&result, &back);
+            release_surface(&back);
+            if (!packed) continue;
+        }
 
         AcquireSRWLockExclusive(&preview->lock);
-        if (!preview->window) {
+        if (!preview->window || request != preview->request_id) {
+            BOOL closed = !preview->window;
             ReleaseSRWLockExclusive(&preview->lock);
-            break;
+            release_wind_backdrop(&result);
+            if (closed) break;
+            continue;
         }
+        WindBackdrop *old_packed = preview->packed;
+        preview->packed = result.wind_backdrop;
+        result.wind_backdrop = old_packed;
+        preview->completed = request;
         MapSurface old = preview->front;
         preview->front = back;
         back = old;
@@ -1291,7 +1358,9 @@ static DWORD WINAPI render_preview(LPVOID context) {
         preview->badges = badges;
         if (preview->window && !preview->notification_pending)
             preview->notification_pending = PostMessageW(preview->window, WM_MAP_FRAME, 0, (LPARAM)preview);
+        if (!preview->notification_pending) InvalidateRect(preview->window, NULL, FALSE);
         ReleaseSRWLockExclusive(&preview->lock);
+        release_wind_backdrop(&result);
     }
     release_surface(&back);
     release_surface(&preview->front);
@@ -1308,6 +1377,7 @@ static MapPreview *start_preview(const WeatherMap *view) {
     preview->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
     preview->window = view->window;
     preview->references = 2;
+    preview->wallpaper = view->wallpaper;
     preview->drawing = view->drawing;
     HANDLE worker = preview->wake ? CreateThread(NULL, 0, render_preview, preview, 0, NULL) : NULL;
     if (!worker) {
@@ -1332,17 +1402,19 @@ static void queue_preview(WeatherMap *view, RECT plot) {
     uint64_t station_time = feed.observations ? feed.observations->checked_time : 0;
     AcquireSRWLockExclusive(&preview->lock);
     if (!same_frame(&preview->requested, &frame) || preview->requested_revision != feed.revision) {
-        if (time && (preview->requested.camera.layer != frame.camera.layer || preview->requested_time != time))
+        BOOL changed = preview->requested_revision != feed.revision;
+        if (time && (changed || preview->requested.camera.layer != frame.camera.layer || preview->requested_time != time))
             preview->grid = *grid;
         preview->requested = frame;
         preview->requested_revision = feed.revision;
         preview->requested_time = time;
-        if (direction_time && preview->directions.valid_time != direction_time)
+        if (direction_time && (changed || preview->directions.valid_time != direction_time))
             preview->directions = *feed.directions;
         else if (!direction_time) preview->directions.valid_time = 0;
-        if (station_time && preview->requested_stations_time != station_time)
+        if (station_time && (changed || preview->requested_stations_time != station_time))
             preview->observations = *feed.observations;
         preview->requested_stations_time = station_time;
+        if (view->wallpaper) view->dirty = TRUE;
         preview->request_id++;
         SetEvent(preview->wake);
     }
@@ -1411,56 +1483,45 @@ static void present_preview(WeatherMap *view, HDC dc, RECT plot) {
     }
 }
 
-static void paint_wall_or_fallback(WeatherMap *view, HDC dc, RECT plot, RECT damage) {
-    double ratio = view->wallpaper ? min(1.0, min(720.0 / max(1, plot.right),
-                                                480.0 / max(1, plot.bottom))) : 1;
-    int width = (int)ceil(plot.right * ratio), height = (int)ceil(plot.bottom * ratio);
-    BOOL resized = view->image.width != width || view->image.height != height || !view->image.bitmap;
-    MapFrame frame = map_frame(view, plot);
-    WeatherLayer base = base_layer(view->camera.layer);
-    const WeatherGrid *grid = feed.layers[base];
-    const WeatherDirections *directions = base == WEATHER_WIND_SPEED ? feed.directions : NULL;
-    BOOL wind = shows_wind(view->camera.layer) && wind_available() &&
-        (!view->wallpaper || view->wind_interval || view->wind_backdrop);
-    if (wind && (view->dirty || !view->wind_backdrop) &&
-        resize_surface(&view->wind_image, plot.right, plot.bottom)) {
-        if (resize_surface(&view->image, width, height)) {
-            render_plot(&view->image, &frame, plot, grid);
-            StretchBlt(view->wind_image.dc, 0, 0, plot.right, plot.bottom, view->image.dc, 0, 0,
-                       width, height, SRCCOPY);
-            GdiFlush();
-            release_bitmap(&view->image);
-        } else {
-            render_plot(&view->wind_image, &frame, plot, grid);
-        }
-        view->wind_badges.count = 0;
-        paint_overlays(&view->drawing, view->wind_image.dc, &frame, plot, grid,
-                       feed.observations, directions, view->wallpaper, &view->wind_badges);
-        GdiFlush();
-        release_wind_backdrop(view);
-        if (pack_wind_backdrop(view, &view->wind_image)) {
-            advance_wind(view, &frame);
-            index_wind_strokes(view->wind_backdrop, view->wind);
+static void present_wall(WeatherMap *view, HDC dc, RECT plot, RECT damage) {
+    MapPreview *worker = view->preview;
+    WeatherMap old = {0};
+    if (worker && view->wind_interval) {
+        AcquireSRWLockExclusive(&worker->lock);
+        if (worker->packed && worker->completed == worker->request_id &&
+            EqualRect(&worker->presented.plot, &plot)) {
+            if (view->fallback) DeleteObject(view->fallback);
+            view->fallback = NULL;
+            old.wind_backdrop = view->wind_backdrop;
+            view->wind_backdrop = worker->packed;
+            worker->packed = NULL;
+#ifdef ASCIIWALL_MONITOR_TEST
+            extern void observe_wall_frame(WeatherCamera camera);
+            observe_wall_frame(worker->presented.camera);
+#endif
+            view->packed_plot = plot;
+            view->wind_badges = worker->badges;
             view->dirty = FALSE;
-        } else view->dirty = TRUE;
-        release_bitmap(&view->wind_image);
+        }
+        ReleaseSRWLockExclusive(&worker->lock);
+        release_wind_backdrop(&old);
     }
-    if (wind && view->wind_backdrop && !view->dirty) {
-        if (IntersectRect(&damage, &damage, &plot))
-            present_wind_tiles(view, dc, plot, damage, FALSE);
-        return;
+    if (wall_frame_visible(view, plot)) {
+        if (IntersectRect(&damage, &damage, &plot)) present_wind_tiles(view, dc, plot, damage, FALSE);
+    } else {
+        if (!view->fallback)
+            view->fallback = LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDB_DISCOVER_WEATHER),
+                                        IMAGE_BITMAP, 0, 0, 0);
+        HBITMAP poster = view->fallback;
+        BITMAP size;
+        HDC source = poster ? CreateCompatibleDC(dc) : NULL;
+        HGDIOBJ original = source ? SelectObject(source, poster) : NULL;
+        if (original && GetObjectW(poster, sizeof size, &size)) {
+            StretchBlt(dc, 0, 0, plot.right, plot.bottom, source, 0, 0, size.bmWidth, size.bmHeight, SRCCOPY);
+            SelectObject(source, original);
+        } else FillRect(dc, &plot, GetStockObject(BLACK_BRUSH));
+        if (source) DeleteDC(source);
     }
-    release_wind_backdrop(view);
-    if (!resize_surface(&view->image, width, height)) {
-        FillRect(dc, &plot, GetSysColorBrush(COLOR_WINDOW));
-        return;
-    }
-    if (view->dirty || resized) {
-        render_plot(&view->image, &frame, plot, grid);
-        view->dirty = FALSE;
-    }
-    StretchBlt(dc, 0, 0, plot.right, plot.bottom, view->image.dc, 0, 0, width, height, SRCCOPY);
-    paint_overlays(&view->drawing, dc, &frame, plot, grid, feed.observations, directions, view->wallpaper, NULL);
 }
 
 static void paint_legend(HWND map, HDC dc, const RECT *panel, WeatherLayer layer) {
@@ -1531,7 +1592,7 @@ static LRESULT CALLBACK map_window(HWND map, UINT message, WPARAM w, LPARAM l,
                                    UINT_PTR subclass, DWORD_PTR context) {
     WeatherMap *view = (WeatherMap *)context;
     if (view->wallpaper && message != WM_PAINT && message != WM_ERASEBKGND &&
-        message != WM_NCDESTROY && message != WM_SIZE &&
+        message != WM_NCDESTROY && message != WM_SIZE && message != WM_MAP_FRAME &&
         (message != WM_TIMER || (w != WIND_TIMER && w != WIND_RELEASE_TIMER)))
         return DefSubclassProc(map, message, w, l);
     switch (message) {
@@ -1543,8 +1604,8 @@ static LRESULT CALLBACK map_window(HWND map, UINT message, WPARAM w, LPARAM l,
         panel.left = plot.right;
         if (plot.right > 0 && plot.bottom > 0 && paint.rcPaint.left < plot.right) {
             update_wind_timer(view);
-            if (view->preview) present_preview(view, dc, plot);
-            else paint_wall_or_fallback(view, dc, plot, paint.rcPaint);
+            if (!view->wallpaper && view->preview) present_preview(view, dc, plot);
+            else present_wall(view, dc, plot, paint.rcPaint);
         }
         if (paint.rcPaint.right > panel.left) paint_legend(map, dc, &panel, view->camera.layer);
         if (GetFocus() == map) {
@@ -1559,14 +1620,18 @@ static LRESULT CALLBACK map_window(HWND map, UINT message, WPARAM w, LPARAM l,
     case WM_TIMER:
         if (w == WIND_RELEASE_TIMER) {
             KillTimer(map, WIND_RELEASE_TIMER);
-            if (!view->wind_interval) release_wind_backdrop(view);
+            if (!view->wind_interval) {
+                release_wind_backdrop(view);
+                view->dirty = TRUE;
+            }
             return 0;
         }
         if (w == WIND_TIMER) {
             update_wind_timer(view);
             if (view->wind_timer) {
                 RECT plot = plot_bounds(view);
-                if (view->wind_backdrop && !view->dirty) {
+                if (wall_frame_visible(view, plot)) {
+                    if (view->dirty) return 0;
                     /* Leave exposure and map changes to WM_PAINT. Wind ticks update their own rectangles. */
                     if (!GetUpdateRect(map, NULL, FALSE)) {
                         HDC dc = GetDC(map);
@@ -1681,9 +1746,9 @@ static void update_wind_timer(WeatherMap *view) {
         if (view->wind) view->wind->last_frame = 0;
     }
     if (!wind) {
-        KillTimer(view->window, WIND_RELEASE_TIMER);
+        // Temperature wallpapers also keep a packed backdrop until the pause timeout.
         release_bitmap(&view->wind_image);
-        release_wind_backdrop(view);
+        if (!view->wallpaper) release_wind_backdrop(view);
     }
     if (!wind && view->wind) {
         free(view->wind);
@@ -1704,7 +1769,19 @@ void weather_wallpaper_set_fps(HWND map, unsigned fps) {
     }
     view->wind_interval = interval;
     if (view->wind) view->wind->last_frame = 0;
-    if (interval) KillTimer(map, WIND_RELEASE_TIMER);
+    if (interval) {
+        KillTimer(map, WIND_RELEASE_TIMER);
+        if (view->dirty || !view->wind_backdrop) {
+            if (!view->preview) view->preview = start_preview(view);
+            if (view->preview) {
+                AcquireSRWLockExclusive(&view->preview->lock);
+                view->preview->requested.scale = 0;
+                view->preview->requested.plot.right = 0;
+                ReleaseSRWLockExclusive(&view->preview->lock);
+            }
+            invalidate_map(map, view);
+        }
+    }
     else if (view->wind_backdrop)
         SetTimer(map, WIND_RELEASE_TIMER, WIND_RELEASE_MS, NULL);
     update_wind_timer(view);
@@ -1769,7 +1846,7 @@ static BOOL open_map(HWND map, HWND status, HWND reading, const WCHAR *settings_
     view->next = feed.views;
     feed.views = view;
     sync_layers();
-    if (!wallpaper) view->preview = start_preview(view);
+    view->preview = start_preview(view);
     update_wind_timer(view);
     if (reading) show_reading(view, (POINT){-1, -1});
     invalidate_map(map, view);
@@ -1842,7 +1919,7 @@ void weather_map_close(HWND map) {
     free(view->wind);
     release_wind_backdrop(view);
     release_surface(&view->wind_image);
-    release_surface(&view->image);
+    if (view->fallback) DeleteObject(view->fallback);
     release_drawing(&view->drawing);
     free(view);
 }

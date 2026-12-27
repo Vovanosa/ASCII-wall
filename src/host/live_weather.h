@@ -48,6 +48,8 @@ LiveWeatherConfig live_weather_scene_config(const WCHAR *ini, const WCHAR *profi
 BOOL live_weather_write(const WCHAR *ini, const LiveWeatherConfig *config);
 BOOL live_weather_same(const LiveWeatherConfig *a, const LiveWeatherConfig *b);
 BOOL live_weather_read_cache(const WCHAR *ini, int city_id, LiveWeatherSnapshot *snapshot);
+BOOL live_weather_publish_cache(const WCHAR *ini, const LiveWeatherSnapshot *snapshot,
+                                volatile LONG *revision, LONG expected);
 BOOL live_weather_write_cache(const WCHAR *ini, const LiveWeatherSnapshot *snapshot);
 LiveSceneValues live_weather_resolve(const LiveWeatherConfig *config,
                                      const LiveWeatherSnapshot *snapshot, int64_t now);

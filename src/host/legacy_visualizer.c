@@ -391,13 +391,22 @@ void legacy_visualizer_present(const LegacyVisualizer *visualizer, HDC dc, int w
     if (previous) SetStretchBltMode(dc, previous);
 }
 
+static DWORD WINAPI reap_visualizer(void *process) {
+    if (WaitForSingleObject(process, 300) == WAIT_TIMEOUT) TerminateProcess(process, 1);
+    CloseHandle(process);
+    return 0;
+}
+
 void legacy_visualizer_destroy(LegacyVisualizer *visualizer) {
     if (!visualizer) return;
     if (visualizer->process) {
         InterlockedExchange(&visualizer->transfer->quit, TRUE);
         SetEvent(visualizer->request);
-        if (WaitForSingleObject(visualizer->process, 300) == WAIT_TIMEOUT) TerminateProcess(visualizer->process, 1);
-        CloseHandle(visualizer->process);
+        // The child has its own mapping and handles. Only its process handle must survive.
+        if (!QueueUserWorkItem(reap_visualizer, visualizer->process, WT_EXECUTEDEFAULT)) {
+            TerminateProcess(visualizer->process, 1);
+            CloseHandle(visualizer->process);
+        }
     }
     if (visualizer->transfer) UnmapViewOfFile(visualizer->transfer);
     if (visualizer->request) CloseHandle(visualizer->request);

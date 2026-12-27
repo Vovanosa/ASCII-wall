@@ -81,22 +81,15 @@ static size_t monitor_row_index(const MonitorRow *rows, size_t count, const WCHA
     return SIZE_MAX;
 }
 
-BOOL monitors_refresh(SettingsMonitors *m, const WCHAR *ini, BOOL preserve,
+BOOL monitors_refresh(SettingsMonitors *m, MonitorProfiles profiles, DesktopDisplays displays, BOOL preserve,
                       const SettingsDraft *draft, SettingsChoices choices) {
-    DesktopDisplays displays;
-    MonitorProfiles profiles;
-    if (!desktop_displays_read(&displays)) return FALSE;
-    if (!monitor_profiles_read(ini, &profiles)) {
-        desktop_displays_free(&displays);
-        return FALSE;
-    }
     MonitorRow *rows = calloc(displays.count + profiles.count + m->count, sizeof *rows);
     if (!rows) {
         desktop_displays_free(&displays);
         monitor_profiles_free(&profiles);
         return FALSE;
     }
-    if (preserve) monitors_keep(m, draft, choices);
+    if (preserve && draft) monitors_keep(m, draft, choices);
     size_t count = 0, selected = SIZE_MAX;
     for (size_t i = 0; i < displays.count; i++) {
         DesktopDisplay *display = &displays.items[i];

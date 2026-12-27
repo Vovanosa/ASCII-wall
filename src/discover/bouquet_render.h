@@ -4,6 +4,6 @@
 #include "../host/renderer.h"
 #include "lua.h"
 
-void bouquet_register(lua_State *lua, CellRenderer *renderer);
+void bouquet_register(lua_State *lua, CellRenderer **renderer);
 
 #endif

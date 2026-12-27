@@ -89,7 +89,7 @@ static int new_mesh(lua_State *lua) {
         luaL_argcheck(lua, isfinite(x) && isfinite(y) && isfinite(z), 1, "invalid bouquet coordinates");
         mesh->vertices[i] = (Vertex){ {x, y - pivot_y, z}, pow(fmax(0, (y - sway_base) / sway_span), 2) };
     }
-    const CellRenderer *renderer = lua_touserdata(lua, lua_upvalueindex(1));
+    const CellRenderer *renderer = *(CellRenderer **)lua_touserdata(lua, lua_upvalueindex(1));
     for (size_t i = 0; i < faces; i++) {
         size_t first = i * 5 + 1;
         size_t a = vertex_at(lua, 2, first, vertices), b = vertex_at(lua, 2, first + 1, vertices);
@@ -115,7 +115,7 @@ static int new_mesh(lua_State *lua) {
 }
 
 static int begin_frame(lua_State *lua) {
-    CellRenderer *renderer = lua_touserdata(lua, lua_upvalueindex(1));
+    CellRenderer *renderer = *(CellRenderer **)lua_touserdata(lua, lua_upvalueindex(1));
     lua_Integer requested = luaL_checkinteger(lua, 2);
     luaL_argcheck(lua, requested >= 0 && requested <= renderer->rows, 2, "invalid bouquet grid height");
     int rows = (int)requested, cols = renderer->cols;
@@ -215,7 +215,7 @@ static int project_mesh(lua_State *lua) {
 }
 
 static int draw_mesh(lua_State *lua) {
-    CellRenderer *renderer = lua_touserdata(lua, lua_upvalueindex(1));
+    CellRenderer *renderer = *(CellRenderer **)lua_touserdata(lua, lua_upvalueindex(1));
     Depth *depth = luaL_checkudata(lua, 1, depth_type);
     Mesh *mesh = luaL_checkudata(lua, 2, mesh_type);
     luaL_argcheck(lua, depth->cols == renderer->cols && depth->rows <= renderer->rows, 1, "resize bouquet depth buffer");
@@ -229,7 +229,7 @@ static int draw_mesh(lua_State *lua) {
     return 0;
 }
 
-void bouquet_register(lua_State *lua, CellRenderer *renderer) {
+void bouquet_register(lua_State *lua, CellRenderer **renderer) {
     static const luaL_Reg api[] = {
         {"bouquet_mesh", new_mesh}, {"bouquet_frame", begin_frame}, {"bouquet_project", project_mesh},
         {"bouquet_draw", draw_mesh}, {NULL, NULL}

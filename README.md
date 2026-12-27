@@ -99,6 +99,8 @@ To run Campfire on your laptop and Fractal Drawing on a second monitor, open **D
 
 Settings are stored in `%APPDATA%\AsciiWall\settings.ini`. To load a custom Lua file as the regular wallpaper, set `scene` under `[engine]`. Relative paths resolve from AsciiWall’s executable directory. [Bundled campfire scene](dist/scenes/campfire.lua)
 
+**Only run Lua scenes you trust.** Custom scripts run under your Windows account, including when selected for the screensaver. They can read and write files and run programs. Slow scripts can also delay wallpaper updates and Settings. AsciiWall preset files contain data only.
+
 ## Microsoft Store updates
 
 In the Microsoft Store edition, select the version number in Settings to check manually. **Settings → Screen → Check for and install updates automatically** is on by default and checks when Settings opens, at most once every 24 hours. If Microsoft Store allows silent installation, AsciiWall shows a short notice and can reopen Settings after restarting. Save or discard pending edits before checking again if an update is waiting.

@@ -10,6 +10,7 @@
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <windowsx.h>
+#include <hidusage.h>
 #include <dbt.h>
 #include <wtsapi32.h>
 #include <dwmapi.h>
@@ -41,9 +42,11 @@
 #define CLS_CTL  ASCIIWALL_PROFILE L".Ctl"
 #define CLS_SAVER_CTL ASCIIWALL_PROFILE L".SaverCtl"
 #define CLS_WALL L"AsciiWall.View"
-enum { TM_RELOAD = 1, TM_OCCLUDE, TM_REATTACH, TM_WEATHER, TM_MOVING };
+enum { TM_RELOAD = 1, TM_OCCLUDE, TM_REATTACH, TM_WEATHER, TM_MOVING, TM_APPLY, TM_ALCHEMY, TM_SCENE };
 #define WM_APP_TRAY (WM_APP + 1)
 #define WM_APP_SETTINGS (WM_APP + 2)
+#define WM_RELOAD_READY (WM_APP + 12)
+#define WM_SCENE_READY (WM_APP + 13)
 #define ID_TRAY_SETTINGS 4001
 #define ID_TRAY_EXIT 4002
 #define ID_TRAY_ICON 1
@@ -67,6 +70,7 @@ typedef struct WallpaperView {
     CellRenderer renderer;
     LegacyVisualizer *legacy;
     SceneRuntime runtime;
+    struct ScenePreparation *preparing;
     WCHAR profile[MONITOR_SECTION_LENGTH];
     LiveWeatherConfig weather;
     BOOL pending_weather, weather_changed, loaded, covered, running, legacy_failed, weather_map_active;
@@ -90,6 +94,7 @@ static struct {
     HANDLE frame_timer, dir_watch, ini_watch;
     WallpaperAudio *audio;
     LegacyVisualizer *alchemy;
+    LegacyVisualizerStart *alchemy_start;
     unsigned alchemy_views;
     BOOL alchemy_applying;
     BOOL legacy_audio;
@@ -106,10 +111,11 @@ static struct {
     WCHAR dir[MAX_PATH], config_dir[MAX_PATH], ini[MAX_PATH], scene[MAX_PATH];
     FILETIME ini_time, scene_time;
     int fps, fps_battery, refresh_hz;
-    BOOL settings_moving;
+    BOOL settings_moving, reload_again, topology, scene_ready;
+    struct Reload *reload;
     BOOL enabled, locked, display_off, on_battery, running, coverage_pending;
     BOOL screen_saver, mouse_interactions;
-    HHOOK mouse_hook;
+    BOOL mouse_registered;
     POINT input_origin;
     LARGE_INTEGER qpf, t0;
 } g;
@@ -118,7 +124,7 @@ static void reset_mouse_input(WallpaperView *view) {
     if (g.pointer_view == view) g.pointer_view = NULL;
     view->mouse = (MouseInput){0};
 }
-static void update_mouse_hook(void);
+static void update_mouse_registration(void);
 
 /* ───────────── утиліти ───────────── */
 
@@ -251,22 +257,24 @@ static void release_alchemy(WallpaperView *view) {
     g.alchemy = NULL;
 }
 
-static BOOL assign_alchemy(WallpaperView *view) {
-    if (view->legacy) return TRUE;
-    if (!g.alchemy) {
-        RECT bounds = view->display.bounds;
-        g.alchemy = legacy_visualizer_create();
-        if (!g.alchemy) return FALSE;
-        if (!legacy_visualizer_resize(g.alchemy, bounds.right - bounds.left, bounds.bottom - bounds.top) ||
-            !legacy_visualizer_frame(g.alchemy, NULL, 0)) {
-            legacy_visualizer_destroy(g.alchemy);
-            g.alchemy = NULL;
-            return FALSE;
-        }
-    }
-    view->legacy = g.alchemy;
-    ++g.alchemy_views;
-    return TRUE;
+static BOOL needs_alchemy(const WallpaperView *view) {
+    return view->window && view->wallpaper_scene == ID_DISCOVER_LEGACY_ALCHEMY &&
+        !view->legacy && !view->legacy_failed;
+}
+
+static void cancel_host_alchemy(void) {
+    if (!g.alchemy_start) return;
+    KillTimer(g.ctl, TM_ALCHEMY);
+    legacy_visualizer_cancel_start(&g.alchemy_start);
+}
+
+static BOOL begin_host_alchemy(RECT bounds) {
+    if (g.alchemy_start) return TRUE;
+    g.alchemy_start = legacy_visualizer_start(bounds.right - bounds.left, bounds.bottom - bounds.top);
+    if (!g.alchemy_start) return FALSE;
+    if (SetTimer(g.ctl, TM_ALCHEMY, 16, NULL)) return TRUE;
+    cancel_host_alchemy();
+    return FALSE;
 }
 
 static void release_cell_scene(WallpaperView *view) {
@@ -281,7 +289,67 @@ static void release_cell_scene(WallpaperView *view) {
     renderer_destroy(&view->renderer);
 }
 
+typedef struct ScenePreparation {
+    LONG references, done;
+    HWND controller;
+    BOOL loaded, superseded, resizing, resize_again;
+    unsigned scene;
+    WCHAR path[MAX_PATH], ini[MAX_PATH], profile[MONITOR_SECTION_LENGTH];
+    RenderTarget target;
+    double time, dt;
+    ULONGLONG generation;
+    DiscoverPreferences preferences;
+    CellRenderer renderer;
+    SceneRuntime runtime;
+} ScenePreparation;
+
+static void release_preparation(ScenePreparation *job) {
+    if (InterlockedDecrement(&job->references)) return;
+    scene_close(&job->runtime);
+    renderer_destroy(&job->renderer);
+    free(job);
+}
+
+static void cancel_preparation(WallpaperView *view) {
+    ScenePreparation *job = view->preparing;
+    if (!job) return;
+    view->preparing = NULL;
+    release_preparation(job);
+}
+
+static BOOL prepared_value(void *context, const WCHAR *key, double *value) {
+    ScenePreparation *job = context;
+    if (job->scene == IDR_DISCOVER_WORLD && !wcscmp(key, L"world_generation")) {
+        *value = (double)job->generation;
+        return TRUE;
+    }
+    return discover_read_value(&job->preferences, key, value);
+}
+
+static DWORD WINAPI prepare_scene(void *context) {
+    ScenePreparation *job = context;
+    if (job->resizing) {
+        job->loaded = scene_resize_renderer(&job->runtime, job->target);
+        if (job->loaded) {
+            if (job->scene) scene_refresh_grid(&job->runtime);
+            else scene_reinitialize(&job->runtime);
+        }
+    } else job->loaded = job->scene
+        ? discover_load(&job->runtime, job->preferences.entry, job->target)
+        : scene_load(&job->runtime, job->path, job->target);
+    if (job->loaded) {
+        const SceneInput input = {0};
+        scene_frame(&job->runtime, job->time, job->dt, &input, FALSE);
+        GdiFlush();
+    }
+    InterlockedExchange(&job->done, TRUE);
+    PostMessageW(job->controller, WM_SCENE_READY, 0, 0);
+    release_preparation(job);
+    return 0;
+}
+
 static void load_scene(WallpaperView *view) {
+    cancel_preparation(view);
     if (!view->window) return;
     view->loaded = TRUE;
     unsigned scene = view->wallpaper_scene;
@@ -303,7 +371,13 @@ static void load_scene(WallpaperView *view) {
     }
     if (scene == IDR_DISCOVER_WORLD) view->world_attempt = discover_world_generation();
     if (scene == ID_DISCOVER_LEGACY_ALCHEMY) {
-        if (!view->legacy_failed && assign_alchemy(view)) {
+        // Keep the last rendered cells until the shared worker has a first frame.
+        if (!view->legacy_failed && !g.alchemy && begin_host_alchemy(view->display.bounds)) return;
+        if (!view->legacy_failed && g.alchemy) {
+            if (!view->legacy) {
+                view->legacy = g.alchemy;
+                ++g.alchemy_views;
+            }
             release_cell_scene(view);
             if (!IsWindowVisible(view->window)) ShowWindow(view->window, SW_SHOWNA);
             InvalidateRect(view->window, NULL, FALSE);
@@ -323,7 +397,7 @@ static void load_scene(WallpaperView *view) {
         ? discover_load(&view->runtime, view->discover_preferences.entry, render_target(view))
         : scene_load(&view->runtime, g.scene, render_target(view));
     if (loaded) {
-        if (!view->wallpaper_scene && !g.screen_saver && g.mouse_interactions && !g.mouse_hook)
+        if (!view->wallpaper_scene && !g.screen_saver && g.mouse_interactions && !g.mouse_registered)
             scene_set_error(&view->runtime, "could not enable mouse interactions");
         prepare_first_frame(view);
     } else if (scene == IDR_DISCOVER_WORLD) {
@@ -335,30 +409,224 @@ static void load_scene(WallpaperView *view) {
     if (leaving_weather) set_running(FALSE);
 }
 
+static void reclaim_interpreter(WallpaperView *view, ScenePreparation *job) {
+    view->runtime.lua = job->runtime.lua;
+    view->runtime.binding = job->runtime.binding;
+    job->runtime.lua = NULL;
+    job->runtime.binding = NULL;
+    scene_rebind(&view->runtime, &view->renderer);
+}
+
+// One outstanding job per view. Further requests replace its intended result,
+// never the currently displayed buffers. Workers own no window or view pointer.
+static void prepare_view(WallpaperView *view, BOOL resize) {
+    unsigned id = view->wallpaper_scene;
+    if (!view->window || g.screen_saver || id == ID_DISCOVER_WORLD_WEATHER ||
+        id == ID_DISCOVER_LEGACY_ALCHEMY) {
+        load_scene(view);
+        return;
+    }
+    if (view->preparing) {
+        if (resize && view->preparing->resizing) view->preparing->resize_again = TRUE;
+        else view->preparing->superseded = TRUE;
+        return;
+    }
+    ScenePreparation *job = calloc(1, sizeof *job);
+    if (!job || !SetTimer(g.ctl, TM_SCENE, 100, NULL)) {
+        free(job);
+        view->world_attempt = discover_world_generation();
+        scene_set_error(&view->runtime, "could not schedule scene");
+        return;
+    }
+    job->controller = g.ctl;
+    job->references = 2;
+    job->scene = id;
+    job->target = render_target(view);
+    job->target.window = NULL;
+    job->preferences = view->discover_preferences;
+    job->generation = discover_world_generation();
+    wcscpy(job->path, g.scene);
+    wcscpy(job->ini, g.ini);
+    wcscpy(job->profile, view->profile);
+    job->runtime = (SceneRuntime){ .renderer = &job->renderer, .ini = id ? NULL : job->ini,
+        .profile_section = job->profile, .read_value = id ? prepared_value : NULL,
+        .value_context = job, .live = view->runtime.live };
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    job->time = (double)(now.QuadPart - g.t0.QuadPart) / g.qpf.QuadPart;
+    job->dt = id ? 0 : 1.0 / target_fps();
+    // Transfer the interpreter exclusively. The old renderer remains available for paint.
+    if (resize && view->runtime.lua) {
+        job->resizing = TRUE;
+        job->renderer.style = view->renderer.style;
+        job->runtime.lua = view->runtime.lua;
+        job->runtime.binding = view->runtime.binding;
+        job->runtime.running = view->runtime.running;
+        job->runtime.terrain_generation = view->runtime.terrain_generation;
+        view->runtime.lua = NULL;
+        view->runtime.binding = NULL;
+        scene_rebind(&job->runtime, &job->renderer);
+    }
+    if (!QueueUserWorkItem(prepare_scene, job, WT_EXECUTEDEFAULT)) {
+        if (job->resizing) reclaim_interpreter(view, job);
+        view->world_attempt = job->generation;
+        free(job);
+        scene_set_error(&view->runtime, "could not start scene worker");
+        return;
+    }
+    view->loaded = TRUE;
+    view->preparing = job;
+}
+
+static void request_scene(WallpaperView *view) {
+    prepare_view(view, FALSE);
+}
+
+static void finish_scene(WallpaperView *view, ScenePreparation *job) {
+    if (!job->loaded) {
+        if (job->resizing) reclaim_interpreter(view, job);
+        scene_set_error(&view->runtime, job->runtime.error[0] ? job->runtime.error : "could not load scene");
+        view->world_attempt = job->generation;
+        return;
+    }
+    HDC dc = GetDC(view->window);
+    HGDIOBJ old = dc ? SelectObject(dc, job->renderer.font) : NULL;
+    if (dc) ReleaseDC(view->window, dc);
+    if (!old || old == HGDI_ERROR) {
+        if (job->resizing) {
+            reclaim_interpreter(view, job);
+            // The worker already initialized Lua for the rejected grid.
+            if (job->scene) scene_refresh_grid(&view->runtime);
+            else scene_reinitialize(&view->runtime);
+        }
+        view->world_attempt = job->generation;
+        scene_set_error(&view->runtime, "could not select scene font");
+        return;
+    }
+    if (view->weather_map_active) {
+        weather_map_close(view->window);
+        view->weather_map_active = FALSE;
+    }
+    release_alchemy(view);
+    // Keep the host's effective settings snapshot for selective reloads.
+    job->runtime.settings = view->runtime.settings;
+    job->runtime.setting_count = view->runtime.setting_count;
+    view->runtime.settings = NULL;
+    scene_close(&view->runtime);
+    renderer_destroy(&view->renderer);
+    view->runtime = job->runtime;
+    view->renderer = job->renderer;
+    job->runtime = (SceneRuntime){0};
+    job->renderer = (CellRenderer){0};
+    scene_rebind(&view->runtime, &view->renderer);
+    view->runtime.ini = job->scene ? NULL : g.ini;
+    view->runtime.profile_section = view->profile;
+    view->runtime.read_value = job->scene ? discover_read_value : NULL;
+    view->runtime.value_context = &view->discover_preferences;
+    view->world_attempt = job->generation;
+    if (!job->scene && g.mouse_interactions && !g.mouse_registered)
+        scene_set_error(&view->runtime, "could not enable mouse interactions");
+    QueryPerformanceCounter(&view->previous_frame);
+    if (!IsWindowVisible(view->window)) ShowWindow(view->window, SW_SHOWNA);
+    InvalidateRect(view->window, NULL, FALSE);
+    set_running(FALSE);
+}
+
+static void poll_scenes(void) {
+    if (g.reload || g.topology) {
+        g.scene_ready = TRUE;
+        return;
+    }
+    g.scene_ready = FALSE;
+    BOOL pending = FALSE;
+    for (WallpaperView *view = g.views; view; view = view->next) {
+        ScenePreparation *job = view->preparing;
+        if (!job) continue;
+        if (InterlockedCompareExchange(&job->done, 0, 0)) {
+            BOOL retry = job->superseded || job->scene != view->wallpaper_scene ||
+                (job->scene == IDR_DISCOVER_WORLD && job->generation != discover_world_generation());
+            BOOL resize = !retry && job->resize_again && job->loaded;
+            if (resize) reclaim_interpreter(view, job);
+            else if (!retry && view->window) finish_scene(view, job);
+            cancel_preparation(view);
+            if ((retry || resize) && view->window) prepare_view(view, resize);
+        }
+        pending |= view->preparing != NULL;
+    }
+    if (!pending) KillTimer(g.ctl, TM_SCENE);
+}
+
 static void update_live_scene(WallpaperView *view, time_t now) {
     LiveSceneValues before = view->runtime.live;
     LiveSceneValues after = live_weather_resolve(&view->weather, &g.weather_snapshot, now);
     if (view->pending_weather && !after.follow) return;
     view->runtime.live = after;
-    if (view->pending_weather) {
-        view->pending_weather = FALSE;
-        load_scene(view);
-        return;
-    }
     unsigned changed = before.follow ^ after.follow;
     if (before.season != after.season) changed |= LIVE_SEASON;
     if (before.time_of_day != after.time_of_day) changed |= LIVE_TIME;
     if (before.weather != after.weather || before.density != after.density) changed |= LIVE_WEATHER;
     if (before.cloud_coverage != after.cloud_coverage) changed |= LIVE_CLOUDS;
     if (before.wind != after.wind) changed |= LIVE_WIND;
-    if (changed && ((changed & LIVE_SEASON) || !scene_update_conditions(&view->runtime)))
-        load_scene(view);
+    if (!changed && !view->pending_weather) return;
+    if (view->pending_weather || view->preparing || (changed & LIVE_SEASON) ||
+        !scene_update_conditions(&view->runtime)) {
+        view->pending_weather = FALSE;
+        request_scene(view);
+    }
 }
 
 static DWORD WINAPI fetch_weather(void *unused) {
     (void)unused;
     g.weather_request.success = live_weather_fetch(&g.weather_request.city, &g.weather_request.snapshot);
     return 0;
+}
+
+// Process lifetime mailbox. Never hold its lock across disk operations.
+static struct {
+    SRWLOCK lock;
+    BOOL running, pending;
+    volatile LONG revision;
+    WCHAR ini[MAX_PATH];
+    LiveWeatherSnapshot snapshot;
+} cache_writer;
+
+static DWORD WINAPI persist_weather(void *unused) {
+    (void)unused;
+    for (;;) {
+        WCHAR ini[MAX_PATH];
+        AcquireSRWLockExclusive(&cache_writer.lock);
+        if (!cache_writer.pending) {
+            cache_writer.running = FALSE;
+            ReleaseSRWLockExclusive(&cache_writer.lock);
+            return 0;
+        }
+        cache_writer.pending = FALSE;
+        LONG revision = cache_writer.revision;
+        LiveWeatherSnapshot snapshot = cache_writer.snapshot;
+        wcscpy(ini, cache_writer.ini);
+        ReleaseSRWLockExclusive(&cache_writer.lock);
+        if (!live_weather_publish_cache(ini, &snapshot, &cache_writer.revision, revision) &&
+            InterlockedCompareExchange(&cache_writer.revision, 0, 0) == revision) {
+            Sleep(250);
+            if (InterlockedCompareExchange(&cache_writer.revision, 0, 0) == revision)
+                live_weather_publish_cache(ini, &snapshot, &cache_writer.revision, revision);
+        }
+    }
+}
+
+static void queue_weather_cache(const LiveWeatherSnapshot *snapshot) {
+    AcquireSRWLockExclusive(&cache_writer.lock);
+    InterlockedIncrement(&cache_writer.revision);
+    cache_writer.pending = snapshot != NULL;
+    if (snapshot) {
+        cache_writer.snapshot = *snapshot;
+        wcscpy(cache_writer.ini, g.ini);
+        if (!cache_writer.running) {
+            cache_writer.running = QueueUserWorkItem(persist_weather, NULL, WT_EXECUTEDEFAULT);
+            if (!cache_writer.running) cache_writer.pending = FALSE;
+        }
+    }
+    ReleaseSRWLockExclusive(&cache_writer.lock);
 }
 
 static void weather_tick(void) {
@@ -370,8 +638,11 @@ static void weather_tick(void) {
             g.weather_request.city.latitude == g.weather_config.city.latitude &&
             g.weather_request.city.longitude == g.weather_config.city.longitude) {
             if (g.weather_request.success) {
-                g.weather_snapshot = g.weather_request.snapshot;
-                live_weather_write_cache(g.ini, &g.weather_snapshot);
+                if (g.weather_request.snapshot.city_id == g.weather_config.city.id &&
+                    g.weather_request.snapshot.fetched >= g.weather_snapshot.fetched) {
+                    g.weather_snapshot = g.weather_request.snapshot;
+                    queue_weather_cache(&g.weather_snapshot);
+                }
                 g.weather_retry = 0;
                 g.weather_due = now + 900000;
             } else {
@@ -409,7 +680,7 @@ static BOOL same_weather_source(const LiveWeatherConfig *a, const LiveWeatherCon
         a->city.longitude == b->city.longitude;
 }
 
-static void configure_live_conditions(BOOL same_scene, BOOL scene_file_changed) {
+static void configure_scenes(BOOL same_scene, BOOL scene_file_changed, BOOL background) {
     BOOL bundled = using_bundled_scene();
     LiveWeatherConfig shared = bundled ? live_weather_read(g.ini) : (LiveWeatherConfig){0};
     LiveWeatherConfig aggregate = { .city = shared.city };
@@ -433,6 +704,7 @@ static void configure_live_conditions(BOOL same_scene, BOOL scene_file_changed) 
     BOOL new_source = !live_weather_active(&g.weather_config) ||
         !same_weather_source(&g.weather_config, &aggregate);
     time_t now = time(NULL);
+    if (new_source || !active) queue_weather_cache(NULL);
     if (active && new_source) {
         g.weather_snapshot = (LiveWeatherSnapshot){0};
         g.weather_retry = 0;
@@ -449,11 +721,18 @@ static void configure_live_conditions(BOOL same_scene, BOOL scene_file_changed) 
             discover_read_preferences(&view->discover_preferences, discover_wallpaper_entry(view->wallpaper_scene), g.ini);
             view->pending_weather = FALSE;
             view->runtime.live = (LiveSceneValues){0};
-            if (!view->loaded) load_scene(view);
-            else if (view->weather_map_active)
+            if (!view->loaded) {
+                if (background) request_scene(view);
+                else load_scene(view);
+            } else if (view->preparing && memcmp(&view->discover_preferences, &view->preparing->preferences,
+                                                sizeof view->discover_preferences)) {
+                view->preparing->superseded = TRUE;
+            } else if (view->weather_map_active)
                 weather_wallpaper_open(view->window, g.ini, view->weather_camera, view->dpi);
             continue;
         }
+        view->runtime.ini = g.ini;
+        view->runtime.read_value = NULL;
         BOOL settings_changed = scene_settings_changed(&view->runtime, bundled);
         BOOL was_pending = view->pending_weather;
         LiveSceneValues ready = live_weather_resolve(&view->weather, &g.weather_snapshot, now);
@@ -462,7 +741,8 @@ static void configure_live_conditions(BOOL same_scene, BOOL scene_file_changed) 
         if (view->pending_weather) continue;
         if (scene_file_changed || settings_changed || was_pending || !view->loaded) {
             view->runtime.live = ready;
-            load_scene(view);
+            if (background) request_scene(view);
+            else load_scene(view);
         } else if (view->weather_changed) {
             update_live_scene(view, now);
         }
@@ -476,6 +756,10 @@ typedef struct {
     int fps, fps_battery;
     BOOL enabled, mouse_interactions;
 } EngineSettings;
+
+static void configure_live_conditions(BOOL same_scene, BOOL scene_file_changed) {
+    configure_scenes(same_scene, scene_file_changed, FALSE);
+}
 
 static EngineSettings read_ini(BOOL available) {
     EngineSettings engine = { .fps = DEFAULT_FPS, .fps_battery = 8, .enabled = TRUE, .mouse_interactions = TRUE };
@@ -502,40 +786,111 @@ static void apply_engine(const EngineSettings *engine) {
 }
 
 static BOOL sync_wallpaper(void);
-static BOOL sync_wallpaper_settings(const EngineSettings *engine, const BY_HANDLE_FILE_INFORMATION *revision);
+static BOOL sync_displays(const EngineSettings *engine, DesktopDisplays displays, MonitorProfiles profiles);
+static void finish_alchemy_apply(void);
+
+typedef struct Reload {
+    LONG references, done;
+    HWND controller;
+    FILETIME previous;
+    BY_HANDLE_FILE_INFORMATION revision;
+    EngineSettings engine;
+    MonitorProfiles profiles;
+    DesktopDisplays displays;
+    BOOL saver, changed, ready, topology;
+    int refresh_hz;
+} Reload;
+
+static void release_reload(Reload *reload) {
+    if (InterlockedDecrement(&reload->references)) return;
+    desktop_displays_free(&reload->displays);
+    monitor_profiles_free(&reload->profiles);
+    free(reload);
+}
+
+static DWORD WINAPI read_reload(void *context) {
+    Reload *reload = context;
+    // The configuration paths are immutable for the process lifetime.
+    reload->ready = read_settings_revision(&reload->revision);
+    if (reload->ready && (reload->topology || CompareFileTime(&reload->revision.ftLastWriteTime, &reload->previous))) {
+        if (reload->topology) reload->refresh_hz = primary_refresh_hz();
+        reload->changed = TRUE;
+        reload->engine = read_ini(TRUE);
+        if (!reload->saver && reload->engine.enabled)
+            reload->ready = monitor_profiles_read(g.ini, &reload->profiles) && desktop_displays_read(&reload->displays);
+    }
+    InterlockedExchange(&reload->done, TRUE);
+    PostMessageW(reload->controller, WM_RELOAD_READY, 0, 0);
+    release_reload(reload);
+    return 0;
+}
+
+static void schedule_file_reload(void) {
+    // An in-flight read verifies the revision and checks scripts and preferences at publication.
+    if (!g.reload) SetTimer(g.ctl, TM_RELOAD, 300, NULL);
+}
 
 static void check_reload(void) {
-    BY_HANDLE_FILE_INFORMATION revision;
-    if (!read_settings_revision(&revision)) {
-        SetTimer(g.ctl, TM_RELOAD, 300, NULL);
+    KillTimer(g.ctl, TM_RELOAD);
+    if (g.reload) {
+        g.reload_again = TRUE;
         return;
     }
-    BOOL ini_changed = CompareFileTime(&revision.ftLastWriteTime, &g.ini_time) != 0;
+    Reload *reload = calloc(1, sizeof *reload);
+    if (!reload) {
+        schedule_file_reload();
+        return;
+    }
+    reload->references = 2;
+    reload->controller = g.ctl;
+    reload->previous = g.ini_time;
+    reload->saver = g.screen_saver;
+    reload->topology = g.topology;
+    g.topology = FALSE;
+    g.reload = reload;
+    // The timer is a fallback if the window queue is full.
+    if (!SetTimer(g.ctl, TM_APPLY, 100, NULL) ||
+        !QueueUserWorkItem(read_reload, reload, WT_EXECUTEDEFAULT)) {
+        KillTimer(g.ctl, TM_APPLY);
+        g.reload = NULL;
+        g.topology |= reload->topology;
+        free(reload);
+        schedule_file_reload();
+    }
+}
+
+static void apply_reload(Reload *reload) {
+    BOOL ini_changed = reload->changed;
     BOOL same_scene = TRUE;
     if (ini_changed) {
         int previous_fps = target_fps();
-        EngineSettings engine = read_ini(TRUE);
-        same_scene = !_wcsicmp(engine.scene, g.scene);
-        BOOL ready = g.screen_saver ? settings_read_current(&revision) : sync_wallpaper_settings(&engine, &revision);
-        if (!ready) {
-            SetTimer(g.ctl, TM_RELOAD, 300, NULL);
-            return;
+        if (reload->topology) g.refresh_hz = reload->refresh_hz;
+        EngineSettings *engine = &reload->engine;
+        same_scene = !_wcsicmp(engine->scene, g.scene);
+        if (g.screen_saver) apply_engine(engine);
+        else {
+            sync_displays(engine, reload->displays, reload->profiles);
+            reload->displays = (DesktopDisplays){0};
+            reload->profiles = (MonitorProfiles){0};
         }
-        if (g.screen_saver) apply_engine(&engine);
-        update_mouse_hook();
+        update_mouse_registration();
         if (target_fps() != previous_fps) set_running(TRUE);
-        g.ini_time = revision.ftLastWriteTime;
+        g.ini_time = reload->revision.ftLastWriteTime;
     }
     FILETIME ts = file_time(g.scene);
     BOOL scene_file_changed = !same_scene || CompareFileTime(&ts, &g.scene_time) != 0;
     if (ini_changed || scene_file_changed) {
         g.scene_time = ts;
-        configure_live_conditions(same_scene, scene_file_changed);
+        configure_scenes(same_scene, scene_file_changed, TRUE);
     } else {
         for (WallpaperView *view = g.views; view; view = view->next)
-            if (view->wallpaper_scene)
+            if (view->wallpaper_scene) {
                 discover_read_preferences(&view->discover_preferences,
                     discover_wallpaper_entry(view->wallpaper_scene), g.ini);
+                if (view->preparing && memcmp(&view->discover_preferences, &view->preparing->preferences,
+                                              sizeof view->discover_preferences))
+                    view->preparing->superseded = TRUE;
+            }
     }
 }
 
@@ -565,6 +920,18 @@ static BOOL parent_covers_display(HWND parent, RECT bounds) {
         client.right >= bounds.right && client.bottom >= bounds.bottom;
 }
 
+// SendMessageCallback delivers on the requesting thread as it pumps messages.
+static HWND preparing_desktop;
+static ULONG_PTR desktop_request;
+static ULONGLONG desktop_deadline;
+static BOOL desktop_ready;
+
+static void CALLBACK desktop_prepared(HWND window, UINT message, ULONG_PTR request, LRESULT result) {
+    if (window != preparing_desktop || request != desktop_request) return;
+    desktop_ready = TRUE;
+    SetTimer(g.ctl, TM_REATTACH, 1, NULL);
+}
+
 static HWND desktop_parent(HWND *icons, HWND existing_parent) {
     HWND progman = FindWindowW(L"Progman", NULL);
     if (!progman) return NULL;
@@ -576,8 +943,15 @@ static HWND desktop_parent(HWND *icons, HWND existing_parent) {
         EnumWindows(find_classic, (LPARAM)&classic);
         if (classic == existing_parent) return classic;
     }
-    DWORD_PTR result;
-    SendMessageTimeoutW(progman, 0x052C, 0xD, 1, SMTO_NORMAL, 1000, &result);
+    if (preparing_desktop != progman) {
+        preparing_desktop = progman;
+        desktop_ready = FALSE;
+        desktop_deadline = GetTickCount64() + 1000;
+        if (!SendMessageCallbackW(progman, 0x052C, 0xD, 1, desktop_prepared, ++desktop_request))
+            desktop_ready = TRUE;
+    }
+    if (!desktop_ready && GetTickCount64() < desktop_deadline) return NULL;
+    preparing_desktop = NULL;
     *icons = FindWindowExW(progman, NULL, L"SHELLDLL_DefView", NULL);
     if (*icons) return progman;
     HWND parent = NULL;
@@ -586,6 +960,7 @@ static HWND desktop_parent(HWND *icons, HWND existing_parent) {
 }
 
 static void close_wall(WallpaperView *view) {
+    cancel_preparation(view);
     HWND window = view->window;
     if (!window) return;
     HWND parent = GetParent(window);
@@ -735,11 +1110,7 @@ static void resize_wallpaper(WallpaperView *view, DesktopDisplay display, int sy
         InvalidateRect(view->window, NULL, FALSE);
         return;
     }
-    if (scene_resize_renderer(&view->runtime, render_target(view))) {
-        if (view->wallpaper_scene) scene_refresh_grid(&view->runtime);
-        else scene_reinitialize(&view->runtime);
-        prepare_first_frame(view);
-    }
+    if (view->loaded) prepare_view(view, TRUE);
 }
 
 static BOOL sync_wallpaper_settings(const EngineSettings *engine, const BY_HANDLE_FILE_INFORMATION *revision) {
@@ -759,6 +1130,10 @@ static BOOL sync_wallpaper_settings(const EngineSettings *engine, const BY_HANDL
     } else if (revision && !settings_read_current(revision)) {
         return FALSE;
     }
+    return sync_displays(engine, displays, profiles);
+}
+
+static BOOL sync_displays(const EngineSettings *engine, DesktopDisplays displays, MonitorProfiles profiles) {
     if (engine) apply_engine(engine);
     WallpaperView *remaining = g.views;
     HWND existing_parent = NULL;
@@ -822,8 +1197,17 @@ static BOOL sync_wallpaper_settings(const EngineSettings *engine, const BY_HANDL
     }
     desktop_displays_free(&displays);
     monitor_profiles_free(&profiles);
-    if (retry) SetTimer(g.ctl, TM_REATTACH, 2000, NULL);
-    else KillTimer(g.ctl, TM_REATTACH);
+    if (g.alchemy_start) {
+        WallpaperView *waiting = g.views;
+        while (waiting && !needs_alchemy(waiting)) waiting = waiting->next;
+        if (!waiting) cancel_host_alchemy();
+    }
+    if (retry) SetTimer(g.ctl, TM_REATTACH, preparing_desktop ? 1000 : 2000, NULL);
+    else {
+        preparing_desktop = NULL;
+        // Placement can synchronously queue a further DPI change.
+        if (!g.topology) KillTimer(g.ctl, TM_REATTACH);
+    }
     update_coverage();
     return TRUE;
 }
@@ -923,22 +1307,37 @@ static void route_mouse_input(POINT point, BOOL over_desktop, WPARAM message, in
     }
 }
 
-static LRESULT CALLBACK mouse_hook_proc(int code, WPARAM message, LPARAM data) {
-    if (code >= 0 && g.mouse_interactions && !g.screen_saver &&
-        (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
-         message == WM_MOUSEWHEEL)) {
-        const MSLLHOOKSTRUCT *event = (const MSLLHOOKSTRUCT *)data;
-        route_mouse_input(event->pt, cursor_over_desktop(event->pt), message, (SHORT)HIWORD(event->mouseData));
-    }
-    return CallNextHookEx(g.mouse_hook, code, message, data);
+// Raw input lets Windows move the pointer without waiting for Settings or scene loads.
+static void route_raw_mouse(const RAWMOUSE *mouse, POINT point, BOOL desktop) {
+    USHORT flags = mouse->usButtonFlags;
+    if (flags & RI_MOUSE_LEFT_BUTTON_DOWN) route_mouse_input(point, desktop, WM_LBUTTONDOWN, 0);
+    if (flags & RI_MOUSE_LEFT_BUTTON_UP) route_mouse_input(point, desktop, WM_LBUTTONUP, 0);
+    if (!(flags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_LEFT_BUTTON_UP)) &&
+        (mouse->lLastX || mouse->lLastY || (mouse->usFlags & MOUSE_MOVE_ABSOLUTE)))
+        route_mouse_input(point, desktop, WM_MOUSEMOVE, 0);
+    if (flags & RI_MOUSE_WHEEL)
+        route_mouse_input(point, desktop, WM_MOUSEWHEEL, (SHORT)mouse->usButtonData);
 }
 
-static void update_mouse_hook(void) {
-    BOOL needed = g.mouse_interactions && !g.screen_saver;
-    if (needed && !g.mouse_hook)
-        g.mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, mouse_hook_proc, GetModuleHandleW(NULL), 0);
-    else if (!needed && g.mouse_hook && UnhookWindowsHookEx(g.mouse_hook))
-        g.mouse_hook = NULL;
+static void read_mouse_input(HRAWINPUT handle) {
+    RAWINPUT input;
+    UINT size = sizeof input;
+    if (!g.running || !g.mouse_registered || !g.mouse_interactions || g.screen_saver ||
+        GetRawInputData(handle, RID_INPUT, &input, &size, sizeof input.header) == (UINT)-1 ||
+        input.header.dwType != RIM_TYPEMOUSE) return;
+    // Use the event's screen position, including negative monitor coordinates.
+    DWORD pos = GetMessagePos();
+    POINT point = { GET_X_LPARAM(pos), GET_Y_LPARAM(pos) };
+    route_raw_mouse(&input.data.mouse, point, cursor_over_desktop(point));
+}
+
+static void update_mouse_registration(void) {
+    BOOL needed = g.enabled && g.mouse_interactions && !g.screen_saver;
+    if (needed != g.mouse_registered) {
+        RAWINPUTDEVICE mouse = { HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE,
+                                 needed ? RIDEV_INPUTSINK : RIDEV_REMOVE, needed ? g.ctl : NULL };
+        if (RegisterRawInputDevices(&mouse, 1, sizeof mouse)) g.mouse_registered = needed;
+    }
     if (!needed) {
         for (WallpaperView *view = g.views; view; view = view->next) reset_mouse_input(view);
         g.pointer_view = NULL;
@@ -989,7 +1388,11 @@ static void tick(void) {
     }
     for (WallpaperView *view = g.views; view; view = view->next) {
         if (!view->running || !view->window || (g.preview_parent && !update_preview_bounds(view))) continue;
-        if (world_retry_requested(view)) load_scene(view);
+        if (view->preparing || needs_alchemy(view)) continue;
+        if (world_retry_requested(view)) {
+            request_scene(view);
+            continue;
+        }
         if (view->legacy) {
             RECT bounds = view->display.bounds;
             HDC dc = GetDC(view->window);
@@ -1020,15 +1423,22 @@ static void tick(void) {
     }
 }
 
+static void schedule_topology(HWND controller) {
+    g.topology = TRUE;
+    if (g.reload) g.reload_again = TRUE;
+    if (!SetTimer(controller, TM_REATTACH, 200, NULL)) check_reload();
+}
+
 static void relayout(void) {
+    if (!g.screen_saver && !g.preview_parent) {
+        g.topology = TRUE;
+        check_reload();
+        return;
+    }
     int previous = target_fps();
     g.refresh_hz = primary_refresh_hz();
     if (target_fps() != previous) set_running(TRUE);
     if (g.preview_parent) return;
-    if (!g.screen_saver) {
-        if (sync_wallpaper()) configure_live_conditions(TRUE, FALSE);
-        return;
-    }
     update_screensaver_monitor();
     WallpaperView *view = &g.saver;
     RECT bounds = view->display.bounds;
@@ -1095,7 +1505,7 @@ static LRESULT CALLBACK wall_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (view->legacy) {
             RECT bounds = view->display.bounds;
             legacy_visualizer_present(view->legacy, dc, bounds.right - bounds.left, bounds.bottom - bounds.top);
-        } else if (world_awaiting_first_frame(view)) {
+        } else if (!view->preparing && world_awaiting_first_frame(view)) {
             RECT bounds;
             GetClientRect(h, &bounds);
             HBITMAP preview = discover_thumbnail(discover_wallpaper_entry(IDR_DISCOVER_WORLD));
@@ -1110,7 +1520,7 @@ static LRESULT CALLBACK wall_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_DPICHANGED:
     case WM_DPICHANGED_AFTERPARENT:
-        if (!g.screen_saver) SetTimer(g.ctl, TM_REATTACH, 200, NULL);
+        if (!g.screen_saver) schedule_topology(g.ctl);
         return 0;
     case WM_DESTROY:
         if (h == view->window) {
@@ -1130,12 +1540,33 @@ static BOOL world_creating(const WCHAR *display_identity) {
     for (WallpaperView *view = g.views; view; view = view->next) {
         if (view->window &&
             (!display_identity || !wcscmp(display_identity, view->display.identity)) &&
-            (discover_world_creating(&view->runtime) || world_retry_requested(view))) return TRUE;
+            (view->preparing ? view->wallpaper_scene == IDR_DISCOVER_WORLD :
+             discover_world_creating(&view->runtime) || world_retry_requested(view))) return TRUE;
     }
     return FALSE;
 }
 
+static void poll_host_alchemy(void) {
+    LegacyVisualizer *ready = NULL;
+    if (!legacy_visualizer_poll_start(&g.alchemy_start, &ready)) return;
+    KillTimer(g.ctl, TM_ALCHEMY);
+    // Recheck the current assignments. No worker holds a view or HWND.
+    for (WallpaperView *view = g.views; view; view = view->next) {
+        if (!needs_alchemy(view)) continue;
+        if (ready && !g.alchemy) {
+            RECT bounds = view->display.bounds;
+            legacy_visualizer_resize(ready, bounds.right - bounds.left, bounds.bottom - bounds.top);
+            g.alchemy = ready;
+            ready = NULL;
+        }
+        view->legacy_failed = !g.alchemy;
+        load_scene(view);
+    }
+    legacy_visualizer_destroy(ready);
+}
+
 static void apply_prepared_alchemy(LegacyVisualizer *visualizer) {
+    cancel_host_alchemy();
     if (legacy_visualizer_ready(g.alchemy)) {
         legacy_visualizer_destroy(visualizer);
     } else {
@@ -1147,9 +1578,12 @@ static void apply_prepared_alchemy(LegacyVisualizer *visualizer) {
     }
     g.alchemy_applying = TRUE;
     check_reload();
+}
+
+static void finish_alchemy_apply(void) {
     // A previous activation failure is retryable even if the saved ID is unchanged.
     for (WallpaperView *view = g.views; view; view = view->next)
-        if (view->window && view->wallpaper_scene == ID_DISCOVER_LEGACY_ALCHEMY && view->legacy_failed) {
+        if (view->window && view->wallpaper_scene == ID_DISCOVER_LEGACY_ALCHEMY && !view->legacy) {
             view->legacy_failed = FALSE;
             load_scene(view);
         }
@@ -1160,16 +1594,37 @@ static void apply_prepared_alchemy(LegacyVisualizer *visualizer) {
     }
 }
 
+static void finish_reload(void) {
+    Reload *reload = g.reload;
+    if (!reload || !InterlockedCompareExchange(&reload->done, 0, 0)) return;
+    KillTimer(g.ctl, TM_APPLY);
+    g.reload = NULL;
+    if (g.reload_again || (reload->ready && !settings_read_current(&reload->revision))) {
+        g.topology |= reload->topology;
+        g.reload_again = FALSE;
+        check_reload();
+    } else if (!reload->ready) {
+        if (reload->topology) SetTimer(g.ctl, TM_REATTACH, 2000, NULL);
+        if (g.alchemy_applying) finish_alchemy_apply();
+        schedule_file_reload();
+    } else {
+        apply_reload(reload);
+        if (g.alchemy_applying) finish_alchemy_apply();
+    }
+    release_reload(reload);
+    if (g.scene_ready && !g.reload) PostMessageW(g.ctl, WM_SCENE_READY, 0, 0);
+}
+
 static HWND show_settings(SettingsReloadFn reload) {
-    BOOL startup_enabled = FALSE, screensaver_enabled = FALSE;
-    BOOL startup_available = autostart_get(&startup_enabled);
+    BOOL screensaver_enabled = FALSE;
     if (!ASCIIWALL_DEV && !screensaver_get(&screensaver_enabled)) {
         MessageBoxW(g.ctl, L"Could not read the Windows screensaver setting.",
                     L"AsciiWall", MB_OK | MB_ICONERROR);
         return NULL;
     }
     const SettingsDiscoverActions discover = { world_creating, reload ? apply_prepared_alchemy : NULL };
-    return settings_ui_show(g.ctl, g.ini, reload, startup_available ? autostart_set : NULL, startup_enabled,
+    return settings_ui_show(g.ctl, g.ini, reload, ASCIIWALL_DEV ? NULL : autostart_set,
+                            ASCIIWALL_DEV ? NULL : autostart_get,
                             ASCIIWALL_DEV ? NULL : screensaver_set, screensaver_enabled, screensaver_start_now, &discover);
 }
 
@@ -1211,6 +1666,14 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (l == WM_RBUTTONUP || l == WM_CONTEXTMENU) show_tray_menu();
         return 0;
     }
+    if (m == WM_SCENE_READY) {
+        poll_scenes();
+        return 0;
+    }
+    if (m == WM_RELOAD_READY) {
+        finish_reload();
+        return 0;
+    }
     if (m == WM_APP_SETTINGS) {
         if (show_settings(check_reload) && w) settings_ui_open_screensaver();
         return 0;
@@ -1225,6 +1688,18 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     switch (m) {
     case WM_TIMER:
+        if (w == TM_APPLY) {
+            finish_reload();
+            return 0;
+        }
+        if (w == TM_SCENE) {
+            poll_scenes();
+            return 0;
+        }
+        if (w == TM_ALCHEMY) {
+            poll_host_alchemy();
+            return 0;
+        }
         if (w == TM_MOVING) {
             if (g.settings_moving) tick();
             return 0;
@@ -1234,10 +1709,13 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             g.coverage_pending = FALSE;
             update_coverage();
         }
-        if (w == TM_RELOAD)   check_reload();
+        if (w == TM_RELOAD && !g.reload) check_reload();
         if (w == TM_WEATHER)  weather_tick();
         if (w == TM_REATTACH) relayout();
         return 0;
+    case WM_INPUT:
+        read_mouse_input((HRAWINPUT)l);
+        return DefWindowProcW(h, m, w, l);
     case WM_WTSSESSION_CHANGE:
         if (w == WTS_SESSION_LOCK)   g.locked = TRUE;
         if (w == WTS_SESSION_UNLOCK) g.locked = FALSE;
@@ -1257,17 +1735,25 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return TRUE;
     case WM_DISPLAYCHANGE:
         if (g.screen_saver) relayout();
-        else SetTimer(h, TM_REATTACH, 200, NULL);
+        else schedule_topology(h);
         return 0;
     case WM_DEVICECHANGE:
-        if (!g.screen_saver && w == DBT_DEVNODES_CHANGED) SetTimer(h, TM_REATTACH, 200, NULL);
+        if (!g.screen_saver && w == DBT_DEVNODES_CHANGED) schedule_topology(h);
         return TRUE;
-    case WM_SETTINGCHANGE: if (w == SPI_SETWORKAREA) relayout(); return 0;
+    case WM_SETTINGCHANGE:
+        if (w == SPI_SETWORKAREA) {
+            if (g.screen_saver) relayout();
+            else schedule_topology(h);
+        }
+        return 0;
     case WM_ENDSESSION:
         if (w && (l & ENDSESSION_CLOSEAPP)) DestroyWindow(h);
         return 0;
-    case WM_CLOSE:   DestroyWindow(h); return 0;
+    case WM_CLOSE:
+        if (!settings_ui_defer_exit()) DestroyWindow(h);
+        return 0;
     case WM_DESTROY:
+        preparing_desktop = NULL;
         if (g.tray_added) Shell_NotifyIconW(NIM_DELETE, &g.tray);
         g.tray_added = FALSE;
         settings_ui_close();
@@ -1275,6 +1761,7 @@ static LRESULT CALLBACK ctl_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     if (!g.screen_saver && g.msg_taskbar && m == g.msg_taskbar) { /* Explorer перезапустився */
+        preparing_desktop = NULL;
         for (WallpaperView *view = g.views; view; view = view->next) close_wall(view);
         set_running(FALSE);
         if (!add_tray_icon())
@@ -1469,7 +1956,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     } else {
         sync_wallpaper();
     }
-    update_mouse_hook();
+    update_mouse_registration();
     configure_live_conditions(FALSE, TRUE);
     g.scene_time = file_time(g.scene);
     if (screen_saver) {
@@ -1524,11 +2011,11 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
         if (r == WAIT_OBJECT_0) tick();
         else if (dir_watch_index != MAXDWORD && r == WAIT_OBJECT_0 + dir_watch_index) {
             FindNextChangeNotification(g.dir_watch);
-            SetTimer(g.ctl, TM_RELOAD, 300, NULL);          /* редактори пишуть файл кількома кроками */
+            schedule_file_reload();          /* редактори пишуть файл кількома кроками */
         }
         else if (ini_watch_index != MAXDWORD && r == WAIT_OBJECT_0 + ini_watch_index) {
             FindNextChangeNotification(g.ini_watch);
-            SetTimer(g.ctl, TM_RELOAD, 300, NULL);
+            schedule_file_reload();
         }
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) goto done;
@@ -1537,10 +2024,13 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
         }
     }
 done:
+    if (g.reload) release_reload(g.reload);
+    cancel_host_alchemy();
     CancelWaitableTimer(g.frame_timer);
     wallpaper_audio_stop(g.audio);
     g.audio = NULL;
-    if (g.mouse_hook) UnhookWindowsHookEx(g.mouse_hook);
+    g.mouse_interactions = FALSE;
+    update_mouse_registration();
     if (g.dir_watch != INVALID_HANDLE_VALUE) FindCloseChangeNotification(g.dir_watch);
     if (g.ini_watch != INVALID_HANDLE_VALUE) FindCloseChangeNotification(g.ini_watch);
     if (g.screen_saver) {

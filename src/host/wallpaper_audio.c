@@ -18,7 +18,8 @@ typedef struct {
 } AudioAnalysis;
 
 struct WallpaperAudio {
-    HANDLE stop, thread;
+    HANDLE stop;
+    LONG references;
     SRWLOCK lock;
     float samples[2][FFT_SIZE], quiet_gain[2];
     LegacyAudio snapshot;
@@ -272,9 +273,18 @@ done:
     CoTaskMemFree(id);
 }
 
-static DWORD WINAPI capture_audio(void *context) {
-    WallpaperAudio *audio = context;
-    if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) return 0;
+// The host may restart Alchemy before the previous endpoint has closed.
+// Only capture workers take this lock. The message thread never waits for it.
+static SRWLOCK capture_lock = SRWLOCK_INIT;
+
+static void release_audio(WallpaperAudio *audio) {
+    if (InterlockedDecrement(&audio->references)) return;
+    if (audio->stop) CloseHandle(audio->stop);
+    free(audio);
+}
+
+static void run_capture(WallpaperAudio *audio) {
+    if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) return;
     HANDLE ready = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (ready) {
         prepare_analysis(&audio->analysis);
@@ -289,6 +299,14 @@ static DWORD WINAPI capture_audio(void *context) {
         CloseHandle(ready);
     }
     CoUninitialize();
+}
+
+static DWORD WINAPI capture_audio(void *context) {
+    WallpaperAudio *audio = context;
+    AcquireSRWLockExclusive(&capture_lock);
+    if (WaitForSingleObject(audio->stop, 0) == WAIT_TIMEOUT) run_capture(audio);
+    ReleaseSRWLockExclusive(&capture_lock);
+    release_audio(audio);
     return 0;
 }
 
@@ -297,9 +315,14 @@ WallpaperAudio *wallpaper_audio_start(void) {
     if (!audio) return NULL;
     InitializeSRWLock(&audio->lock);
     audio->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (audio->stop) audio->thread = CreateThread(NULL, 0, capture_audio, audio, 0, NULL);
-    if (audio->thread) return audio;
-    wallpaper_audio_stop(audio);
+    audio->references = 2;
+    HANDLE thread = audio->stop ? CreateThread(NULL, 0, capture_audio, audio, 0, NULL) : NULL;
+    if (thread) {
+        CloseHandle(thread);
+        return audio;
+    }
+    audio->references = 1;
+    release_audio(audio);
     return NULL;
 }
 
@@ -311,11 +334,6 @@ void wallpaper_audio_read(WallpaperAudio *audio, LegacyAudio *snapshot) {
 
 void wallpaper_audio_stop(WallpaperAudio *audio) {
     if (!audio) return;
-    if (audio->thread) {
-        SetEvent(audio->stop);
-        WaitForSingleObject(audio->thread, INFINITE);
-        CloseHandle(audio->thread);
-    }
-    if (audio->stop) CloseHandle(audio->stop);
-    free(audio);
+    SetEvent(audio->stop);
+    release_audio(audio);
 }

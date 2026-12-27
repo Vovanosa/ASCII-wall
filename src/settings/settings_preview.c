@@ -8,17 +8,83 @@ typedef struct DiscoverPoster {
     BOOL loaded;
 } DiscoverPoster;
 
+typedef struct BouquetJob {
+    LONG references, done;
+    DiscoverPreferences input, pending;
+    BOOL again;
+    HBITMAP image;
+    HWND timer_owner;
+} BouquetJob;
+
+static void release_bouquet(BouquetJob *job) {
+    if (InterlockedDecrement(&job->references)) return;
+    if (job->image) DeleteObject(job->image);
+    free(job);
+}
+
+static DWORD WINAPI render_bouquet(void *context) {
+    BouquetJob *job = context;
+    job->image = discover_bouquet_preview(&job->input);
+    GdiFlush();
+    InterlockedExchange(&job->done, TRUE);
+    PostMessageW(job->timer_owner, WM_BOUQUET_READY, 0, 0);
+    release_bouquet(job);
+    return 0;
+}
+
 void preview_clear_variant(SettingsPreview *preview) {
+    if (preview->bouquet) {
+        KillTimer(preview->bouquet->timer_owner, BOUQUET_TIMER);
+        release_bouquet(preview->bouquet);
+        preview->bouquet = NULL;
+    }
+    preview->bouquet_visible = FALSE;
     if (preview->variant) DeleteObject(preview->variant);
     preview->variant = NULL;
 }
 
-void preview_variant(SettingsPreview *preview, size_t entry, DiscoverPreferences *edited) {
-    preview_clear_variant(preview);
-    if (discover_wallpaper_id(entry) == IDR_DISCOVER_BOUQUET)
-        preview->variant = discover_bouquet_preview(edited);
-    else
-        preview->variant = discover_variant_thumbnail(edited);
+static void request_bouquet(SettingsPreview *preview, HWND window, DiscoverPreferences input) {
+    BouquetJob *job = preview->bouquet;
+    if (job) {
+        job->pending = input;
+        job->again = TRUE;
+        return;
+    }
+    job = calloc(1, sizeof *job);
+    if (!job) return;
+    job->input = input;
+    job->references = 2;
+    job->timer_owner = window;
+    if (!SetTimer(window, BOUQUET_TIMER, 100, NULL) ||
+        !QueueUserWorkItem(render_bouquet, job, WT_EXECUTEDEFAULT)) {
+        KillTimer(window, BOUQUET_TIMER);
+        free(job);
+        return;
+    }
+    preview->bouquet = job;
+}
+
+BOOL preview_bouquet_ready(SettingsPreview *preview, HWND window) {
+    BouquetJob *job = preview->bouquet;
+    if (!job || !InterlockedCompareExchange(&job->done, 0, 0)) return FALSE;
+    KillTimer(window, BOUQUET_TIMER);
+    preview->bouquet = NULL;
+    BOOL publish = !job->again && job->image;
+    if (publish) {
+        if (preview->variant) DeleteObject(preview->variant);
+        preview->variant = job->image;
+        job->image = NULL;
+    } else if (job->again) request_bouquet(preview, window, job->pending);
+    release_bouquet(job);
+    return publish;
+}
+
+void preview_variant(SettingsPreview *preview, HWND window, size_t entry, DiscoverPreferences *edited) {
+    BOOL bouquet = discover_wallpaper_id(entry) == IDR_DISCOVER_BOUQUET;
+    if (!bouquet || !preview->bouquet_visible) preview_clear_variant(preview);
+    preview->bouquet_visible = bouquet;
+    if (bouquet) request_bouquet(preview, window, *edited);
+    else preview->variant = discover_variant_thumbnail(edited);
 }
 
 HBITMAP preview_cached(const SettingsPreview *preview, size_t entry) {
@@ -47,7 +113,27 @@ HBITMAP preview_campfire_poster(SettingsPreview *preview, HINSTANCE instance, BO
     return preview->campfire;
 }
 
+typedef struct PreviewJob {
+    LONG references, done;
+    SettingsDraft draft;
+    SettingsChoices choices;
+    HINSTANCE instance;
+    HBITMAP image;
+} PreviewJob;
+
+static void release_preview(PreviewJob *job) {
+    if (InterlockedDecrement(&job->references)) return;
+    if (job->image) DeleteObject(job->image);
+    free(job);
+}
+
+static void cancel_preview(SettingsPreview *preview) {
+    if (preview->job) release_preview(preview->job);
+    preview->job = NULL;
+}
+
 void preview_schedule(SettingsPreview *preview, HWND window) {
+    cancel_preview(preview);
     preview->due = GetTickCount64() + 500;
     if (!SetTimer(window, CAMPFIRE_PREVIEW_TIMER, 500, NULL))
         preview->due = 0;
@@ -128,9 +214,41 @@ static HBITMAP campfire_preview(HINSTANCE instance, PreviewInput *input_values) 
     return result;
 }
 
-BOOL preview_render(SettingsPreview *preview, HINSTANCE instance, const SettingsDraft *draft, SettingsChoices choices) {
-    PreviewInput input = { draft, choices };
-    HBITMAP next = campfire_preview(instance, &input);
+static DWORD WINAPI render_preview_job(void *context) {
+    PreviewJob *job = context;
+    PreviewInput input = { &job->draft, job->choices };
+    job->image = campfire_preview(job->instance, &input);
+    GdiFlush();
+    InterlockedExchange(&job->done, TRUE);
+    release_preview(job);
+    return 0;
+}
+
+BOOL preview_render(SettingsPreview *preview, HWND window, HINSTANCE instance, const SettingsDraft *draft, SettingsChoices choices) {
+    PreviewJob *job = calloc(1, sizeof *job);
+    if (!job) return FALSE;
+    job->references = 2;
+    job->draft = *draft;
+    job->choices = choices;
+    job->instance = instance;
+    if (!SetTimer(window, CAMPFIRE_PREVIEW_TIMER, 16, NULL) ||
+        !QueueUserWorkItem(render_preview_job, job, WT_EXECUTEDEFAULT)) {
+        KillTimer(window, CAMPFIRE_PREVIEW_TIMER);
+        free(job);
+        return FALSE;
+    }
+    preview->job = job;
+    return TRUE;
+}
+
+// Only the current window's latest job can publish. Workers never touch controls.
+BOOL preview_publish(SettingsPreview *preview, HWND window) {
+    PreviewJob *job = preview->job;
+    if (!job || !InterlockedCompareExchange(&job->done, 0, 0)) return FALSE;
+    KillTimer(window, CAMPFIRE_PREVIEW_TIMER);
+    HBITMAP next = job->image;
+    job->image = NULL;
+    cancel_preview(preview);
     if (!next) return FALSE;
     if (preview->snapshot) DeleteObject(preview->snapshot);
     preview->snapshot = next;
@@ -138,7 +256,8 @@ BOOL preview_render(SettingsPreview *preview, HINSTANCE instance, const Settings
 }
 
 void preview_discard(SettingsPreview *preview, HWND window) {
-    if (window && preview->due) KillTimer(window, CAMPFIRE_PREVIEW_TIMER);
+    if (window && (preview->due || preview->job)) KillTimer(window, CAMPFIRE_PREVIEW_TIMER);
+    cancel_preview(preview);
     preview->due = 0;
     if (!preview->snapshot) return;
     DeleteObject(preview->snapshot);

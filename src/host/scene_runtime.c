@@ -55,8 +55,20 @@ static void draw_error(SceneRuntime *scene) {          /* помилка сце�
     }
 }
 
+// Lua copies the main thread's extra space into coroutines. Keep one stable
+// binding so a prepared state and its closures can move to the host together.
+typedef struct SceneBinding {
+    SceneRuntime *scene;
+    CellRenderer *renderer;
+} SceneBinding;
+
+void scene_rebind(SceneRuntime *scene, CellRenderer *renderer) {
+    scene->renderer = renderer;
+    if (scene->binding) *scene->binding = (SceneBinding){ scene, renderer };
+}
+
 static SceneRuntime *scene_for_lua(lua_State *L) {
-    return *(SceneRuntime **)lua_getextraspace(L);
+    return (*(SceneBinding **)lua_getextraspace(L))->scene;
 }
 
 static int argi(lua_State *L, int i) { return (int)floor(luaL_checknumber(L, i)); }
@@ -493,7 +505,14 @@ BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, Render
         scene_set_error(scene, "could not allocate the Lua scene");
         return FALSE;
     }
-    *(SceneRuntime **)lua_getextraspace(L) = scene;
+    if (!scene->binding) scene->binding = malloc(sizeof *scene->binding);
+    if (!scene->binding) {
+        lua_close(L);
+        scene_set_error(scene, "could not allocate the Lua scene binding");
+        return FALSE;
+    }
+    scene_rebind(scene, renderer);
+    *(SceneBinding **)lua_getextraspace(L) = scene->binding;
     luaL_openlibs(L);
     lua_gc(L, LUA_GCGEN);
     // During a major cycle, start collecting before transient frame data can double the heap.
@@ -512,7 +531,7 @@ BOOL scene_load_source(SceneRuntime *scene, const char *code, size_t len, Render
     lua_pushglobaltable(L);
     luaL_setfuncs(L, api, 0);
     lua_pop(L, 1);
-    bouquet_register(L, renderer);
+    bouquet_register(L, &scene->binding->renderer);
 
     if (len >= 3 && !memcmp(code, "\xEF\xBB\xBF", 3)) { code += 3; len -= 3; }  /* UTF-8 BOM */
     int rc = luaL_loadbufferx(L, code, len, "=scene", "t");
@@ -645,6 +664,8 @@ void scene_close(SceneRuntime *scene) {
     if (scene->renderer) renderer_end_cell_paint(scene->renderer);
     free(scene->settings);
     scene->settings = NULL;
+    free(scene->binding);
+    scene->binding = NULL;
     scene->setting_count = 0;
     scene->lua = NULL;
     scene->terrain_generation = 0;

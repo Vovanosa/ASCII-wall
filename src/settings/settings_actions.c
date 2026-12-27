@@ -46,15 +46,30 @@ BOOL actions_need_alchemy(const SettingsMonitors *m) {
     return FALSE;
 }
 
-static void commit_new_world(SettingsLibrary *library) {
-    if (library->new_world_pending) {
-        discover_new_world();
-        library->new_world_pending = FALSE;
+BOOL actions_snapshot(SettingsWrite *write, const WCHAR *ini, const SettingsMonitors *m,
+                      const SettingsLibrary *library) {
+    if (wcslen(ini) >= ARRAYSIZE(write->ini)) return FALSE;
+    wcscpy(write->ini, ini);
+    // Leave controls, identifier windows and COM interfaces on the UI thread.
+    write->monitors = (SettingsMonitors){
+        .count = m->count, .active_count = m->active_count, .selected = m->selected,
+        .shared = m->shared, .shared_choices = m->shared_choices,
+        .share = m->share, .saved_share = m->saved_share,
+        .shared_wallpaper = m->shared_wallpaper, .saved_shared_wallpaper = m->saved_shared_wallpaper,
+        .target_lost = m->target_lost, .custom_scene = m->custom_scene
+    };
+    if (m->count) {
+        write->monitors.rows = malloc(m->count * sizeof *m->rows);
+        if (!write->monitors.rows) return FALSE;
+        memcpy(write->monitors.rows, m->rows, m->count * sizeof *m->rows);
     }
+    write->drafts = library->drafts;
+    write->new_world = library->new_world_pending;
+    return TRUE;
 }
 
-SettingsSaveResult actions_save_all(const WCHAR *ini, SettingsMonitors *m, SettingsLibrary *library,
-                                    SettingsRegistration *registration, BOOL startup, BOOL screensaver) {
+static BOOL save_all(SettingsWrite *write) {
+    SettingsMonitors *m = &write->monitors;
     unsigned shared_wallpaper = m->shared_wallpaper;
     MonitorSettingsDraft *edits = m->count ? calloc(m->count, sizeof *edits) : NULL;
     size_t count = 0;
@@ -69,59 +84,20 @@ SettingsSaveResult actions_save_all(const WCHAR *ini, SettingsMonitors *m, Setti
         edit->scene_changed = changed;
     }
     BOOL saved = (!m->count || edits) &&
-        settings_save_monitor_drafts(ini, &m->shared, m->shared_choices, edits, count,
+        settings_save_monitor_drafts(write->ini, &m->shared, m->shared_choices, edits, count,
             m->share == m->saved_share ? -1 : m->share,
             shared_wallpaper == m->saved_shared_wallpaper ? -1 : (int)shared_wallpaper,
-            NULL, &library->drafts);
+            NULL, &write->drafts);
     free(edits);
-    if (!saved) return (SettingsSaveResult){0};
-
-    SettingsSaveResult result = { TRUE, TRUE, TRUE };
-    if (startup != registration->startup) {
-        result.startup_saved = registration->set_startup && registration->set_startup(startup);
-        if (result.startup_saved) registration->startup = startup;
-    }
-    if (screensaver != registration->screensaver) {
-        result.screensaver_saved = registration->set_screensaver && registration->set_screensaver(screensaver);
-        if (result.screensaver_saved) registration->screensaver = screensaver;
-    }
-    commit_new_world(library);
-    return result;
+    return saved;
 }
 
-SettingsChoices actions_merge_scene(const WCHAR *ini, SettingsMonitors *m, SettingsDraft *scene,
-                                     SettingsChoices pending) {
-    // Refresh only the scene. The draft's engine fields may still have unsaved edits.
-    SettingsDraft saved;
-    WCHAR section[MONITOR_SECTION_LENGTH];
-    const WCHAR *profile = NULL;
-    if (!m->share && m->selected < m->active_count) {
-        unsigned number = m->rows[m->selected].edit.profile.number;
-        if (number) {
-            monitor_profile_section(number, section, TRUE);
-            profile = section;
-        }
-    }
-    SettingsChoices choices = settings_read_scene_draft(ini, profile, &saved);
-    settings_remember_draft(&saved, choices);
-    for (int i = 0; i < SETTING_COUNT; i++)
-        if (settings_definitions[i].page != PAGE_SCREEN) scene->values[i] = saved.values[i];
-    scene->live = scene->saved_live = saved.live;
-    m->shared.live.city = m->shared.saved_live.city = saved.live.city;
-    scene->saved_choices.size = choices.size;
-    scene->saved_choices.lights = choices.lights;
-    scene->saved_choices.permanent_trails = choices.permanent_trails;
-    pending.size = choices.size;
-    pending.lights = choices.lights;
-    pending.permanent_trails = choices.permanent_trails;
-    return pending;
-}
-
-SettingsApplyResult actions_apply(const WCHAR *ini, SettingsMonitors *m, SettingsLibrary *library,
-                                  SettingsDraft *scene, SettingsChoices choices, unsigned wallpaper,
-                                  WallpaperAction action, BOOL mode_changed) {
+static const WCHAR *save_wallpaper(SettingsWrite *write) {
+    SettingsMonitors *m = &write->monitors;
+    unsigned wallpaper = write->wallpaper;
+    WallpaperAction action = write->action;
     if (m->target_lost || m->selected >= m->active_count) {
-        return (SettingsApplyResult){ .error = L"Display disconnected. Choose another display or reopen Settings." };
+        return L"Display disconnected. Choose another display or reopen Settings.";
     }
     MonitorRow *row = &m->rows[m->selected];
     BOOL shared = m->saved_share;
@@ -129,52 +105,161 @@ SettingsApplyResult actions_apply(const WCHAR *ini, SettingsMonitors *m, Setting
     unsigned pending = shared ? m->shared_wallpaper : row->edit.profile.wallpaper_scene;
     if (shared != m->share || row->edit.reassign ||
         (action != WALLPAPER_SAVE_TUNING && pending != assigned && pending != wallpaper)) {
-        return (SettingsApplyResult){ .error = L"Save or undo the conflicting changes in Displays before switching wallpapers." };
-    }
-    if (mode_changed) {
-        return (SettingsApplyResult){ .error = L"Display mode changed. Check Displays and try again." };
+        return L"Save or undo the conflicting changes in Displays before switching wallpapers.";
     }
     BOOL save_scene = !wallpaper && action != WALLPAPER_RESTORE && !m->custom_scene;
     size_t entry = discover_wallpaper_entry(wallpaper);
-    DiscoverPreferenceDraft *draft = entry < discover_count() ? &library->drafts.entries[entry] : NULL;
-    WeatherCamera camera;
-    if (wallpaper == ID_DISCOVER_WORLD_WEATHER && !weather_map_camera(library->weather_map, &camera)) {
-        return (SettingsApplyResult){ .error = L"Wait for the map to open before setting the wallpaper." };
-    }
-    DesktopDisplays displays;
-    if (!desktop_displays_read(&displays)) {
-        return (SettingsApplyResult){ .error = L"Could not check connected displays. Try again." };
-    }
+    if (!desktop_displays_read(&write->displays)) return L"Could not check connected displays. Try again.";
     WallpaperChange change = {
         .action = action, .wallpaper = wallpaper, .expected_wallpaper = assigned,
-        .shared = shared, .identity = row->display.identity, .displays = &displays,
-        .scene = save_scene ? scene : NULL, .choices = choices, .preferences = draft,
-        .camera = wallpaper == ID_DISCOVER_WORLD_WEATHER ? &camera : NULL
+        .shared = shared, .identity = row->display.identity, .displays = &write->displays,
+        .scene = save_scene ? (shared ? &m->shared : &row->edit.draft) : NULL,
+        .choices = shared ? m->shared_choices : row->edit.choices,
+        .preferences = entry < discover_count() ? &write->drafts.entries[entry] : NULL,
+        .camera = wallpaper == ID_DISCOVER_WORLD_WEATHER ? &write->camera : NULL
     };
-    WallpaperResult result = settings_save_wallpaper(ini, &change);
-    desktop_displays_free(&displays);
-    if (result != WALLPAPER_SAVED) {
-        return (SettingsApplyResult){ .error = result == WALLPAPER_STALE
-            ? L"The display or wallpaper changed. Check Displays or reopen Settings before trying again."
-            : L"Could not save settings.ini. Your edits are still open. Try again." };
+    SettingsDraft individual;
+    if (save_scene && !shared) {
+        individual = row->edit.draft;
+        individual.live.city = m->shared.live.city;
+        individual.saved_live.city = m->shared.saved_live.city;
+        change.scene = &individual;
     }
+    WallpaperResult result = settings_save_wallpaper(write->ini, &change);
+    if (result == WALLPAPER_SAVED) return NULL;
+    return result == WALLPAPER_STALE
+        ? L"The display or wallpaper changed. Check Displays or reopen Settings before trying again."
+        : L"Could not save settings.ini. Your edits are still open. Try again.";
+}
 
-    SettingsApplyResult applied = { .merge_scene = save_scene };
-    if (draft && draft->loaded) {
-        discover_read_preferences(&draft->saved, entry, ini);
-        if (memcmp(draft->saved.values, draft->edited.values, sizeof draft->edited.values)) {
-            draft->edited = draft->saved;
-            applied.refresh_options = library->entry == entry;
+// Keep the submitted values for comparison, but read back the actual saved
+// values, including unrelated changes made by another editor.
+static void read_back(const WCHAR *ini, const WCHAR *profile, SettingsDraft *sent) {
+    SettingsDraft disk = {0};
+    sent->saved_choices = settings_read_scene_draft(ini, profile, &disk);
+    sent->saved_live = disk.live;
+    for (int i = 0; i < SETTING_COUNT; i++) {
+        sent->values[i].saved = disk.values[i].draft;
+        sent->values[i].saved_raw = disk.values[i].saved_raw;
+    }
+}
+
+static BOOL writes_scene(const SettingsWrite *write) {
+    return !write->wallpaper && write->action != WALLPAPER_RESTORE && !write->monitors.custom_scene;
+}
+
+void actions_write(SettingsWrite *write) {
+    write->error = write->all ? (save_all(write) ? NULL :
+        L"Could not save settings.ini. Your latest changes are still open in Settings.") : save_wallpaper(write);
+    if (write->error) return;
+    SettingsMonitors *m = &write->monitors;
+    if (write->all || writes_scene(write)) {
+        read_back(write->ini, NULL, &m->shared);
+        for (size_t i = 0; i < m->count; i++) {
+            MonitorRow *row = &m->rows[i];
+            if (!row->initialized || (!write->all && (m->share || i != m->selected))) continue;
+            WCHAR section[MONITOR_SECTION_LENGTH];
+            monitor_profile_section(row->edit.profile.number, section, TRUE);
+            if (row->edit.profile.number && GetPrivateProfileIntW(section, L"profile_initialized", 0, write->ini))
+                read_back(write->ini, section, &row->edit.draft);
+            else settings_remember_draft(&row->edit.draft, row->edit.choices);
         }
     }
-    if (wallpaper == IDR_DISCOVER_WORLD) commit_new_world(library);
-    if (action != WALLPAPER_SAVE_TUNING) {
-        if (shared) m->shared_wallpaper = m->saved_shared_wallpaper = wallpaper;
-        else row->edit.wallpaper_changed = FALSE;
+    for (size_t i = 0; i < discover_count(); i++) {
+        DiscoverPreferenceDraft *draft = &write->drafts.entries[i];
+        if (draft->loaded && (write->all || i == discover_wallpaper_entry(write->wallpaper)))
+            discover_read_preferences(&draft->saved, i, write->ini);
     }
-    if (action == WALLPAPER_SET) {
-        applied.enable_wallpaper = !m->shared.saved_choices.wallpaper;
-        m->shared.saved_choices.wallpaper = scene->saved_choices.wallpaper = TRUE;
+}
+
+// Move the saved baseline, never a later edit. This also rebases queued saves
+// so reverting a field while the first write is pending still writes it back.
+static void accept_draft(SettingsDraft *current, SettingsChoices *choices,
+                         const SettingsDraft *sent, SettingsChoices submitted, BOOL scene_only) {
+    for (int i = 0; i < SETTING_COUNT; i++) {
+        if (scene_only && settings_definitions[i].page == PAGE_SCREEN) continue;
+        SettingValue *field = &current->values[i];
+        const SettingValue *value = &sent->values[i];
+        if (field->draft == value->draft && field->reset_requested == value->reset_requested) {
+            field->draft = value->saved;
+            field->reset_requested = FALSE;
+        }
+        field->saved = value->saved;
+        field->saved_raw = value->saved_raw;
     }
-    return applied;
+    if (live_weather_same(&current->live, &sent->live)) current->live = sent->saved_live;
+    current->saved_live = sent->saved_live;
+    SettingsChoices disk = sent->saved_choices;
+    if (choices->lights == submitted.lights) choices->lights = disk.lights;
+    if (choices->size == submitted.size) choices->size = disk.size;
+    if (choices->permanent_trails == submitted.permanent_trails) choices->permanent_trails = disk.permanent_trails;
+    if (scene_only) {
+        current->saved_choices.lights = disk.lights;
+        current->saved_choices.size = disk.size;
+        current->saved_choices.permanent_trails = disk.permanent_trails;
+    } else {
+        if (choices->wallpaper == submitted.wallpaper) choices->wallpaper = disk.wallpaper;
+        if (choices->mouse == submitted.mouse) choices->mouse = disk.mouse;
+        if (choices->automatic_updates == submitted.automatic_updates) choices->automatic_updates = disk.automatic_updates;
+        current->saved_choices = disk;
+    }
+}
+
+void actions_accept(const SettingsWrite *write, SettingsMonitors *m, DiscoverDrafts *drafts) {
+    const SettingsMonitors *sent = &write->monitors;
+    BOOL assign = !write->all && write->action != WALLPAPER_SAVE_TUNING;
+    BOOL scene = writes_scene(write);
+    if (write->all || (scene && sent->share))
+        accept_draft(&m->shared, &m->shared_choices, &sent->shared, sent->shared_choices, !write->all);
+    else if (scene) m->shared.saved_live.city = sent->shared.live.city;
+    if (write->all) {
+        m->saved_share = sent->share;
+        m->saved_shared_wallpaper = sent->shared_wallpaper;
+    } else {
+        if (assign && sent->share) {
+            if (m->shared_wallpaper == sent->shared_wallpaper) m->shared_wallpaper = write->wallpaper;
+            m->saved_shared_wallpaper = write->wallpaper;
+        }
+        if (write->action == WALLPAPER_SET) {
+            if (m->shared_choices.wallpaper == sent->shared_choices.wallpaper && !m->shared.saved_choices.wallpaper)
+                m->shared_choices.wallpaper = TRUE;
+            m->shared.saved_choices.wallpaper = TRUE;
+        }
+    }
+    for (size_t i = 0; i < m->count; i++) {
+        MonitorRow *row = &m->rows[i];
+        for (size_t j = 0; j < sent->count; j++) {
+            const MonitorRow *before = &sent->rows[j];
+            if (!write->all && (sent->share || j != sent->selected)) continue;
+            if (_wcsicmp(row->edit.profile.identity, before->edit.profile.identity)) continue;
+            if (before->initialized && row->initialized && (write->all || scene))
+                accept_draft(&row->edit.draft, &row->edit.choices,
+                             &before->edit.draft, before->edit.choices, TRUE);
+            if (write->all) {
+                if (before->edit.enabled_changed) {
+                    row->saved_enabled = before->edit.profile.enabled;
+                    row->edit.enabled_changed = row->edit.profile.enabled != row->saved_enabled;
+                }
+                row->saved_symbol_size = before->edit.profile.symbol_size;
+                row->edit.symbol_size_changed = row->edit.profile.symbol_size != row->saved_symbol_size;
+                if (row->edit.reassign == before->edit.reassign) row->edit.reassign = 0;
+            }
+            if (write->all || assign) {
+                if (assign && row->edit.profile.wallpaper_scene == before->edit.profile.wallpaper_scene)
+                    row->edit.profile.wallpaper_scene = write->wallpaper;
+                row->saved_wallpaper = assign ? write->wallpaper : before->edit.profile.wallpaper_scene;
+                row->edit.wallpaper_changed = row->edit.profile.wallpaper_scene != row->saved_wallpaper;
+            }
+            break;
+        }
+    }
+    for (size_t i = 0; i < discover_count(); i++) {
+        const DiscoverPreferenceDraft *before = &write->drafts.entries[i];
+        if (!before->loaded || (!write->all && i != discover_wallpaper_entry(write->wallpaper))) continue;
+        DiscoverPreferenceDraft *current = &drafts->entries[i];
+        current->saved = before->saved;
+        for (size_t k = 0; k < ARRAYSIZE(current->edited.values); k++)
+            if (current->edited.values[k] == before->edited.values[k])
+                current->edited.values[k] = current->saved.values[k];
+    }
 }

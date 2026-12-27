@@ -5,6 +5,57 @@
 #include <imm.h>
 #include "../src/host/monitors.h"
 #include "../src/settings/settings_data.h"
+#include "../src/host/scene_runtime.h"
+#include "../src/discover/discover.h"
+
+static HANDLE loading, allow_load;
+static LONG load_attempts;
+static DWORD host_thread;
+static HANDLE plot_started, allow_plot, reading_displays, allow_displays;
+static LONG plots, wall_overlays;
+static int wall_frames;
+static WeatherCamera wall_camera;
+
+void observe_plot(void) {
+    assert(GetCurrentThreadId() != host_thread);
+    InterlockedIncrement(&plots);
+    if (plot_started) {
+        SetEvent(plot_started);
+        assert(WaitForSingleObject(allow_plot, 5000) == WAIT_OBJECT_0);
+    }
+}
+
+void observe_wall_overlays(void) {
+    InterlockedIncrement(&wall_overlays);
+}
+
+void observe_wall_frame(WeatherCamera camera) {
+    wall_frames++;
+    wall_camera = camera;
+}
+
+static void await_wall_frame(HWND window, int previous) {
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    while (wall_frames == previous) {
+        assert(GetTickCount64() < deadline);
+        MSG message;
+        if (PeekMessageW(&message, window, WM_APP, 0xBFFF, PM_REMOVE)) {
+            DispatchMessageW(&message);
+            UpdateWindow(window);
+        }
+        Sleep(1);
+    }
+}
+
+static BOOL fixture_scene_load(SceneRuntime *runtime, const WCHAR *path, RenderTarget target) {
+    if (loading) {
+        assert(GetCurrentThreadId() != host_thread);
+        InterlockedIncrement(&load_attempts);
+        SetEvent(loading);
+        assert(WaitForSingleObject(allow_load, 5000) == WAIT_OBJECT_0);
+    }
+    return scene_load(runtime, path, target);
+}
 #include "ui_resources.h"
 
 static HWND shell_manager;
@@ -20,14 +71,53 @@ static BOOL fixture_displays(DesktopDisplays *displays);
 static HWND fixture_find_window(const WCHAR *name, const WCHAR *title);
 static UINT fixture_dpi(HWND window);
 #define desktop_displays_read fixture_displays
+static SENDASYNCPROC shell_callback;
+static ULONG_PTR shell_token;
+static int shell_requests;
+static BOOL defer_shell;
+
+static BOOL fixture_shell_request(HWND h, UINT m, WPARAM w, LPARAM l, SENDASYNCPROC callback, ULONG_PTR token) {
+    assert(h == shell_manager && m == 0x052C && w == 0xD && l == 1);
+    ++shell_requests;
+    shell_callback = callback;
+    shell_token = token;
+    if (!defer_shell) callback(h, m, token, 0);
+    return TRUE;
+}
+
+#define SendMessageCallbackW fixture_shell_request
 #define FindWindowW fixture_find_window
 #define GetDpiForWindow fixture_dpi
+static HANDLE worker_started, resume_worker;
+static void hold_worker(void) {
+    if (!worker_started) return;
+    assert(GetCurrentThreadId() != host_thread);
+    SetEvent(worker_started);
+    assert(WaitForSingleObject(resume_worker, 5000) == WAIT_OBJECT_0);
+}
+
+static BOOL fixture_discover_load(SceneRuntime *scene, size_t entry, RenderTarget target) {
+    hold_worker();
+    return discover_load(scene, entry, target);
+}
+
+static BOOL fixture_cache(const WCHAR *ini, const LiveWeatherSnapshot *snapshot, volatile LONG *revision, LONG expected) {
+    hold_worker();
+    return live_weather_publish_cache(ini, snapshot, revision, expected);
+}
+
+#define live_weather_publish_cache fixture_cache
+#define discover_load fixture_discover_load
+#define scene_load fixture_scene_load
 #define wWinMain asciiwall_entry
 #include "../src/host/main.c"
 #undef desktop_displays_read
 #undef FindWindowW
 #undef GetDpiForWindow
 #undef wWinMain
+#undef scene_load
+#undef discover_load
+#undef live_weather_publish_cache
 
 #include "lua.h"
 #include <math.h>
@@ -51,6 +141,11 @@ static double hanoi_move_elapsed(lua_State *lua) {
 }
 
 static BOOL fixture_displays(DesktopDisplays *displays) {
+    if (reading_displays) {
+        assert(GetCurrentThreadId() != host_thread);
+        SetEvent(reading_displays);
+        assert(WaitForSingleObject(allow_displays, 5000) == WAIT_OBJECT_0);
+    }
     displays->count = display_count;
     displays->items = malloc(display_count * sizeof *displays->items);
     if (!displays->items) return FALSE;
@@ -124,9 +219,148 @@ static void watch_bouquet_close(SceneRuntime *scene, BOOL *closed) {
     lua_setfield(lua, LUA_REGISTRYINDEX, "fixture_bouquet_lifetime");
 }
 
+static void finish_reads(void) {
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    while (g.reload) {
+        MSG msg;
+        assert(GetTickCount64() < deadline);
+        if (PeekMessageW(&msg, g.ctl, WM_RELOAD_READY, WM_RELOAD_READY, PM_REMOVE))
+            ctl_proc(g.ctl, msg.message, msg.wParam, msg.lParam);
+        else MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_POSTMESSAGE);
+    }
+}
+
+static void finish_scenes(void) {
+    finish_reads();
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    for (;;) {
+        WallpaperView *pending = g.views;
+        while (pending && !pending->preparing) pending = pending->next;
+        if (!pending) return;
+        MSG message;
+        assert(GetTickCount64() < deadline);
+        if (PeekMessageW(&message, g.ctl, WM_SCENE_READY, WM_SCENE_READY, PM_REMOVE))
+            ctl_proc(g.ctl, message.message, message.wParam, message.lParam);
+        else MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_POSTMESSAGE);
+    }
+}
+
 static void reload_saved_ini(void) {
     g.ini_time = (FILETIME){0};
     check_reload();
+    finish_scenes();
+}
+
+static void finish_host_alchemy(void) {
+    assert(g.alchemy_start && !g.alchemy);
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    while (g.alchemy_start) {
+        MSG msg;
+        assert(GetTickCount64() < deadline);
+        if (PeekMessageW(&msg, g.ctl, WM_TIMER, WM_TIMER, PM_REMOVE) && msg.wParam == TM_ALCHEMY)
+            ctl_proc(g.ctl, msg.message, msg.wParam, msg.lParam);
+        else MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_POSTMESSAGE);
+    }
+}
+
+static void check_resize_recovery(WallpaperView *view, BOOL reject_font) {
+    lua_State *lua = view->runtime.lua;
+    RECT bounds = view->display.bounds;
+    // Fail either before Lua sees the new grid or after the first frame is built.
+    view->display.bounds.right = bounds.left + (reject_font ? 320 : 0);
+    prepare_view(view, TRUE);
+    view->display.bounds = bounds;
+    ScenePreparation *job = view->preparing;
+    assert(job && job->resizing && !view->runtime.lua);
+    if (reject_font) {
+        ULONGLONG deadline = GetTickCount64() + 5000;
+        while (!InterlockedCompareExchange(&job->done, 0, 0)) {
+            assert(GetTickCount64() < deadline);
+            Sleep(1);
+        }
+        assert(job->loaded && job->renderer.cols != view->renderer.cols);
+        assert(DeleteObject(job->renderer.font));
+        job->renderer.font = NULL;
+    }
+    finish_scenes();
+    assert(strstr(view->runtime.error, reject_font ? "select scene font" : "grid dimensions"));
+    assert(view->runtime.lua == lua && view->runtime.running);
+    lua_getglobal(lua, "COLS");
+    assert(lua_tointeger(lua, -1) == view->renderer.cols);
+    lua_pop(lua, 1);
+    view->runtime.error[0] = 0;
+    lua_pushboolean(lua, FALSE);
+    lua_setglobal(lua, "update_ran");
+    tick();
+    lua_getglobal(lua, "update_ran");
+    assert(lua_toboolean(lua, -1) && view->runtime.running);
+    lua_pop(lua, 1);
+}
+
+static void check_deferred_reload(WallpaperView *primary) {
+    // Saving must return to the message pump before replacing the current scene.
+    lua_State *original = primary->runtime.lua;
+    g.ini_time = (FILETIME){0};
+    schedule_file_reload();
+    loading = CreateEventW(NULL, TRUE, FALSE, NULL);
+    allow_load = CreateEventW(NULL, TRUE, FALSE, NULL);
+    host_thread = GetCurrentThreadId();
+    assert(loading && allow_load);
+    check_reload();
+    schedule_file_reload();
+    // A queued notification for the same replacement cannot restart Apply.
+    ctl_proc(g.ctl, WM_TIMER, TM_RELOAD, 0);
+    assert(g.reload && !g.reload_again && !primary->preparing && scene_marker(primary) == 17);
+    finish_reads();
+    assert(primary->preparing && WaitForSingleObject(loading, 3000) == WAIT_OBJECT_0);
+    // A weather poll during a blocked load must not cause a second Lua initialization.
+    LONG attempts = load_attempts;
+    update_live_scene(primary, 1000);
+    // Exercise the real host handler while the replacement cannot finish.
+    assert(PostMessageW(g.ctl, WM_SETTINGS_MOVING, TRUE, 0));
+    MSG msg;
+    assert(GetMessageW(&msg, g.ctl, WM_SETTINGS_MOVING, WM_SETTINGS_MOVING) > 0);
+    ctl_proc(g.ctl, msg.message, msg.wParam, msg.lParam);
+    assert(g.settings_moving && scene_marker(primary) == 17);
+    ctl_proc(g.ctl, WM_SETTINGS_MOVING, FALSE, 0);
+    SetEvent(allow_load);
+    finish_scenes();
+    assert(load_attempts == attempts);
+    assert(scene_marker(primary) == 18 && primary->runtime.lua != original);
+    // A real change during preparation still replaces the stale first frame.
+    ResetEvent(loading);
+    ResetEvent(allow_load);
+    request_scene(primary);
+    assert(WaitForSingleObject(loading, 3000) == WAIT_OBJECT_0);
+    primary->weather = (LiveWeatherConfig){ .enabled = TRUE, .follow = LIVE_CLOUDS, .city.id = 17 };
+    g.weather_snapshot = (LiveWeatherSnapshot){ .city_id = 17, .fetched = 999, .cloud_cover = 70 };
+    update_live_scene(primary, 1000);
+    SetEvent(allow_load);
+    finish_scenes();
+    assert(load_attempts == attempts + 2 && primary->runtime.live.cloud_coverage == 0.7);
+    primary->weather = (LiveWeatherConfig){0};
+    g.weather_snapshot = (LiveWeatherSnapshot){0};
+    primary->runtime.live = (LiveSceneValues){0};
+    CloseHandle(allow_load);
+    CloseHandle(loading);
+    loading = allow_load = NULL;
+}
+
+static void check_mouse_registration(BOOL enabled) {
+    g.mouse_interactions = enabled;
+    update_mouse_registration();
+    // Verify Windows actually delivers background input to the controller.
+    RAWINPUTDEVICE devices[8];
+    UINT count = ARRAYSIZE(devices);
+    UINT found = GetRegisteredRawInputDevices(devices, &count, sizeof devices[0]);
+    assert(found != (UINT)-1);
+    BOOL registered = FALSE;
+    for (UINT i = 0; i < found; i++)
+        if (devices[i].usUsagePage == 1 && devices[i].usUsage == 2) {
+            assert(devices[i].hwndTarget == g.ctl && devices[i].dwFlags == RIDEV_INPUTSINK);
+            registered = TRUE;
+        }
+    assert(registered == enabled);
 }
 
 static DWORD WINAPI release_settings_reader(void *reader) {
@@ -428,6 +662,13 @@ int wmain(int argc, WCHAR **argv) {
     QueryPerformanceCounter(&g.t0);
 
     HWND cover = make_window(L"AsciiWallFixture", NULL, fixture[0].work);
+    // A delayed Explorer reply must defer attachment and repeated requests.
+    defer_shell = TRUE;
+    sync_wallpaper();
+    sync_wallpaper();
+    assert(shell_requests == 1 && g.views && !g.views->window);
+    shell_callback(shell_manager, 0x052C, shell_token, 0);
+    defer_shell = FALSE;
     sync_wallpaper();
     configure_live_conditions(FALSE, TRUE);
     WallpaperView *primary = g.views;
@@ -442,6 +683,8 @@ int wmain(int argc, WCHAR **argv) {
     assert(IsWindow(icons) && GetWindow(primary->window, GW_HWNDPREV) == icons);
 
     check_settings_move(primary);
+    check_resize_recovery(primary, FALSE);
+    check_resize_recovery(primary, TRUE);
 
     lua_State *primary_lua = primary->runtime.lua;
     MonitorProfile profile = { .number = 1, .enabled = 1, .identity = L"fixture:portrait" };
@@ -451,19 +694,21 @@ int wmain(int argc, WCHAR **argv) {
     reload_saved_ini();
     WallpaperView *portrait = primary->next;
     assert_placement(portrait, shell_manager, fixture[1].bounds);
+    assert(shell_requests == 1); // The second display reused the validated parent.
     assert(portrait->runtime.lua != primary->runtime.lua);
     assert(primary->runtime.lua == primary_lua);
     assert(scene_marker(primary) == 17 && scene_marker(portrait) == 29);
     tick();
     assert(primary->renderer.back && portrait->renderer.back);
     assert(portrait->renderer.cell_height > primary->renderer.cell_height);
-    route_mouse_input((POINT){-630, -190}, TRUE, WM_LBUTTONDOWN, 0);
+    check_mouse_registration(TRUE);
+    route_raw_mouse(&(RAWMOUSE){ .usButtonFlags = RI_MOUSE_LEFT_BUTTON_DOWN }, (POINT){-630, -190}, TRUE);
     assert(portrait->mouse.frame.inside && portrait->mouse.frame.left_down);
     assert(!primary->mouse.frame.inside);
-    route_mouse_input((POINT){-600, -160}, TRUE, WM_LBUTTONUP, 0);
+    route_raw_mouse(&(RAWMOUSE){ .usButtonFlags = RI_MOUSE_LEFT_BUTTON_UP }, (POINT){-600, -160}, TRUE);
     assert(portrait->mouse.frame.released && !portrait->mouse.frame.left_down);
     assert(portrait->mouse.frame.drag_x > portrait->mouse.frame.press_x);
-    route_mouse_input((POINT){-590, -150}, TRUE, WM_MOUSEMOVE, 0);
+    route_raw_mouse(&(RAWMOUSE){ .lLastX = 10 }, (POINT){-590, -150}, TRUE);
     assert(portrait->mouse.frame.drag_x < portrait->mouse.frame.x);
     route_mouse_input((POINT){-590, -150}, TRUE, WM_MOUSEWHEEL, WHEEL_DELTA / 2);
     route_mouse_input((POINT){-590, -150}, TRUE, WM_MOUSEWHEEL, WHEEL_DELTA);
@@ -472,10 +717,12 @@ int wmain(int argc, WCHAR **argv) {
     assert(!portrait->mouse.frame.inside && !portrait->mouse.frame.left_down);
     assert(primary->mouse.frame.inside && !primary->mouse.frame.left_down && !primary->mouse.frame.moved);
     assert(portrait->mouse.frame.wheel == 1.5 && primary->mouse.frame.wheel == 0);
-    route_mouse_input((POINT){0, 0}, TRUE, WM_MOUSEWHEEL, -WHEEL_DELTA);
+    route_raw_mouse(&(RAWMOUSE){ .usButtonFlags = RI_MOUSE_WHEEL, .usButtonData = (USHORT)-WHEEL_DELTA },
+                    (POINT){0, 0}, TRUE);
     assert(primary->mouse.frame.wheel == -1 && portrait->mouse.frame.wheel == 1.5);
     tick();
     assert(primary->mouse.frame.wheel == 0 && portrait->mouse.frame.wheel == 0);
+    check_mouse_registration(FALSE);
     cover = make_window(L"AsciiWallFixture", NULL, fixture[0].work);
     update_coverage();
     assert(primary->covered && !primary->running && !portrait->covered && portrait->running);
@@ -486,8 +733,7 @@ int wmain(int argc, WCHAR **argv) {
     HWND primary_window = primary->window;
     lua_State *portrait_lua = portrait->runtime.lua;
     assert(WritePrivateProfileStringW(L"scene", L"marker", L"18", g.ini));
-    reload_saved_ini();
-    assert(scene_marker(primary) == 18 && primary->runtime.lua != primary_lua);
+    check_deferred_reload(primary);
     assert(scene_marker(portrait) == 29 && portrait->runtime.lua == portrait_lua);
     primary_lua = primary->runtime.lua;
     assert(WritePrivateProfileStringW(L"monitor.1.scene", L"marker", L"30", g.ini));
@@ -495,6 +741,24 @@ int wmain(int argc, WCHAR **argv) {
     assert(scene_marker(portrait) == 30 && portrait->runtime.lua != portrait_lua);
     assert(primary->runtime.lua == primary_lua && primary->window == primary_window);
     portrait_lua = portrait->runtime.lua;
+    // Supersede an in-flight load before it can publish its Lua state.
+    assert(WritePrivateProfileStringW(L"scene", L"marker", L"77", g.ini));
+    g.ini_time = (FILETIME){0};
+    check_reload();
+    finish_reads();
+    assert(primary->preparing && scene_marker(primary) == 18);
+    // Let marker 77 finish reading before replacing the file. Hold its queued
+    // notification until after the second request, so stale publication is visible.
+    MSG completed;
+    assert(GetMessageW(&completed, g.ctl, WM_SCENE_READY, WM_SCENE_READY) > 0);
+    assert(WritePrivateProfileStringW(L"scene", L"marker", L"18", g.ini));
+    g.ini_time = (FILETIME){0};
+    check_reload();
+    finish_reads();
+    ctl_proc(g.ctl, completed.message, completed.wParam, completed.lParam);
+    finish_scenes();
+    assert(scene_marker(primary) == 18 && portrait->runtime.lua == portrait_lua);
+    primary_lua = primary->runtime.lua;
     assert(WritePrivateProfileStringW(L"scene", L"marker", L"18.0", g.ini));
     assert(WritePrivateProfileStringW(L"engine", L"fps", L"12", g.ini));
     reload_saved_ini();
@@ -557,6 +821,7 @@ int wmain(int argc, WCHAR **argv) {
     portrait_lua = primary->next->runtime.lua;
     g.scene_time = (FILETIME){0};
     check_reload();
+    finish_scenes();
     assert(primary->runtime.lua != primary_lua && primary->next->runtime.lua != portrait_lua);
 
     portrait = primary->next;
@@ -588,6 +853,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(join_path(hanoi_ini, ARRAYSIZE(hanoi_ini), discover_dir, L"hanoi.ini"));
     assert(WritePrivateProfileStringW(L"options", L"speed", L"500", hanoi_ini));
     check_reload();
+    finish_scenes();
     double speed;
     assert(discover_read_value(&portrait->discover_preferences, L"speed", &speed) && speed == 500);
     assert(portrait->runtime.lua == portrait_lua && portrait->window == portrait_window);
@@ -613,6 +879,7 @@ int wmain(int argc, WCHAR **argv) {
     settings_remember_draft(&settings, choices);
     assert(settings_save_monitor_drafts(g.ini, &settings, choices, NULL, 0, -1, -1, NULL, &discover_drafts));
     check_reload();
+    finish_scenes();
     scene_frame(&portrait->runtime, 2, 1, &input, FALSE);
     assert(discover_read_value(&portrait->discover_preferences, L"speed", &speed) && speed == 200);
     assert(portrait->runtime.running && portrait->runtime.lua == portrait_lua && portrait->window == portrait_window);
@@ -736,6 +1003,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(settings_save_wallpaper(g.ini, &change) == WALLPAPER_SAVED);
     assert(GetPrivateProfileIntW(L"discover.hanoi", L"rings", 0, g.ini) == inactive.edited.values[0]);
     check_reload();
+    finish_scenes();
     assert(!bouquet_closed && portrait->wallpaper_scene == IDR_DISCOVER_BOUQUET);
     assert(primary->runtime.lua == primary_lua && portrait->runtime.lua == portrait_lua);
 
@@ -747,7 +1015,9 @@ int wmain(int argc, WCHAR **argv) {
     assert(MoveFileW(g.ini, held_ini));
     assert(settings_save_wallpaper(g.ini, &change) == WALLPAPER_WRITE_FAILED);
     check_reload();
+    finish_scenes();
     relayout();
+    finish_scenes();
     assert(MoveFileW(held_ini, g.ini));
     assert(!bouquet_closed && portrait->wallpaper_scene == IDR_DISCOVER_BOUQUET);
     assert(portrait->runtime.lua == portrait_lua && primary->runtime.lua == primary_lua);
@@ -757,8 +1027,30 @@ int wmain(int argc, WCHAR **argv) {
     assert(locked_ini != INVALID_HANDLE_VALUE);
     assert(settings_save_wallpaper(g.ini, &change) == WALLPAPER_WRITE_FAILED);
     check_reload();
+    finish_scenes();
     relayout();
+    finish_scenes();
     CloseHandle(locked_ini);
+    // An unchanged INI cannot mask a new topology or force a fresh Lua state.
+    reading_displays = CreateEventW(NULL, TRUE, FALSE, NULL);
+    allow_displays = CreateEventW(NULL, TRUE, FALSE, NULL);
+    // The timer must be disarmed while enumeration is blocked, before a genuine change arrives.
+    assert(SetTimer(g.ctl, TM_REATTACH, 1, NULL));
+    ctl_proc(g.ctl, WM_TIMER, TM_REATTACH, 0);
+    assert(g.reload && WaitForSingleObject(reading_displays, 3000) == WAIT_OBJECT_0);
+    assert(!KillTimer(g.ctl, TM_REATTACH));
+    ctl_proc(g.ctl, WM_DISPLAYCHANGE, 32, 0);
+    assert(g.reload_again);
+    fixture[1].work.bottom -= 20;
+    SetEvent(allow_displays);
+    finish_scenes();
+    assert(portrait->display.work.bottom == 580);
+    CloseHandle(reading_displays);
+    CloseHandle(allow_displays);
+    reading_displays = allow_displays = NULL;
+    fixture[1].work.bottom += 20;
+    relayout();
+    finish_scenes();
     assert(!bouquet_closed && portrait->runtime.lua == portrait_lua && portrait->runtime.running);
 
     BY_HANDLE_FILE_INFORMATION old_revision;
@@ -787,6 +1079,7 @@ int wmain(int argc, WCHAR **argv) {
     unpublished.enabled = FALSE;
     assert(!sync_wallpaper_settings(&unpublished, &old_revision) && g.enabled);
     check_reload();
+    finish_scenes();
     assert(!bouquet_closed && portrait->runtime.lua == portrait_lua);
     assert(discover_read_value(&portrait->discover_preferences, L"stems", &bouquet_value) && bouquet_value == 16);
 
@@ -868,7 +1161,24 @@ int wmain(int argc, WCHAR **argv) {
     assert(!portrait->runtime.lua);
     discover_new_world();
     assert(world_creating(portrait->display.identity));
+    worker_started = CreateEventW(NULL, TRUE, FALSE, NULL);
+    resume_worker = CreateEventW(NULL, TRUE, FALSE, NULL);
     tick();
+    assert(WaitForSingleObject(worker_started, 3000) == WAIT_OBJECT_0);
+    // Before publication, repeated ticks must reuse the same retry, even if a newer generation arrives.
+    ScenePreparation *retry = portrait->preparing;
+    assert(retry && retry->generation == discover_world_generation());
+    discover_new_world();
+    tick();
+    assert(portrait->preparing == retry && world_creating(NULL));
+    relayout();
+    finish_reads();
+    SetEvent(resume_worker);
+    finish_scenes();
+    CloseHandle(worker_started);
+    CloseHandle(resume_worker);
+    worker_started = resume_worker = NULL;
+    assert(portrait->world_attempt == discover_world_generation());
     assert(portrait->runtime.lua && portrait->runtime.running && !portrait->runtime.error[0]);
     for (int i = 0; i < 600 && world_creating(NULL); i++)
         scene_frame(&portrait->runtime, (i + 1) / 15.0, 1.0 / 15, &input, FALSE);
@@ -899,8 +1209,25 @@ int wmain(int argc, WCHAR **argv) {
     ULONGLONG deadline = GetTickCount64() + 4000;
     while (!legacy_visualizer_poll_start(&start, &prepared) && GetTickCount64() < deadline) Sleep(10);
     assert(!start);
-    if (prepared) apply_prepared_alchemy(prepared);
-    else reload_saved_ini();
+    // Direct reload must return with the old scene intact. A replacement assignment
+    // must cancel the pending result before a prepared Settings activation arrives.
+    lua_State *previous_scene = portrait->runtime.lua;
+    reload_saved_ini();
+    assert(g.alchemy_start && !portrait->legacy && previous_scene && portrait->runtime.lua == previous_scene);
+    profile.wallpaper_scene = 0;
+    assert(monitor_profile_write(g.ini, &profile));
+    reload_saved_ini();
+    assert(!g.alchemy_start && !portrait->legacy && scene_marker(portrait) == 30);
+    profile.wallpaper_scene = ID_DISCOVER_LEGACY_ALCHEMY;
+    assert(monitor_profile_write(g.ini, &profile));
+    if (prepared) {
+        apply_prepared_alchemy(prepared);
+        finish_scenes();
+    }
+    else {
+        reload_saved_ini();
+        finish_host_alchemy();
+    }
     assert(portrait->wallpaper_scene == ID_DISCOVER_LEGACY_ALCHEMY);
     BOOL alchemy_available = portrait->legacy != NULL;
     if (alchemy_available) {
@@ -927,6 +1254,38 @@ int wmain(int argc, WCHAR **argv) {
     assert(primary->runtime.lua == primary_lua);
     assert(DeleteFileW(hanoi_ini) && RemoveDirectoryW(discover_dir));
 
+    // A superseded cache revision must leave the previous known file intact.
+    LiveWeatherSnapshot city = { .city_id = 17, .fetched = 123 }, cached;
+    assert(live_weather_write_cache(g.ini, &city));
+    city.city_id = 42;
+    city.fetched = 456;
+    LONG revision = 2;
+    assert(!live_weather_publish_cache(g.ini, &city, &revision, 1));
+    assert(live_weather_read_cache(g.ini, 17, &cached) && cached.fetched == 123);
+    worker_started = CreateEventW(NULL, TRUE, FALSE, NULL);
+    resume_worker = CreateEventW(NULL, TRUE, FALSE, NULL);
+    queue_weather_cache(&city);
+    assert(WaitForSingleObject(worker_started, 3000) == WAIT_OBJECT_0);
+    city.city_id = 43;
+    city.fetched = 789;
+    queue_weather_cache(&city);
+    assert(live_weather_read_cache(g.ini, 17, &cached) && cached.fetched == 123);
+    SetEvent(resume_worker);
+    for (ULONGLONG until = GetTickCount64() + 3000;;) {
+        AcquireSRWLockShared(&cache_writer.lock);
+        BOOL busy = cache_writer.running;
+        ReleaseSRWLockShared(&cache_writer.lock);
+        if (!busy) break;
+        assert(GetTickCount64() < until);
+        Sleep(1);
+    }
+    CloseHandle(worker_started);
+    CloseHandle(resume_worker);
+    worker_started = resume_worker = NULL;
+    assert(live_weather_read_cache(g.ini, 43, &cached) && cached.fetched == 789);
+    WCHAR cache_file[MAX_PATH];
+    assert(join_path(cache_file, ARRAYSIZE(cache_file), config, L"weather.cache") && DeleteFileW(cache_file));
+
     static WeatherGrid weather_grid;
     uint64_t ticks = weather_now();
     weather_grid.valid_time = weather_grid_target_time(ticks);
@@ -941,12 +1300,26 @@ int wmain(int argc, WCHAR **argv) {
     observations.stations[0] = (WeatherStation){ (uint32_t)(ticks / 600000000ULL), 4769, 2635, 200 };
     weather_observations_save(&observations, config);
     WeatherCamera camera = { 26.251, 47.636, 28.5, WEATHER_WIND_SPEED }, displayed;
+    plot_started = CreateEventW(NULL, TRUE, FALSE, NULL);
+    allow_plot = CreateEventW(NULL, TRUE, FALSE, NULL);
     profile.wallpaper_scene = ID_DISCOVER_WORLD_WEATHER;
     assert(monitor_profile_write(g.ini, &profile) && weather_camera_write(g.ini, L"monitor.1", camera));
     reload_saved_ini();
     assert(portrait->weather_map_active && weather_map_camera(portrait->window, &displayed));
     assert(displayed.zoom == camera.zoom && displayed.latitude == camera.latitude &&
            displayed.longitude == camera.longitude && displayed.layer == WEATHER_WIND_SPEED);
+    // Expose the map while its worker is blocked. Camera getters alone cannot prove presentation.
+    assert(WaitForSingleObject(plot_started, 3000) == WAIT_OBJECT_0);
+    InvalidateRect(portrait->window, NULL, FALSE);
+    UpdateWindow(portrait->window);
+    assert(!wall_frames && plots == 1);
+    // Repainting a pending map used to allocate another fallback bitmap per exposure.
+    DWORD fallback_objects = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (int i = 0; i < 6; ++i) {
+        InvalidateRect(portrait->window, NULL, FALSE);
+        assert(UpdateWindow(portrait->window));
+    }
+    assert(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) <= fallback_objects);
     /* Older settings used the third slot for gusts. Keep the saved framing. */
     assert(WritePrivateProfileStringW(L"monitor.1", L"weather_view", L"26251 47636 28500 2", g.ini));
     reload_saved_ini();
@@ -962,6 +1335,36 @@ int wmain(int argc, WCHAR **argv) {
     reload_saved_ini();
     assert(portrait->window == map_window && weather_map_camera(map_window, &displayed) &&
            displayed.longitude == camera.longitude && displayed.layer == WEATHER_TEMPERATURE);
+    SetEvent(allow_plot);
+    await_wall_frame(map_window, 0);
+    assert(wall_camera.layer == WEATHER_TEMPERATURE && wall_camera.longitude == camera.longitude);
+    // The superseded plot must stop before overlays, even if its output would be discarded.
+    assert(plots >= 2 && wall_overlays == 1);
+    // Temperature has no wind ticks. Check the real release timer, then simulate
+    // its expiry without sleeping five seconds and require a fresh frame on resume.
+    enum { release_timer = 2 };
+    int before_pause = wall_frames;
+    weather_wallpaper_set_fps(map_window, 0);
+    assert(KillTimer(map_window, release_timer));
+    SendMessageW(map_window, WM_TIMER, release_timer, 0);
+    weather_wallpaper_set_fps(map_window, target_fps());
+    await_wall_frame(map_window, before_pause);
+    assert(wall_camera.layer == WEATHER_TEMPERATURE);
+    // A warm map needs no repaint until the replacement arrives.
+    int previous_frames = wall_frames;
+    ResetEvent(plot_started);
+    ResetEvent(allow_plot);
+    camera.longitude += 1;
+    assert(!GetUpdateRect(map_window, NULL, FALSE));
+    assert(weather_wallpaper_open(map_window, g.ini, camera, portrait->dpi));
+    assert(WaitForSingleObject(plot_started, 3000) == WAIT_OBJECT_0);
+    assert(!GetUpdateRect(map_window, NULL, FALSE) && wall_frames == previous_frames);
+    SetEvent(allow_plot);
+    await_wall_frame(map_window, previous_frames);
+    assert(wall_camera.longitude == camera.longitude);
+    CloseHandle(allow_plot);
+    CloseHandle(plot_started);
+    allow_plot = plot_started = NULL;
     WCHAR weather_id[12];
     swprintf(weather_id, ARRAYSIZE(weather_id), L"%u", ID_DISCOVER_WORLD_WEATHER);
     assert(WritePrivateProfileStringW(L"monitors", L"shared", L"1", g.ini));
@@ -990,6 +1393,7 @@ int wmain(int argc, WCHAR **argv) {
         assert(WritePrivateProfileStringW(L"monitors", L"shared", L"1", g.ini));
         assert(WritePrivateProfileStringW(L"monitors", L"wallpaper_scene", wallpaper_id, g.ini));
         reload_saved_ini();
+        finish_host_alchemy();
         assert(g.alchemy && g.alchemy_views == 2 && primary->legacy == g.alchemy && portrait->legacy == g.alchemy);
         tick();
     }

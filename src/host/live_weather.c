@@ -342,6 +342,11 @@ BOOL live_weather_read_cache(const WCHAR *ini, int city_id, LiveWeatherSnapshot 
 }
 
 BOOL live_weather_write_cache(const WCHAR *ini, const LiveWeatherSnapshot *snapshot) {
+    return live_weather_publish_cache(ini, snapshot, NULL, 0);
+}
+
+BOOL live_weather_publish_cache(const WCHAR *ini, const LiveWeatherSnapshot *snapshot,
+                                volatile LONG *revision, LONG expected) {
     WCHAR path[MAX_PATH], dir[MAX_PATH], temp[MAX_PATH];
     if (!cache_path(ini, path) || !settings_file_directory(ini, dir)
         || !GetTempFileNameW(dir, L"aww", 0, temp)) return FALSE;
@@ -351,6 +356,7 @@ BOOL live_weather_write_cache(const WCHAR *ini, const LiveWeatherSnapshot *snaps
     DWORD written;
     BOOL ok = WriteFile(file, &cache, sizeof cache, &written, NULL) && written == sizeof cache;
     CloseHandle(file);
+    if (ok && revision) ok = InterlockedCompareExchange(revision, 0, 0) == expected;
     if (ok) ok = MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     if (!ok) DeleteFileW(temp);
     return ok;
