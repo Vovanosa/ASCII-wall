@@ -1,6 +1,8 @@
 # Development, Testing, and Releases
 
-This guide covers local development, testing published builds, and creating GitHub releases with Actions.
+[Home](README.md) · [User guide](docs/USER-GUIDE.md) · [Local build](#build-and-test-locally) · [Release workflow](#what-the-release-workflow-does) · [Verify a download](#verify-a-download)
+
+AsciiWall is a Windows x64 app written in C with Win32 and GDI. The build compiles Lua 5.5.1 from the bundled `lua/` sources.
 
 ## Development and published builds
 
@@ -13,21 +15,21 @@ This guide covers local development, testing published builds, and creating GitH
 - PROD uses `%APPDATA%\AsciiWall`. To test Windows registration and Store update behavior, use `make ENVIRONMENT=PROD test-windows` for the private registry and simulated Store cases.
 - For isolated release testing, use Windows Sandbox, a VM, or a separate Windows account. Avoid installing a test build over your regular per-user installation if you want to keep it unchanged.
 
-**Reset section** restores the controls on the current page. **Apply full size profile** updates the composition and scene values together. Scene presets preserve wallpaper enablement, startup, screensaver selection, and render FPS.
-
 ## Build and test locally
 
-Building requires Windows x64 and w64devkit. Building the installer also requires Inno Setup 6. Run commands from `C:\asciiwall` in a w64devkit terminal:
+Open a [w64devkit](https://github.com/skeeto/w64devkit) shell in the repository root on Windows x64. To build the app and screensaver and run the local checks, use the following commands.
 
 ```text
 make
-make test package installer
+make test
 make test-windows
 ```
 
-`make test-windows` opens a temporary Settings window to exercise search, presets, accessibility names, and save and cancel behavior. It checks that Save preserves untouched INI values, including hand-edited precision, and that Settings and the Save button remain visible when the work area shrinks at the same DPI. It also tests startup and screensaver registration through a private registry namespace. The multi-monitor fixture exercises separate scene profiles, signed coordinates, mixed scaling, per-display pausing, and both Explorer attachment layouts on a private Windows desktop. A test with two Windows-recognized displays separately verifies the actual Explorer desktop. The automated tests use temporary INIs and leave the current profile's AsciiWall and Windows choices intact.
+`make test` runs the Lua scene and environment checks. `make test-windows` exercises Settings, multi-monitor behavior, Windows registration and simulated Store updates. The fixtures use temporary settings and a private registry namespace for registration checks.
 
-Run `make test-windows` to exercise simulated Store update results and the native Settings notice. Use the Store-installed app to check live availability. The **Check for and install updates automatically** checkbox is under **System → Screen** in the Store app.
+For targeted runs, use `make test-ui` for Settings and monitors or `make test-store-ui` for the Store notice and feedback dialogs. Check live update availability in the Store edition under [Settings → Screen](docs/USER-GUIDE.md#microsoft-store-updates).
+
+To create the portable ZIP and checksum, run `make package`. To build the Setup installer, install Inno Setup 6 and run `make installer`. Both targets build PROD.
 
 The root `VERSION` file is the single source for the Settings version and release filenames. Update it once when preparing a new version.
 

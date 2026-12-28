@@ -39,6 +39,9 @@ void settings_value_sync(SettingsValues *values, int index) {
     // A native drag has already moved the thumb. Do not reposition it inside WM_HSCROLL.
     if (SendMessageW(c->track, TBM_GETPOS, 0, 0) != pos)
         SendMessageW(c->track, TBM_SETPOS, TRUE, pos);
+    // A baseline refresh can move the slider without replacing the user's
+    // uncommitted text, selection, caret or undo history.
+    if (values->editing == c->value_hwnd) return;
     WCHAR text[32];
     setting_format(definition, value, text, ARRAYSIZE(text));
     values->syncing = TRUE;
@@ -47,6 +50,7 @@ void settings_value_sync(SettingsValues *values, int index) {
 }
 
 void settings_value_set(SettingsValues *values, int index, double value) {
+    if (values->editing == values->controls[index].value_hwnd) values->editing = NULL;
     values->draft->values[index].draft = setting_snap(&settings_definitions[index], value);
     if (index == SETTING_SEASON || index == SETTING_WEATHER) {
         SettingValue *weather = &values->draft->values[SETTING_WEATHER];
@@ -79,6 +83,7 @@ static void apply_number(SettingsValues *values, int index, double value) {
 BOOL settings_value_commit(SettingsValues *values, int index) {
     double value;
     if (!read_value_edit(values->controls[index].value_hwnd, &value)) {
+        if (values->editing == values->controls[index].value_hwnd) values->editing = NULL;
         settings_value_sync(values, index);
         return FALSE;
     }

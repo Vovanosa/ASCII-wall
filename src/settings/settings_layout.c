@@ -242,6 +242,10 @@ static int arrange_catalog(const SettingsLayoutInput *ui, int x, int y, int widt
 
 static int arrange_weather(const SettingsLayoutInput *ui, int x, int y, int width) {
     place(ui, ui->discover->weather_layer,x,y,min(width,248),156);
+    int search_x = width >= 504 ? 260 : 0;
+    if (!search_x) y += 40;
+    place(ui, ui->discover->weather_city,x+search_x,y,width-search_x-96,26);
+    place(ui, ui->discover->weather_find,x+width-88,y,88,26);
     y += 40;
     int height = max(192,width*7/16);
     place(ui, ui->discover->weather_map,x,y,width,height);

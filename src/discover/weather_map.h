@@ -19,6 +19,7 @@ WeatherCamera weather_camera_read(const WCHAR *ini, const WCHAR *section);
 BOOL weather_camera_write(const WCHAR *ini, const WCHAR *section, WeatherCamera camera);
 void weather_map_close(HWND map);
 void weather_map_command(HWND map, int command);
+void weather_map_search(HWND map, HWND edit);
 void weather_map_set_layer(HWND map, WeatherLayer layer);
 
 #endif

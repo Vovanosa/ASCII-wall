@@ -532,6 +532,13 @@ static void finish_scene(WallpaperView *view, ScenePreparation *job) {
     set_running(FALSE);
 }
 
+static BOOL target_changed(RenderTarget old, RenderTarget current) {
+    return old.bounds.right - old.bounds.left != current.bounds.right - current.bounds.left ||
+        old.bounds.bottom - old.bounds.top != current.bounds.bottom - current.bounds.top ||
+        old.work_area.bottom - old.bounds.top != current.work_area.bottom - current.bounds.top ||
+        old.dpi != current.dpi || old.symbol_size != current.symbol_size || old.preview != current.preview;
+}
+
 static void poll_scenes(void) {
     if (g.reload || g.topology) {
         g.scene_ready = TRUE;
@@ -543,7 +550,9 @@ static void poll_scenes(void) {
         ScenePreparation *job = view->preparing;
         if (!job) continue;
         if (InterlockedCompareExchange(&job->done, 0, 0)) {
+            // Weather and Alchemy handle resizes themselves while a new Lua scene loads.
             BOOL retry = job->superseded || job->scene != view->wallpaper_scene ||
+                (!job->resizing && target_changed(job->target, render_target(view))) ||
                 (job->scene == IDR_DISCOVER_WORLD && job->generation != discover_world_generation());
             BOOL resize = !retry && job->resize_again && job->loaded;
             if (resize) reclaim_interpreter(view, job);

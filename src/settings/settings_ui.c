@@ -77,6 +77,8 @@
 #define ID_PRESETS 612
 #define ID_DISCOVER_NEW_WORLD 557
 #define ID_DISCOVER_NEW_BOUQUET 558
+#define ID_WEATHER_CITY 559
+#define ID_WEATHER_FIND 560
 #define ID_WEATHER_MAP 574
 #define ID_WEATHER_ZOOM_IN 575
 #define ID_WEATHER_ZOOM_OUT 576
@@ -374,6 +376,7 @@ static void show_page_hint(const WCHAR *text) {
 static void commit_value_edit(int index) {
     double previous = s_draft.values[index].draft;
     if (!settings_value_commit(&s_values, index)) {
+        update_draft_status(NULL);
         show_page_hint(L"Enter a valid number; the previous value was kept.");
         return;
     }
@@ -558,7 +561,8 @@ static void update_wallpaper_actions(BOOL detail) {
 
 static void update_scene_action(void) {
     BOOL active = wallpaper_playing(0);
-    BOOL changed = !s_monitors.custom_scene && settings_scene_draft_changed(&s_draft, draft_choices());
+    BOOL changed = !s_monitors.custom_scene &&
+        (s_values.editing || settings_scene_draft_changed(&s_draft, draft_choices()));
     settings_set_text(s_set_scene, active ? L"Save changes" :
                    s_monitors.custom_scene ? L"Set custom Lua" : L"Set wallpaper");
     EnableWindow(s_set_scene, !active || changed);
@@ -689,6 +693,8 @@ static void show_discover_controls(BOOL visible) {
     ShowWindow(s_discover.weather_status, weather_show);
     ShowWindow(s_discover.weather_reading, weather_show);
     ShowWindow(s_discover.weather_layer, weather_show);
+    ShowWindow(s_discover.weather_city, weather_show);
+    ShowWindow(s_discover.weather_find, weather_show);
     for (size_t i = 0; i < ARRAYSIZE(s_discover.weather_buttons); i++)
         ShowWindow(s_discover.weather_buttons[i], weather_show);
     BOOL world_detail = detail && discover_wallpaper_id(s_discover.entry) == IDR_DISCOVER_WORLD;
@@ -1165,6 +1171,7 @@ static void refresh_monitor_rows(BOOL preserve, DisplayRead *read, BOOL editor_k
 }
 
 static BOOL pending_edits(BOOL outside_editor) {
+    if (s_values.editing && (!outside_editor || !campfire_detail())) return TRUE;
     return actions_pending(&s_monitors, &s_discover,
         outside_editor && campfire_detail() && !s_monitors.custom_scene,
         outside_editor && catalog_detail(),
@@ -1754,10 +1761,6 @@ static void finish_apply(WallpaperAction action) {
 static void accept_write(PendingSave *save) {
     SettingsWrite *write = &save->write;
     BOOL was_auto_update = s_draft.saved_choices.automatic_updates;
-    HWND focus = GetFocus();
-    int index = focus ? GetDlgCtrlID(focus) - ID_VALUE_BASE : -1;
-    if (index >= 0 && index < SETTING_COUNT && s_controls[index].track &&
-        focus == s_controls[index].value_hwnd) commit_value_edit(index);
     keep_current_draft();
     actions_accept(write, &s_monitors, &s_discover.drafts);
     if (!s_auto_update) s_monitors.shared.saved_choices.automatic_updates = FALSE;
@@ -1987,10 +1990,15 @@ static BOOL build_discover_controls(HWND h) {
             532, 151, 221, 39, -1)) return FALSE;
     s_children[s_child_count - 1].font = FONT_HEADING;
     SendMessageW(s_discover.title, WM_SETFONT, (WPARAM)s_fonts[FONT_HEADING], FALSE);
-    HWND weather_layer_label;
+    HWND weather_layer_label, city_label;
     if (!create_accessible_label(h, &weather_layer_label, L"Weather layer") ||
         !create_child(h, &s_discover.weather_layer, 0, WC_COMBOBOXW, L"",
             combo, 557, 82, 197, 138, ID_WEATHER_LAYER) ||
+        !create_accessible_label(h, &city_label, L"Search cities") ||
+        !create_child(h, &s_discover.weather_city, 0, L"EDIT", L"",
+            tab | WS_BORDER | ES_AUTOHSCROLL, 0, 0, 200, 26, ID_WEATHER_CITY) ||
+        !create_child(h, &s_discover.weather_find, 0, L"BUTTON", L"Find city",
+            tab, 0, 0, 88, 26, ID_WEATHER_FIND) ||
         !create_child(h, &s_discover.weather_map, 0, L"STATIC", L"World Weather map",
             tab | SS_NOTIFY, 190, 149, WEATHER_MAP_WIDTH, 191, ID_WEATHER_MAP) ||
         !create_child(h, &s_discover.weather_status, 0, L"STATIC", L"", WS_CHILD | SS_NOPREFIX,
@@ -2009,6 +2017,8 @@ static BOOL build_discover_controls(HWND h) {
             tab | BS_OWNERDRAW, 647, 347, 107, 28, ID_WEATHER_SET) ||
         !create_child(s_window, &s_discover.weather_restore, 0, L"BUTTON", L"Return to Campfire",
             tab, 548, 393, 206, 24, ID_WEATHER_RESTORE)) return FALSE;
+    SendMessageW(s_discover.weather_city, EM_SETCUEBANNER, TRUE, (LPARAM)L"Search cities");
+    SendMessageW(s_discover.weather_city, EM_SETLIMITTEXT, 255, 0);
     SendMessageW(s_discover.weather_layer, CB_ADDSTRING, 0, (LPARAM)L"Temperature");
     SendMessageW(s_discover.weather_layer, CB_ADDSTRING, 0, (LPARAM)L"Wind speed");
     SendMessageW(s_discover.weather_layer, CB_ADDSTRING, 0, (LPARAM)L"Temperature + wind");
@@ -2568,6 +2578,10 @@ static BOOL handle_library_click(int id, HWND source) {
 }
 
 static BOOL handle_weather_command(int id, int notification, HWND source) {
+    if (map_detail() && id == ID_WEATHER_FIND && notification == BN_CLICKED && source == s_discover.weather_find) {
+        weather_map_search(s_discover.weather_map, s_discover.weather_city);
+        return TRUE;
+    }
     if (s_navigation.page == PAGE_DISCOVER && s_discover.detail && notification == CBN_SELCHANGE &&
         id == ID_WEATHER_LAYER && source == s_discover.weather_layer) {
         LRESULT layer = SendMessageW(s_discover.weather_layer, CB_GETCURSEL, 0, 0);
@@ -2759,6 +2773,7 @@ static BOOL handle_value_command(int id, int notification, HWND source) {
         }
         if (control->track && notification == EN_KILLFOCUS) commit_value_edit(index);
         if (control->track && notification == EN_CHANGE && !s_values.syncing && GetFocus() == source) {
+            s_values.editing = source;
             if (s_alchemy.save_draft) cancel_alchemy_start();
             EnableWindow(s_save, TRUE);
             if (campfire_detail()) {
@@ -2934,6 +2949,7 @@ static void stop_window_services(HWND h) {
 
 // Children no longer borrow fonts or preview images at WM_NCDESTROY.
 static void release_window_resources(void) {
+    s_values.editing = NULL;
     s_window = NULL;
     s_status = NULL;
     s_store_version = s_store_tooltip = s_auto_update = NULL;
@@ -3359,6 +3375,10 @@ BOOL settings_ui_translate(MSG *message) {
     }
     if (message->message == WM_KEYDOWN) {
         if (message->wParam == VK_RETURN && IsWindowEnabled(message->hwnd)) {
+            if (message->hwnd == s_discover.weather_city && map_detail()) {
+                SendMessageW(s_discover.weather_find, BM_CLICK, 0, 0);
+                return TRUE;
+            }
             WCHAR type[24];
             if (GetClassNameW(message->hwnd,type,ARRAYSIZE(type)) && !wcscmp(type,L"Button")) {
                 SendMessageW(message->hwnd,BM_CLICK,0,0);

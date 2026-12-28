@@ -12,7 +12,7 @@ def build(archive: Path, output: Path) -> None:
         for line in table:
             row = line.decode("utf-8").rstrip("\r\n").split("\t")
             feature = row[7]
-            if feature in {"PPLX", "PPLQ", "PPLH", "PPLW"}:
+            if row[8] == "RU" or feature in {"PPLX", "PPLQ", "PPLH", "PPLW"}:
                 continue
             name = row[1].encode("utf-8")
             if len(name) > 255:

@@ -13,6 +13,18 @@ static LONG load_attempts;
 static DWORD host_thread;
 static HANDLE plot_started, allow_plot, reading_displays, allow_displays;
 static LONG plots, wall_overlays;
+static LONG fail_next_pack, pack_attempts;
+static int wind_bands;
+
+BOOL fail_wall_pack(void) {
+    InterlockedIncrement(&pack_attempts);
+    return InterlockedExchange(&fail_next_pack, FALSE);
+}
+
+void observe_wind_band(void) {
+    wind_bands++;
+}
+
 static int wall_frames;
 static WeatherCamera wall_camera;
 
@@ -158,6 +170,7 @@ static HWND fixture_find_window(const WCHAR *name, const WCHAR *title) {
     return shell_manager;
 }
 
+static UINT portrait_dpi = 144;
 static UINT fixture_dpi(HWND window) {
     RECT bounds;
     assert(GetWindowRect(window, &bounds));
@@ -166,7 +179,7 @@ static UINT fixture_dpi(HWND window) {
         (GetWindowLongPtrW(window, GWL_STYLE) & WS_POPUP)) {
         assert(bounds.right - bounds.left == 1 && bounds.bottom - bounds.top == 1);
     }
-    return bounds.left < 0 ? 144 : 96;
+    return bounds.left < 0 ? portrait_dpi : 96;
 }
 
 static void register_class(const WCHAR *name, WNDPROC proc, UINT style) {
@@ -248,6 +261,45 @@ static void finish_scenes(void) {
 static void reload_saved_ini(void) {
     g.ini_time = (FILETIME){0};
     check_reload();
+    finish_scenes();
+}
+
+static void check_weather_to_lua_resize(WallpaperView *primary, WallpaperView *portrait) {
+    // Hold publication until both original frames are ready, then change each
+    // display independently while Weather still owns the windows.
+    g.ini_time = (FILETIME){0};
+    check_reload();
+    finish_reads();
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    for (WallpaperView *view = g.views; view; view = view->next) {
+        ScenePreparation *job = view->preparing;
+        assert(view->weather_map_active && job && !job->scene && !job->resizing);
+        while (!InterlockedCompareExchange(&job->done, 0, 0)) {
+            assert(GetTickCount64() < deadline);
+            Sleep(1);
+        }
+        assert(job->loaded);
+    }
+    DesktopDisplay smaller = primary->display;
+    smaller.bounds.right = smaller.work.right = 720;
+    smaller.bounds.bottom = 540;
+    smaller.work.bottom = 500;
+    resize_wallpaper(primary, smaller, primary->symbol_size);
+    portrait_dpi = 192;
+    resize_wallpaper(portrait, portrait->display, portrait->symbol_size);
+    poll_scenes();
+    assert(primary->weather_map_active && primary->preparing);
+    assert(portrait->weather_map_active && portrait->preparing);
+    finish_scenes();
+    assert(primary->renderer.target_width == 720 && primary->renderer.target_height == 540);
+    assert(primary->renderer.visible_rows == 500 / primary->renderer.cell_height);
+    LOGFONTW font;
+    assert(GetObjectW(portrait->renderer.font, sizeof font, &font));
+    int size = portrait->symbol_size ? portrait->symbol_size : portrait->renderer.style.font_size;
+    assert(font.lfHeight == -2 * size);
+    portrait_dpi = 144;
+    resize_wallpaper(primary, fixture[0], primary->symbol_size);
+    resize_wallpaper(portrait, fixture[1], portrait->symbol_size);
     finish_scenes();
 }
 
@@ -587,6 +639,132 @@ static void check_settings_move(WallpaperView *primary) {
     settings_ui_close();
     SetWindowLongPtrW(g.ctl, GWLP_WNDPROC, (LONG_PTR)old_proc);
     set_running(TRUE);
+}
+
+static void await_map_preview(HWND map) {
+    MSG message;
+    ULONGLONG deadline = GetTickCount64() + 3000;
+    while (!PeekMessageW(&message, map, WM_APP, 0xBFFF, PM_REMOVE)) {
+        assert(GetTickCount64() < deadline);
+        Sleep(1);
+    }
+    DispatchMessageW(&message);
+    UpdateWindow(map);
+}
+
+static LONG suceava_labels;
+
+void observe_map_city(const char *name, unsigned length, int x, int y) {
+    if (length == 7 && !memcmp(name, "Suceava", 7))
+        InterlockedExchange(&suceava_labels, x == 219 && y == 125 ? 1 : -1);
+}
+
+static int city_menu_count;
+
+unsigned fixture_choose_city(HMENU menu) {
+    city_menu_count = GetMenuItemCount(menu);
+    return GetMenuItemID(menu, city_menu_count - 1);
+}
+
+static void check_city_menu(HWND map) {
+    HWND edit = CreateWindowW(L"EDIT", L"Santa Cr", WS_CHILD, 0, 0, 100, 24, map, NULL, NULL, NULL);
+    assert(edit);
+    city_menu_count = 0;
+    weather_map_search(map, edit);
+    assert(city_menu_count == 12);
+    // The full name must expose even the least prominent Santa Cruz in the bundled list.
+    SetWindowTextW(edit, L"Santa Cruz");
+    city_menu_count = 0;
+    weather_map_search(map, edit);
+    assert(city_menu_count == 15);
+    WeatherCamera camera;
+    assert(weather_map_camera(map, &camera) && camera.latitude == -6.53 && camera.longitude == -38.06);
+    DestroyWindow(edit);
+}
+
+static void check_centered_city(void) {
+    HWND map = CreateWindowW(L"STATIC", L"", WS_POPUP | WS_VISIBLE, 0, 0,
+                             WEATHER_MAP_WIDTH, 250, NULL, NULL, NULL, NULL);
+    WeatherCamera start = {26.25, 47.63, 16.2, WEATHER_TEMPERATURE}, camera;
+    InterlockedExchange(&suceava_labels, 0);
+    assert(map && weather_map_open(map, NULL, NULL, g.ini, start));
+    await_map_preview(map);
+    assert(suceava_labels == 1);
+    // Wheel away from the center, then cross the region and population cutoffs.
+    POINT cursor = {340, 80};
+    assert(ClientToScreen(map, &cursor));
+    for (int step = 0; step < 4; step++) {
+        InterlockedExchange(&suceava_labels, 0);
+        if (!step)
+            SendMessageW(map, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), MAKELPARAM(cursor.x, cursor.y));
+        else weather_map_command(map, WEATHER_MAP_ZOOM_OUT);
+        await_map_preview(map);
+        assert(weather_map_camera(map, &camera) && camera.zoom < start.zoom);
+        assert(camera.longitude == start.longitude && camera.latitude == start.latitude);
+        assert(suceava_labels == 1);
+    }
+    // At 2.37x the north pole enters the plot. Release the label even though
+    // Suceava is still only a few pixels from the newly clamped center.
+    InterlockedExchange(&suceava_labels, 0);
+    weather_map_command(map, WEATHER_MAP_ZOOM_OUT);
+    await_map_preview(map);
+    assert(weather_map_camera(map, &camera) && camera.latitude < start.latitude);
+    assert(suceava_labels == 0);
+    check_city_menu(map);
+    DestroyWindow(map);
+}
+
+static void check_map_drag(void) {
+    HWND map = CreateWindowW(L"STATIC", L"", WS_POPUP | WS_VISIBLE, 0, 0,
+                             WEATHER_MAP_WIDTH, 250, NULL, NULL, NULL, NULL);
+    plot_started = CreateEventW(NULL, FALSE, FALSE, NULL);
+    allow_plot = CreateEventW(NULL, FALSE, FALSE, NULL);
+    assert(map && plot_started && allow_plot);
+    assert(weather_map_open(map, NULL, NULL, g.ini, (WeatherCamera){90, 0, 3, WEATHER_TEMPERATURE}));
+    assert(WaitForSingleObject(plot_started, 3000) == WAIT_OBJECT_0);
+    SetEvent(allow_plot);
+    await_map_preview(map);
+    HDC dc = GetDC(map);
+    COLORREF anchor = GetPixel(dc, 100, 100);
+    assert(anchor != CLR_INVALID && anchor != GetPixel(dc, 220, 100));
+    SendMessageW(map, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(100, 100));
+    SendMessageW(map, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(110, 100));
+    assert(WaitForSingleObject(plot_started, 3000) == WAIT_OBJECT_0);
+    // Outrun the 73 px margin while the renderer is still drawing the first move.
+    SendMessageW(map, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(220, 100));
+    UpdateWindow(map);
+    assert(GetCapture() == map && GetPixel(dc, 220, 100) == anchor);
+    SetEvent(allow_plot);
+    assert(WaitForSingleObject(plot_started, 3000) == WAIT_OBJECT_0);
+    // The intermediate frame must arrive before release, even with another queued.
+    MSG message;
+    assert(PeekMessageW(&message, map, WM_APP, 0xBFFF, PM_REMOVE));
+    DispatchMessageW(&message);
+    UpdateWindow(map);
+    assert(GetPixel(dc, 220, 100) == anchor);
+    SendMessageW(map, WM_LBUTTONUP, 0, MAKELPARAM(220, 100));
+    // A taller plot shifts the center down 75 px without changing the map scale.
+    assert(SetWindowPos(map, NULL, 0, 0, WEATHER_MAP_WIDTH, 400, SWP_NOMOVE | SWP_NOZORDER));
+    UpdateWindow(map);
+    assert(GetPixel(dc, 220, 175) == anchor);
+    // Zooming twice exceeds the former 1.6x cutoff. The center must stay fixed.
+    COLORREF center = GetPixel(dc, 219, 200);
+    assert(center != CLR_INVALID && center != GetPixel(dc, 109, 200));
+    weather_map_command(map, WEATHER_MAP_ZOOM_IN);
+    weather_map_command(map, WEATHER_MAP_ZOOM_IN);
+    UpdateWindow(map);
+    assert(GetPixel(dc, 219, 200) == center);
+    ReleaseDC(map, dc);
+    SetEvent(allow_plot);
+    await_map_preview(map);
+    assert(WaitForSingleObject(plot_started, 3000) == WAIT_OBJECT_0);
+    SetEvent(allow_plot);
+    await_map_preview(map);
+    DestroyWindow(map);
+    CloseHandle(allow_plot);
+    CloseHandle(plot_started);
+    allow_plot = plot_started = NULL;
+    plots = 0;
 }
 
 int wmain(int argc, WCHAR **argv) {
@@ -1289,7 +1467,13 @@ int wmain(int argc, WCHAR **argv) {
     static WeatherGrid weather_grid;
     uint64_t ticks = weather_now();
     weather_grid.valid_time = weather_grid_target_time(ticks);
+    for (int y = 0; y < WEATHER_LATITUDES; y++)
+        for (int x = 0; x < WEATHER_LONGITUDES; x++)
+            weather_grid.values[y][x] = (x - 90) * 40;
     weather_grid_save(&weather_grid, config, WEATHER_TEMPERATURE);
+    for (int y = 0; y < WEATHER_LATITUDES; y++)
+        for (int x = 0; x < WEATHER_LONGITUDES; x++)
+            weather_grid.values[y][x] = 1000;
     weather_grid_save(&weather_grid, config, WEATHER_WIND_SPEED);
     static WeatherDirections directions;
     directions.valid_time = weather_grid.valid_time;
@@ -1299,6 +1483,8 @@ int wmain(int argc, WCHAR **argv) {
     observations.count = 1;
     observations.stations[0] = (WeatherStation){ (uint32_t)(ticks / 600000000ULL), 4769, 2635, 200 };
     weather_observations_save(&observations, config);
+    check_centered_city();
+    check_map_drag();
     WeatherCamera camera = { 26.251, 47.636, 28.5, WEATHER_WIND_SPEED }, displayed;
     plot_started = CreateEventW(NULL, TRUE, FALSE, NULL);
     allow_plot = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -1365,11 +1551,24 @@ int wmain(int argc, WCHAR **argv) {
     CloseHandle(allow_plot);
     CloseHandle(plot_started);
     allow_plot = plot_started = NULL;
+    // A transient tile allocation failure must recover on the same plot,
+    // without another camera change, feed update or repaint request.
+    previous_frames = wall_frames;
+    LONG packs_before = pack_attempts, plots_before = plots;
+    InterlockedExchange(&fail_next_pack, TRUE);
+    camera.layer = WEATHER_TEMPERATURE_WIND;
+    camera.longitude += 1;
+    assert(weather_wallpaper_open(map_window, g.ini, camera, portrait->dpi));
+    await_wall_frame(map_window, previous_frames);
+    assert(pack_attempts == packs_before + 2 && plots == plots_before + 1);
+    assert(wall_camera.longitude == camera.longitude && wall_camera.layer == WEATHER_TEMPERATURE_WIND);
+    int bands_before = wind_bands;
+    SendMessageW(map_window, WM_TIMER, 1, 0);
+    assert(wind_bands > bands_before);
     WCHAR weather_id[12];
     swprintf(weather_id, ARRAYSIZE(weather_id), L"%u", ID_DISCOVER_WORLD_WEATHER);
     assert(WritePrivateProfileStringW(L"monitors", L"shared", L"1", g.ini));
     assert(WritePrivateProfileStringW(L"monitors", L"wallpaper_scene", weather_id, g.ini));
-    camera.layer = WEATHER_TEMPERATURE_WIND;
     assert(weather_camera_write(g.ini, L"monitors", camera));
     reload_saved_ini();
     assert(primary->weather_map_active && portrait->weather_map_active && !g.running);
@@ -1378,7 +1577,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(weather_map_camera(portrait->window, &displayed) && displayed.longitude == camera.longitude &&
            displayed.layer == WEATHER_TEMPERATURE_WIND);
     assert(WritePrivateProfileStringW(L"monitors", L"wallpaper_scene", L"0", g.ini));
-    reload_saved_ini();
+    check_weather_to_lua_resize(primary, portrait);
     assert(!primary->weather_map_active && !portrait->weather_map_active &&
            primary->runtime.lua && portrait->runtime.lua && g.running);
     WCHAR map_cache[MAX_PATH];

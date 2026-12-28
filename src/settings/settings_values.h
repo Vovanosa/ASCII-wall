@@ -15,6 +15,7 @@ typedef struct {
     SettingControl *controls;
     void (*commit)(int index);
     BOOL syncing;
+    HWND editing;
 } SettingsValues;
 
 typedef BOOL (*ValueCreateChild)(HWND, HWND *, DWORD, const WCHAR *, const WCHAR *, DWORD,

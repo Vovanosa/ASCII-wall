@@ -632,6 +632,31 @@ static void check_separate(HWND parent, HWND *controls, size_t count) {
     }
 }
 
+static void check_weather_search(void) {
+    HWND edit = s_discover.weather_city, map = s_discover.weather_map;
+    HWND controls[] = {s_discover.weather_layer, edit, s_discover.weather_find};
+    check_separate(s_viewport, controls, ARRAYSIZE(controls));
+    WeatherCamera camera;
+    // A unique prefix on Enter should use the current layer and open a city-level view.
+    SetFocus(edit);
+    SetWindowTextW(edit, L"  sUcEaV ");
+    MSG enter = {.hwnd = edit, .message = WM_KEYDOWN, .wParam = VK_RETURN};
+    assert(settings_ui_translate(&enter));
+    assert(weather_map_camera(map, &camera) && camera.longitude == 26.25 && camera.latitude == 47.63 &&
+           camera.zoom == 24 && camera.layer == WEATHER_WIND_SPEED);
+    // The full unaccented name wins over several longer names starting with São Paulo.
+    SetWindowTextW(edit, L"Sao Paulo");
+    SendMessageW(s_discover.weather_find, BM_CLICK, 0, 0);
+    assert(weather_map_camera(map, &camera) && camera.longitude == -46.64 && camera.latitude == -23.55);
+    SetWindowTextW(edit, L"no-such-city-123");
+    SendMessageW(s_discover.weather_find, BM_CLICK, 0, 0);
+    WCHAR reading[96];
+    GetWindowTextW(s_discover.weather_reading, reading, ARRAYSIZE(reading));
+    assert(wcsstr(reading, L"No matching city"));
+    assert(weather_map_camera(map, &camera) && camera.longitude == -46.64 && camera.latitude == -23.55);
+    weather_map_command(map, WEATHER_MAP_RESET);
+}
+
 static void check_combo_paint(HWND combo) {
     RECT r;
     assert(GetClientRect(combo, &r));
@@ -1630,16 +1655,46 @@ static void check_pending_writes(const WCHAR *ini) {
     set_control_value(SETTING_FPS, 19);
     update_draft_status(NULL);
     assert(GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 19);
+    HWND edit = s_controls[SETTING_FPS].value_hwnd;
+    SetFocus(edit);
+    SetWindowTextW(edit, L"1.");
+    SendMessageW(edit, EM_SETSEL, 1, 2);
     SetEvent(allow_write);
     finish_writes();
     assert(GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 27 && reloads == before + 1);
     finish_display_refresh(h);
+    // Neither save completion nor the deferred display read may snap a partial number.
+    WCHAR text[32];
+    GetWindowTextW(edit, text, ARRAYSIZE(text));
+    assert(GetFocus() == edit && !wcscmp(text, L"1."));
+    assert(SendMessageW(edit, EM_GETSEL, 0, 0) == MAKELONG(1, 2));
     assert(!s_refresh_displays && draft(L"fps") == 19 && IsWindowEnabled(s_save));
+    SetWindowTextW(edit, L"19");
+    SendMessageW(edit, WM_KEYDOWN, VK_RETURN, 0);
+    // With no other dirty fields, an incomplete edit alone must keep Save available.
     ResetEvent(writing_started);
     ResetEvent(allow_write);
     SendMessageW(s_save, BM_CLICK, 0, 0);
     assert(WaitForSingleObject(writing_started, 3000) == WAIT_OBJECT_0);
-    set_control_value(SETTING_FPS, 27); // Revert to the old disk value while 19 is pending.
+    SetFocus(edit);
+    SetWindowTextW(edit, L"2e");
+    SendMessageW(edit, EM_SETSEL, 2, 2);
+    SetEvent(allow_write);
+    finish_writes();
+    assert(reloads == before + 2 && s_draft.values[SETTING_FPS].saved == 19);
+    GetWindowTextW(edit, text, ARRAYSIZE(text));
+    assert(GetFocus() == edit && !wcscmp(text, L"2e"));
+    assert(SendMessageW(edit, EM_GETSEL, 0, 0) == MAKELONG(2, 2));
+    GetWindowTextW(s_status, text, ARRAYSIZE(text));
+    assert(IsWindowEnabled(s_save) && !wcscmp(text, L"Unsaved changes"));
+    SetWindowTextW(edit, L"27");
+    SendMessageW(edit, WM_KEYDOWN, VK_RETURN, 0);
+    assert(draft(L"fps") == 27);
+    ResetEvent(writing_started);
+    ResetEvent(allow_write);
+    SendMessageW(s_save, BM_CLICK, 0, 0);
+    assert(WaitForSingleObject(writing_started, 3000) == WAIT_OBJECT_0);
+    set_control_value(SETTING_FPS, 19); // Revert to the old disk value while 27 is pending.
     update_draft_status(NULL);
     assert(IsWindowEnabled(s_save));
     SendMessageW(s_save, BM_CLICK, 0, 0);
@@ -1655,7 +1710,7 @@ static void check_pending_writes(const WCHAR *ini) {
     assert(s_window == h && IsWindow(h));
     SetEvent(allow_write);
     finish_writes();
-    assert(!s_window && reloads == before + 9 && GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 33);
+    assert(!s_window && reloads == before + 10 && GetPrivateProfileIntW(L"engine", L"fps", 0, ini) == 33);
     CloseHandle(writing_started);
     CloseHandle(allow_write);
     writing_started = allow_write = NULL;
@@ -3471,6 +3526,7 @@ int wmain(int argc, WCHAR **argv) {
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_WEATHER_LAYER, CBN_SELCHANGE), (LPARAM)s_discover.weather_layer);
     GetWindowTextW(s_discover.weather_reading, reading, ARRAYSIZE(reading));
     assert(wcsstr(reading, L"18.7 km/h"));
+    check_weather_search();
     SendMessageW(s_discover.weather_layer, CB_SETCURSEL, WEATHER_TEMPERATURE_WIND, 0);
     SendMessageW(s_window, WM_COMMAND, MAKEWPARAM(ID_WEATHER_LAYER, CBN_SELCHANGE), (LPARAM)s_discover.weather_layer);
     GetWindowTextW(s_discover.weather_reading, reading, ARRAYSIZE(reading));

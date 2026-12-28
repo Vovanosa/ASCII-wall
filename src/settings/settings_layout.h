@@ -19,6 +19,7 @@ typedef struct {
     HWND image, title, description, back, wallpaper, restore, new_world, world_status, new_bouquet;
     HWND checkboxes[DISCOVER_MAX_OPTIONS];
     HWND weather_map, weather_status, weather_reading, weather_buttons[4], weather_set, weather_restore, weather_layer;
+    HWND weather_city, weather_find;
     HWND tooltip, tooltip_target;
     HWND labels[DISCOVER_MAX_OPTIONS], sliders[DISCOVER_MAX_OPTIONS];
     HWND choices[DISCOVER_MAX_OPTIONS], values[DISCOVER_MAX_OPTIONS];

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <wctype.h>
 #include <windowsx.h>
 
 enum { MAP_SUBCLASS = 1, LEGEND_WIDTH = 126, MAX_ZOOM = 64,
@@ -56,6 +57,7 @@ typedef struct {
 typedef struct {
     RECT bounds[WALLPAPER_CITY_LIMIT + 1];
     unsigned count;
+    const unsigned char *centered_city;
 } MapBadges;
 
 typedef struct {
@@ -894,6 +896,13 @@ static BOOL pack_wind_backdrop(WeatherMap *view, const MapSurface *image) {
     backdrop->columns = (image->width + WIND_TILE_SIZE - 1) / WIND_TILE_SIZE;
     backdrop->rows = (image->height + WIND_TILE_SIZE - 1) / WIND_TILE_SIZE;
     backdrop->tiles = calloc((size_t)backdrop->columns * backdrop->rows, sizeof *backdrop->tiles);
+#ifdef ASCIIWALL_MONITOR_TEST
+    extern BOOL fail_wall_pack(void);
+    if (fail_wall_pack()) {
+        free(backdrop->tiles);
+        backdrop->tiles = NULL;
+    }
+#endif
     backdrop->damage = malloc(sizeof(RGNDATAHEADER) + (size_t)backdrop->columns * WIND_BAND_ROWS * sizeof(RECT));
     if (!backdrop->tiles || !backdrop->damage ||
         !resize_surface(&backdrop->scratch, backdrop->columns * WIND_TILE_SIZE, WIND_TILE_SIZE * WIND_BAND_ROWS)) {
@@ -1051,6 +1060,10 @@ static void present_wind_tiles(WeatherMap *view, HDC dc, RECT plot, RECT damage,
             }
         }
         present_wind_band(dc, scratch.dc, backdrop->damage, band * WIND_TILE_SIZE);
+#ifdef ASCIIWALL_MONITOR_TEST
+        extern void observe_wind_band(void);
+        if (animation && header->nCount) observe_wind_band();
+#endif
     }
 }
 
@@ -1064,14 +1077,16 @@ static const unsigned char *city_near_center(MapLines cities, const MapFrame *fr
     while (remaining >= 9) {
         unsigned prominence = map_word(city) | (unsigned)map_word(city + 2) << 16;
         size_t bytes = 9u + city[8];
-        if (prominence < threshold || bytes > remaining) break;
+        if (bytes > remaining || (prominence < threshold && frame->camera.zoom < 24)) break;
         double lat = (int16_t)map_word(city + 4) / 100.0;
         double dy = (lat - frame->camera.latitude) * y_factor;
         if (fabs(dy) < 1) {
             double lon = (int16_t)map_word(city + 6) / 100.0;
+            // A searched town may be smaller than the normal label cutoff.
+            if (lat == frame->camera.latitude && lon == frame->camera.longitude) return city;
             double dx = wrap_longitude(lon - frame->camera.longitude) * x_factor;
             double distance = dx * dx + dy * dy;
-            if (distance < best) {
+            if (prominence >= threshold && distance < best) {
                 nearest = city;
                 best = distance;
             }
@@ -1111,12 +1126,14 @@ static void paint_cities(MapLines cities, HDC dc, const MapFrame *frame, const W
     unsigned threshold = city_threshold(frame->camera.zoom);
     unsigned limit = used + (wallpaper ? WALLPAPER_CITY_LIMIT : PREVIEW_CITY_LIMIT);
     int horizontal_gap = max(gap, plot.right / 28), vertical_gap = max(gap, plot.bottom / 12);
-    const unsigned char *center = city_near_center(cities, frame, threshold);
+    const unsigned char *center = badges->centered_city;
+    badges->centered_city = NULL;
+    if (!center) center = city_near_center(cities, frame, threshold);
     BOOL reserve_center = center != NULL;
     while (remaining >= 9 && used < limit) {
         const unsigned char *candidate = reserve_center ? center : city;
         unsigned prominence = map_word(candidate) | (unsigned)map_word(candidate + 2) << 16;
-        if (prominence < threshold) break;
+        if (!reserve_center && prominence < threshold) break;
         unsigned length = candidate[8];
         if (reserve_center) reserve_center = FALSE;
         else {
@@ -1168,6 +1185,13 @@ static void paint_cities(MapLines cities, HDC dc, const MapFrame *frame, const W
         }
         if (overlaps) continue;
         paint_badge(dc, badge, 2 * gap, label);
+#ifdef ASCIIWALL_MONITOR_TEST
+        extern void observe_map_city(const char *, unsigned, int, int);
+        if (!wallpaper) observe_map_city(name, length, x, y);
+#endif
+        if (!wallpaper && abs(x - plot.right / 2) <= half_height &&
+            abs(y - plot.bottom / 2) <= half_height)
+            badges->centered_city = candidate;
         if (badges) badges->bounds[badges->count++] = badge;
         InflateRect(&badge, horizontal_gap, vertical_gap);
         occupied[used++] = badge;
@@ -1250,6 +1274,14 @@ static BOOL wall_request_current(MapPreview *preview, uint64_t request) {
     return current;
 }
 
+/* The record points into the immutable city resource. A pan or a latitude
+   clamp changes the center and returns label selection to the normal rules. */
+static const unsigned char *centered_city(const MapPreview *preview, WeatherCamera camera) {
+    WeatherCamera shown = preview->presented.camera;
+    return shown.longitude == camera.longitude && shown.latitude == camera.latitude &&
+           camera.zoom <= shown.zoom ? preview->badges.centered_city : NULL;
+}
+
 static DWORD WINAPI render_preview(LPVOID context) {
     MapPreview *preview = context;
     MapSurface back = {0};
@@ -1268,6 +1300,7 @@ static DWORD WINAPI render_preview(LPVOID context) {
         HWND window = preview->window;
         uint64_t request = preview->request_id;
         MapFrame frame = preview->requested;
+        MapBadges badges = { .centered_city = centered_city(preview, frame.camera) };
         BOOL changed = revision != preview->requested_revision;
         revision = preview->requested_revision;
         if (changed || cached_layer != frame.camera.layer || cached_time != preview->requested_time) {
@@ -1323,7 +1356,6 @@ static DWORD WINAPI render_preview(LPVOID context) {
             if (!wall) ReleaseSRWLockExclusive(&preview_graphics_lock);
             break;
         }
-        MapBadges badges = {0};
 #ifdef ASCIIWALL_MONITOR_TEST
         extern void observe_wall_overlays(void);
         if (wall) observe_wall_overlays();
@@ -1334,13 +1366,24 @@ static DWORD WINAPI render_preview(LPVOID context) {
         GdiFlush();
         WeatherMap result = {0};
         if (wall) {
-            BOOL packed = wall_request_current(preview, request) && pack_wind_backdrop(&result, &back);
+            // The same camera and feed won't queue another frame. Give a transient
+            // allocation failure one retry without rendering the image again.
+            BOOL packed = FALSE;
+            if (wall_request_current(preview, request)) {
+                packed = pack_wind_backdrop(&result, &back);
+                if (!packed) {
+                    Sleep(100);
+                    packed = wall_request_current(preview, request) && pack_wind_backdrop(&result, &back);
+                }
+            }
             release_surface(&back);
             if (!packed) continue;
         }
 
         AcquireSRWLockExclusive(&preview->lock);
-        if (!preview->window || request != preview->request_id) {
+        /* Settings reprojects intermediate frames while the next camera is queued.
+           A wallpaper must match its request exactly. */
+        if (!preview->window || (wall && request != preview->request_id)) {
             BOOL closed = !preview->window;
             ReleaseSRWLockExclusive(&preview->lock);
             release_wind_backdrop(&result);
@@ -1438,12 +1481,23 @@ static void present_preview(WeatherMap *view, HDC dc, RECT plot) {
         int top = (int)lround((plot.bottom - height) / 2.0 - lat * scale);
         int margin_x = (surface->width - frame->plot.right) / 2,
             margin_y = (surface->height - frame->plot.bottom) / 2;
-        if (left <= 0 && top <= 0 && left + width >= plot.right && top + height >= plot.bottom &&
-            ratio <= 1.6) {
-            animate = shows_wind(view->camera.layer) && wind_available() &&
+        BOOL covered = left <= 0 && top <= 0 && left + width >= plot.right && top + height >= plot.bottom;
+        /* Keep the cached geography under the pointer even beyond the overscan.
+           Clear only the newly exposed area until the next render arrives. */
+        if (!covered) {
+            int saved = SaveDC(dc);
+            if (saved) {
+                ExcludeClipRect(dc, left, top, left + width, top + height);
+                SetDCBrushColor(dc, RGB(17, 29, 43));
+                FillRect(dc, &plot, GetStockObject(DC_BRUSH));
+                RestoreDC(dc, saved);
+            }
+        }
+        if (left < plot.right && top < plot.bottom && left + width > 0 && top + height > 0) {
+            animate = covered && shows_wind(view->camera.layer) && wind_available() &&
                 resize_surface(&view->wind_image, plot.right, plot.bottom);
             HDC target = animate ? view->wind_image.dc : dc;
-            if (width == surface->width && height == surface->height)
+            if (covered && width == surface->width && height == surface->height)
                 BitBlt(target, 0, 0, plot.right, plot.bottom, surface->dc, -left, -top, SRCCOPY);
             else {
                 int saved = SaveDC(target);
@@ -1466,9 +1520,6 @@ static void present_preview(WeatherMap *view, HDC dc, RECT plot) {
                     };
                 }
             }
-        } else {
-            StretchBlt(dc, 0, 0, plot.right, plot.bottom, surface->dc, margin_x, margin_y,
-                       frame->plot.right, frame->plot.bottom, SRCCOPY);
         }
         /* The renderer can acquire the old front surface immediately after the swap. */
         GdiFlush();
@@ -1564,7 +1615,12 @@ static void zoom_at(HWND map, WeatherMap *view, double factor, const POINT *curs
     if (!scale) return;
     double zoom = min(MAX_ZOOM, max(1.0, view->camera.zoom * factor));
     if (zoom == view->camera.zoom) return;
-    // Only wheel zoom needs a pixel anchor. Odd plots have a half-pixel center.
+    // Keep an intentionally centered city fixed even when the wheel is off-center.
+    if (cursor && factor < 1 && view->preview) {
+        AcquireSRWLockShared(&view->preview->lock);
+        if (centered_city(view->preview, view->camera)) cursor = NULL;
+        ReleaseSRWLockShared(&view->preview->lock);
+    }
     if (cursor) {
         double offset = (1 - view->camera.zoom / zoom) / scale;
         view->camera.longitude += (cursor->x - plot.right / 2.0) * offset;
@@ -1922,6 +1978,110 @@ void weather_map_close(HWND map) {
     if (view->fallback) DeleteObject(view->fallback);
     release_drawing(&view->drawing);
     free(view);
+}
+
+typedef struct {
+    const unsigned char **items;
+    unsigned count;
+} CityMatches;
+
+// Prefixes can be refined by typing more. Exact names need every location.
+static BOOL find_cities(MapLines cities, const WCHAR *query, CityMatches *matches) {
+    enum { PREFIX_LIMIT = 12 };
+    unsigned capacity = 0;
+    BOOL exact = FALSE;
+    int length = (int)wcslen(query);
+    while (cities.size >= 9) {
+        const unsigned char *city = cities.data;
+        size_t bytes = 9u + city[8];
+        if (bytes > cities.size) break;
+        cities.data += bytes;
+        cities.size -= bytes;
+        WCHAR name[256];
+        int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)city + 9,
+                                        city[8], name, ARRAYSIZE(name));
+        int matched = 0;
+        if (!chars || FindNLSStringEx(LOCALE_NAME_INVARIANT, FIND_STARTSWITH | NORM_IGNORECASE | NORM_IGNORENONSPACE,
+                                      name, chars, query, length, &matched, NULL, NULL, 0) != 0) continue;
+        if (matched == chars && !exact) {
+            matches->count = 0;
+            exact = TRUE;
+        }
+        if (matched != chars && (exact || matches->count == PREFIX_LIMIT)) continue;
+        if (matches->count == capacity) {
+            capacity = capacity ? capacity * 2 : PREFIX_LIMIT;
+            const unsigned char **items = realloc(matches->items, capacity * sizeof *items);
+            if (!items) return FALSE;
+            matches->items = items;
+        }
+        matches->items[matches->count++] = city;
+    }
+    return TRUE;
+}
+
+static unsigned choose_city(HWND edit, const unsigned char **matches, unsigned count) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return 0;
+    for (unsigned i = 0; i < count; i++) {
+        const unsigned char *city = matches[i];
+        WCHAR label[304];
+        int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)city + 9,
+                                        city[8], label, 256);
+        double lat = (int16_t)map_word(city + 4) / 100.0, lon = (int16_t)map_word(city + 6) / 100.0;
+        swprintf(label + chars, ARRAYSIZE(label) - chars, L"\t%.2f\u00b0%lc  %.2f\u00b0%lc",
+                 fabs(lat), lat < 0 ? L'S' : L'N', fabs(lon), lon < 0 ? L'W' : L'E');
+        AppendMenuW(menu, MF_STRING, i + 1, label);
+    }
+    RECT rect;
+    GetWindowRect(edit, &rect);
+#ifdef ASCIIWALL_MONITOR_TEST
+    extern unsigned fixture_choose_city(HMENU);
+    unsigned choice = fixture_choose_city(menu);
+#else
+    unsigned choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, rect.left, rect.bottom, 0,
+                                     GetAncestor(edit, GA_ROOT), NULL);
+#endif
+    DestroyMenu(menu);
+    return choice;
+}
+
+void weather_map_search(HWND map, HWND edit) {
+    DWORD_PTR context;
+    if (!GetWindowSubclass(map, map_window, MAP_SUBCLASS, &context)) return;
+    WeatherMap *view = (WeatherMap *)context;
+    if (view->wallpaper) return;
+    WCHAR query[256];
+    int length = GetWindowTextW(edit, query, ARRAYSIZE(query));
+    while (length && iswspace(query[length - 1])) query[--length] = 0;
+    WCHAR *start = query;
+    while (iswspace(*start)) start++;
+    CityMatches matches = {0};
+    BOOL ok = !*start || find_cities(view->drawing.cities, start, &matches);
+    if (!ok || !matches.count) {
+        free(matches.items);
+        wcscpy(view->current_reading, !ok ? L"City search failed. Try again." :
+               *start ? L"No matching city. Try a shorter name." : L"Enter a city name.");
+        SetWindowTextW(view->reading, view->current_reading);
+        SetFocus(edit);
+        SendMessageW(edit, EM_SETSEL, 0, -1);
+        return;
+    }
+    unsigned choice = matches.count == 1 ? 1 : choose_city(edit, matches.items, matches.count);
+    const unsigned char *city = choice && choice <= matches.count ? matches.items[choice - 1] : NULL;
+    free(matches.items);
+    if (!city || !GetWindowSubclass(map, map_window, MAP_SUBCLASS, &context) ||
+        (WeatherMap *)context != view) return;
+    WCHAR name[256];
+    int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)city + 9, city[8], name, 255);
+    name[chars] = 0;
+    SetWindowTextW(edit, name);
+    view->camera.longitude = (int16_t)map_word(city + 6) / 100.0;
+    view->camera.latitude = (int16_t)map_word(city + 4) / 100.0;
+    view->camera.zoom = max(24.0, view->camera.zoom);
+    RECT plot = plot_bounds(view);
+    invalidate_map(map, view);
+    show_reading(view, (POINT){plot.right / 2, plot.bottom / 2});
+    SetFocus(map);
 }
 
 void weather_map_command(HWND map, int command) {
