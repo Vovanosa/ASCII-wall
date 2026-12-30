@@ -15,11 +15,24 @@ local function random_at(seed, x, z)
   return ((h ~ (h >> 16)) & 0xffffff) / 0xffffff
 end
 
+-- Adjacent terrain samples usually share all four corners. Keep one cell per
+-- seed slot, bounded across strip changes and regeneration of the world.
+local noise_cells = {}
 local function noise(seed, x, z)
   local ix, iz = floor(x), floor(z)
+  local slot = seed & 63
+  local cell = noise_cells[slot]
+  if not cell then cell = {}; noise_cells[slot] = cell end
+  if cell.seed ~= seed or cell.x ~= ix or cell.z ~= iz then
+    cell.seed, cell.x, cell.z = seed, ix, iz
+    cell.top, cell.bottom = random_at(seed, ix, iz), random_at(seed, ix, iz + 1)
+    cell.dx_top = random_at(seed, ix + 1, iz) - cell.top
+    cell.dx_bottom = random_at(seed, ix + 1, iz + 1) - cell.bottom
+  end
   local tx, tz = smooth(x - ix), smooth(z - iz)
-  return mix(mix(random_at(seed, ix, iz), random_at(seed, ix + 1, iz), tx),
-    mix(random_at(seed, ix, iz + 1), random_at(seed, ix + 1, iz + 1), tx), tz)
+  local top = cell.top + cell.dx_top * tx
+  local bottom = cell.bottom + cell.dx_bottom * tx
+  return top + (bottom - top) * tz
 end
 
 local function session_seed(t, requested)

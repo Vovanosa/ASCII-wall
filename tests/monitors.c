@@ -259,15 +259,82 @@ static void finish_scenes(void) {
 }
 
 static void reload_saved_ini(void) {
-    g.ini_time = (FILETIME){0};
+    g.ini_revision = (BY_HANDLE_FILE_INFORMATION){0};
     check_reload();
     finish_scenes();
+}
+
+static void check_offline_edits(WallpaperView *view, const WCHAR *config) {
+    // Use the fixture's Lua marker at the bundled path to exercise Live Conditions.
+    WCHAR original[MAX_PATH], scenes[MAX_PATH], bundled[MAX_PATH];
+    wcscpy(original, g.scene);
+    wcscpy(g.dir, config);
+    assert(join_path(scenes, MAX_PATH, config, L"scenes") && CreateDirectoryW(scenes, NULL));
+    assert(join_path(bundled, MAX_PATH, scenes, L"campfire.lua") && CopyFileW(original, bundled, TRUE));
+    assert(WritePrivateProfileStringW(L"engine", L"scene", bundled, g.ini));
+    reload_saved_ini();
+    LiveWeatherConfig live = {.enabled = TRUE, .follow = LIVE_CLOUDS, .city = {.id = 17, .name = L"Test"}};
+    assert(live_weather_write(g.ini, &live));
+    reload_saved_ini();
+    assert(view->pending_weather && scene_marker(view) == 17);
+    for (unsigned attempt = 1; attempt <= 2; ++attempt) {
+        // A signalled handle simulates a completed failed request without network access.
+        g.weather_request.city = live.city;
+        g.weather_request.success = FALSE;
+        g.weather_request.worker = CreateEventW(NULL, TRUE, TRUE, NULL);
+        assert(g.weather_request.worker);
+        weather_tick();
+        assert(!g.weather_request.worker && g.weather_retry == attempt);
+        if (attempt == 1) {
+            assert(WritePrivateProfileStringW(L"scene", L"marker", L"42", g.ini));
+            reload_saved_ini();
+        }
+        assert(scene_marker(view) == 42 && !view->runtime.live.follow);
+    }
+    time_t now = time(NULL);
+    g.weather_snapshot = (LiveWeatherSnapshot){.city_id = 99, .fetched = now, .cloud_cover = 70};
+    update_live_scene(view, now);
+    assert(!view->runtime.live.follow && !view->preparing);
+    g.weather_snapshot.city_id = live.city.id;
+    update_live_scene(view, now);
+    finish_scenes();
+    assert(view->runtime.live.cloud_coverage == 0.7 && scene_marker(view) == 42);
+    assert(WritePrivateProfileStringW(L"live_conditions", NULL, NULL, g.ini));
+    assert(WritePrivateProfileStringW(L"engine", L"scene", original, g.ini));
+    reload_saved_ini();
+    g.dir[0] = 0;
+    g.weather_snapshot = (LiveWeatherSnapshot){0};
+    assert(DeleteFileW(bundled) && RemoveDirectoryW(scenes));
+}
+
+static void check_same_time_replacement(WallpaperView *view, const WCHAR *config) {
+    // Replace before the read starts. The in-flight revision tests cannot catch this.
+    WCHAR replacement[MAX_PATH];
+    BY_HANDLE_FILE_INFORMATION before, after;
+    assert(read_settings_revision(&before) && scene_marker(view) == 42);
+    assert(join_path(replacement, MAX_PATH, config, L"replacement.ini"));
+    assert(CopyFileW(g.ini, replacement, TRUE));
+    assert(WritePrivateProfileStringW(L"scene", L"marker", L"17", replacement));
+    HANDLE file = CreateFileW(replacement, FILE_WRITE_ATTRIBUTES, 0, NULL, OPEN_EXISTING, 0, NULL);
+    assert(file != INVALID_HANDLE_VALUE && SetFileTime(file, NULL, NULL, &before.ftLastWriteTime));
+    CloseHandle(file);
+    assert(MoveFileExW(replacement, g.ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH));
+    assert(read_settings_revision(&after) && !CompareFileTime(&before.ftLastWriteTime, &after.ftLastWriteTime));
+    assert(before.nFileSizeLow == after.nFileSizeLow &&
+           (before.nFileIndexLow != after.nFileIndexLow || before.nFileIndexHigh != after.nFileIndexHigh));
+    check_reload();
+    finish_scenes();
+    assert(scene_marker(view) == 17);
+    lua_State *unchanged = view->runtime.lua;
+    check_reload();
+    finish_scenes();
+    assert(view->runtime.lua == unchanged);
 }
 
 static void check_weather_to_lua_resize(WallpaperView *primary, WallpaperView *portrait) {
     // Hold publication until both original frames are ready, then change each
     // display independently while Weather still owns the windows.
-    g.ini_time = (FILETIME){0};
+    g.ini_revision = (BY_HANDLE_FILE_INFORMATION){0};
     check_reload();
     finish_reads();
     ULONGLONG deadline = GetTickCount64() + 5000;
@@ -352,7 +419,7 @@ static void check_resize_recovery(WallpaperView *view, BOOL reject_font) {
 static void check_deferred_reload(WallpaperView *primary) {
     // Saving must return to the message pump before replacing the current scene.
     lua_State *original = primary->runtime.lua;
-    g.ini_time = (FILETIME){0};
+    g.ini_revision = (BY_HANDLE_FILE_INFORMATION){0};
     schedule_file_reload();
     loading = CreateEventW(NULL, TRUE, FALSE, NULL);
     allow_load = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -861,6 +928,8 @@ int wmain(int argc, WCHAR **argv) {
     assert(IsWindow(icons) && GetWindow(primary->window, GW_HWNDPREV) == icons);
 
     check_settings_move(primary);
+    check_offline_edits(primary, config);
+    check_same_time_replacement(primary, config);
     check_resize_recovery(primary, FALSE);
     check_resize_recovery(primary, TRUE);
 
@@ -921,7 +990,7 @@ int wmain(int argc, WCHAR **argv) {
     portrait_lua = portrait->runtime.lua;
     // Supersede an in-flight load before it can publish its Lua state.
     assert(WritePrivateProfileStringW(L"scene", L"marker", L"77", g.ini));
-    g.ini_time = (FILETIME){0};
+    g.ini_revision = (BY_HANDLE_FILE_INFORMATION){0};
     check_reload();
     finish_reads();
     assert(primary->preparing && scene_marker(primary) == 18);
@@ -930,7 +999,7 @@ int wmain(int argc, WCHAR **argv) {
     MSG completed;
     assert(GetMessageW(&completed, g.ctl, WM_SCENE_READY, WM_SCENE_READY) > 0);
     assert(WritePrivateProfileStringW(L"scene", L"marker", L"18", g.ini));
-    g.ini_time = (FILETIME){0};
+    g.ini_revision = (BY_HANDLE_FILE_INFORMATION){0};
     check_reload();
     finish_reads();
     ctl_proc(g.ctl, completed.message, completed.wParam, completed.lParam);
@@ -1189,7 +1258,7 @@ int wmain(int argc, WCHAR **argv) {
     // Reload and display notifications must keep the active scene during that gap.
     WCHAR held_ini[MAX_PATH];
     assert(join_path(held_ini, ARRAYSIZE(held_ini), config, L"settings-held.ini"));
-    FILETIME bouquet_ini_time = g.ini_time;
+    FILETIME bouquet_ini_time = g.ini_revision.ftLastWriteTime;
     assert(MoveFileW(g.ini, held_ini));
     assert(settings_save_wallpaper(g.ini, &change) == WALLPAPER_WRITE_FAILED);
     check_reload();
@@ -1199,7 +1268,7 @@ int wmain(int argc, WCHAR **argv) {
     assert(MoveFileW(held_ini, g.ini));
     assert(!bouquet_closed && portrait->wallpaper_scene == IDR_DISCOVER_BOUQUET);
     assert(portrait->runtime.lua == portrait_lua && primary->runtime.lua == primary_lua);
-    assert(CompareFileTime(&g.ini_time, &bouquet_ini_time) == 0);
+    assert(CompareFileTime(&g.ini_revision.ftLastWriteTime, &bouquet_ini_time) == 0);
 
     HANDLE locked_ini = CreateFileW(g.ini, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     assert(locked_ini != INVALID_HANDLE_VALUE);

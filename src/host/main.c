@@ -109,7 +109,8 @@ static struct {
     ULONGLONG weather_due;
     unsigned weather_retry;
     WCHAR dir[MAX_PATH], config_dir[MAX_PATH], ini[MAX_PATH], scene[MAX_PATH];
-    FILETIME ini_time, scene_time;
+    BY_HANDLE_FILE_INFORMATION ini_revision;
+    FILETIME scene_time;
     int fps, fps_battery, refresh_hz;
     BOOL settings_moving, reload_again, topology, scene_ready;
     struct Reload *reload;
@@ -144,12 +145,16 @@ static BOOL read_settings_revision(BY_HANDLE_FILE_INFORMATION *revision) {
 
 // The profile APIs read by path. Verify that the name still refers to the same
 // revision before applying those reads, while letting another process save.
+static BOOL same_revision(const BY_HANDLE_FILE_INFORMATION *a, const BY_HANDLE_FILE_INFORMATION *b) {
+    return a->dwVolumeSerialNumber == b->dwVolumeSerialNumber &&
+        a->nFileIndexHigh == b->nFileIndexHigh && a->nFileIndexLow == b->nFileIndexLow &&
+        a->nFileSizeHigh == b->nFileSizeHigh && a->nFileSizeLow == b->nFileSizeLow &&
+        CompareFileTime(&a->ftLastWriteTime, &b->ftLastWriteTime) == 0;
+}
+
 static BOOL settings_read_current(const BY_HANDLE_FILE_INFORMATION *before) {
     BY_HANDLE_FILE_INFORMATION after;
-    return read_settings_revision(&after) && before->dwVolumeSerialNumber == after.dwVolumeSerialNumber &&
-        before->nFileIndexHigh == after.nFileIndexHigh && before->nFileIndexLow == after.nFileIndexLow &&
-        before->nFileSizeHigh == after.nFileSizeHigh && before->nFileSizeLow == after.nFileSizeLow &&
-        CompareFileTime(&before->ftLastWriteTime, &after.ftLastWriteTime) == 0;
+    return read_settings_revision(&after) && same_revision(before, &after);
 }
 
 static BOOL initialize_profile(const WCHAR *appdata) {
@@ -745,7 +750,9 @@ static void configure_scenes(BOOL same_scene, BOOL scene_file_changed, BOOL back
         BOOL settings_changed = scene_settings_changed(&view->runtime, bundled);
         BOOL was_pending = view->pending_weather;
         LiveSceneValues ready = live_weather_resolve(&view->weather, &g.weather_snapshot, now);
-        view->pending_weather = live_weather_active(&view->weather) && !ready.follow &&
+        // Only a weather-only transition can wait. Apply saved edits even while offline.
+        view->pending_weather = !settings_changed && !scene_file_changed &&
+            live_weather_active(&view->weather) && !ready.follow &&
             same_scene && view->loaded && view->runtime.running && (new_source || was_pending);
         if (view->pending_weather) continue;
         if (scene_file_changed || settings_changed || was_pending || !view->loaded) {
@@ -801,8 +808,7 @@ static void finish_alchemy_apply(void);
 typedef struct Reload {
     LONG references, done;
     HWND controller;
-    FILETIME previous;
-    BY_HANDLE_FILE_INFORMATION revision;
+    BY_HANDLE_FILE_INFORMATION previous, revision;
     EngineSettings engine;
     MonitorProfiles profiles;
     DesktopDisplays displays;
@@ -821,7 +827,7 @@ static DWORD WINAPI read_reload(void *context) {
     Reload *reload = context;
     // The configuration paths are immutable for the process lifetime.
     reload->ready = read_settings_revision(&reload->revision);
-    if (reload->ready && (reload->topology || CompareFileTime(&reload->revision.ftLastWriteTime, &reload->previous))) {
+    if (reload->ready && (reload->topology || !same_revision(&reload->revision, &reload->previous))) {
         if (reload->topology) reload->refresh_hz = primary_refresh_hz();
         reload->changed = TRUE;
         reload->engine = read_ini(TRUE);
@@ -852,7 +858,7 @@ static void check_reload(void) {
     }
     reload->references = 2;
     reload->controller = g.ctl;
-    reload->previous = g.ini_time;
+    reload->previous = g.ini_revision;
     reload->saver = g.screen_saver;
     reload->topology = g.topology;
     g.topology = FALSE;
@@ -884,7 +890,7 @@ static void apply_reload(Reload *reload) {
         }
         update_mouse_registration();
         if (target_fps() != previous_fps) set_running(TRUE);
-        g.ini_time = reload->revision.ftLastWriteTime;
+        g.ini_revision = reload->revision;
     }
     FILETIME ts = file_time(g.scene);
     BOOL scene_file_changed = !same_scene || CompareFileTime(&ts, &g.scene_time) != 0;
@@ -1944,7 +1950,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show) {
     BY_HANDLE_FILE_INFORMATION revision;
     BOOL ready = read_settings_revision(&revision);
     EngineSettings engine = read_ini(ready);
-    if (ready && settings_read_current(&revision)) g.ini_time = revision.ftLastWriteTime;
+    if (ready && settings_read_current(&revision)) g.ini_revision = revision;
     else {
         engine = read_ini(FALSE);
         SetTimer(g.ctl, TM_RELOAD, 300, NULL);

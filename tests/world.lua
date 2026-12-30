@@ -127,6 +127,19 @@ local oxbow_infill = upvalue(draw_reach, "oxbow_infill")
 local oxbow_regrowth = upvalue(draw_reach, "oxbow_regrowth")
 local channel_point = upvalue(neck_width, "channel_point")
 local elevation = upvalue(make_view, "elevation") -- Terrain can be sampled well beyond the camera.
+-- Values from the uncached sampler. Equal-seed flyovers alone can repeat the
+-- same wrong terrain when two seeds share a slot or the cell changes on one axis.
+local noise = upvalue(upvalue(elevation, "land_height"), "noise")
+for _, sample in ipairs({
+  {1, -2.75, 4.125, 0.18322367762425248},
+  {1, -2.5, 4.875, 0.45745514510397733},
+  {65, -2.5, 4.875, 0.91813806783020158},
+  {65, -1.5, 4.875, 0.71525685014337159},
+  {65, -1.5, 5.875, 0.26509667522384528},
+}) do
+  assert(math.abs(noise(sample[1], sample[2], sample[3]) - sample[4]) < 1e-14,
+    "terrain noise reused a stale seed or cell")
+end
 for _, z in ipairs({-150000, -780, 940, 180000}) do
   assert(elevation(world, 3800, z) > 0)
 end
